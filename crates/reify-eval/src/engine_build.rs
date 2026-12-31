@@ -3773,6 +3773,7 @@ impl Engine {
             volume_mesh_sources: _, // VolumeMesh meshed-from records (span builds; full cache flush only)
             cumulative_eval_cache_totals: _, // task 4152 lifetime eval-cache totals
             solver_progress_sink: _, // per-iteration progress hook
+            solve_policy: _,         // linear-solve tier budgets
             active_solve_cancel: _,  // in-flight solve cancellation hook
             morph_producer: _,     // mesh-morph producer hook
             morph_source: _,       // per-realization morph source side-table
@@ -3975,7 +3976,7 @@ impl Engine {
         // dispatch registry (step-8 wiring).
         let default_kernel_name = self.default_kernel_name.clone();
         // Step-8 (task ε / 3436): source the capability-descriptor registry
-        // ONCE per build via `collect_registry()` and materialise the
+        // ONCE per build via `collect_held_registry()` and materialise the
         // borrowed view that `dispatcher::dispatch` expects. The owned map
         // outlives the borrowed view because both are local bindings.
         // Mirrors the "one allocation per build, not per realization"
@@ -3988,14 +3989,14 @@ impl Engine {
         // deterministic multi-kernel capability map (the live inventory links no
         // Mesh-capable boolean kernel). The override is cloned into an owned
         // local so the borrowed view below does not pin `&self`. Production
-        // builds always use `collect_registry()` — the field is absent there.
+        // builds always use `collect_held_registry()` — the field is absent there.
         #[cfg(any(test, feature = "test-instrumentation"))]
         let registry_owned = self
             .test_registry_override
             .clone()
-            .unwrap_or_else(crate::kernel_registry::collect_registry);
+            .unwrap_or_else(|| crate::kernel_registry::collect_held_registry(&self.geometry_kernels));
         #[cfg(not(any(test, feature = "test-instrumentation")))]
-        let registry_owned = crate::kernel_registry::collect_registry();
+        let registry_owned = crate::kernel_registry::collect_held_registry(&self.geometry_kernels);
         let registry_borrowed: BTreeMap<String, &CapabilityDescriptor> =
             registry_owned.iter().map(|(k, v)| (k.clone(), v)).collect();
         let geometry_output = if let Some(name) = default_kernel_name.as_deref()
@@ -4505,7 +4506,7 @@ impl Engine {
     ///    internal `eval()` round-trip inside `check()`.
     /// 3. **Per-stage tolerance budget** — routes the demanded tolerance
     ///    through [`Engine::compute_realization_tolerance_budget`] against
-    ///    [`crate::kernel_registry::collect_registry`] so multi-kernel
+    ///    [`crate::kernel_registry::collect_held_registry`] so multi-kernel
     ///    chain dispatch (when v0.3 adapters land) splits the budget across
     ///    representation conversions; with the v0.2 occt-only inventory the
     ///    budget passes through unchanged.
@@ -4755,14 +4756,14 @@ impl Engine {
         // Task 4050 test seam: an injected `test_registry_override` takes
         // precedence over the link-time inventory in test / `test-instrumentation`
         // builds (see the `build_snapshot` mirror for the full rationale).
-        // Production builds always use `collect_registry()`.
+        // Production builds always use `collect_held_registry()`.
         #[cfg(any(test, feature = "test-instrumentation"))]
         let registry_owned = self
             .test_registry_override
             .clone()
-            .unwrap_or_else(crate::kernel_registry::collect_registry);
+            .unwrap_or_else(|| crate::kernel_registry::collect_held_registry(&self.geometry_kernels));
         #[cfg(not(any(test, feature = "test-instrumentation")))]
-        let registry_owned = crate::kernel_registry::collect_registry();
+        let registry_owned = crate::kernel_registry::collect_held_registry(&self.geometry_kernels);
         let registry_borrowed: BTreeMap<String, &CapabilityDescriptor> =
             registry_owned.iter().map(|(k, v)| (k.clone(), v)).collect();
 
@@ -6033,9 +6034,9 @@ impl Engine {
         let registry_owned = self
             .test_registry_override
             .clone()
-            .unwrap_or_else(crate::kernel_registry::collect_registry);
+            .unwrap_or_else(|| crate::kernel_registry::collect_held_registry(&self.geometry_kernels));
         #[cfg(not(any(test, feature = "test-instrumentation")))]
-        let registry_owned = crate::kernel_registry::collect_registry();
+        let registry_owned = crate::kernel_registry::collect_held_registry(&self.geometry_kernels);
         let registry_borrowed: BTreeMap<String, &CapabilityDescriptor> =
             registry_owned.iter().map(|(k, v)| (k.clone(), v)).collect();
 
@@ -6553,7 +6554,7 @@ impl Engine {
         // Task 2874 step-12: precompute per-realization tessellation budget
         // AFTER `self.check(module)` for the same reason as `demanded_tols`.
         // Mirrored in `tessellate_snapshot`.
-        let registry_owned = crate::kernel_registry::collect_registry();
+        let registry_owned = crate::kernel_registry::collect_held_registry(&self.geometry_kernels);
         let tessellation_budgets =
             self.compute_tessellation_budgets(module, &demanded_tols, &registry_owned);
         // Step-8 (task ε / 3436): borrowed-view registry for per-op dispatch
@@ -6712,7 +6713,7 @@ impl Engine {
     /// **Production wiring** (task 2874 step-12): `tessellate_from_values`
     /// calls this indirectly through `compute_tessellation_budgets`,
     /// which collects the registry via
-    /// [`crate::kernel_registry::collect_registry`] and constructs the
+    /// [`crate::kernel_registry::collect_held_registry`] and constructs the
     /// borrowed-value view once before the per-realization loop. The
     /// integration test
     /// `tessellate_realizations_uses_demanded_tolerance_through_per_stage_budget`
@@ -12941,7 +12942,7 @@ impl Engine {
         let demanded_tols = self.compute_demanded_tols(module);
         // Task 2874 step-12: precompute per-realization tessellation budget.
         // See `tessellate_realizations` for the budget-routing rationale.
-        let registry_owned = crate::kernel_registry::collect_registry();
+        let registry_owned = crate::kernel_registry::collect_held_registry(&self.geometry_kernels);
         let tessellation_budgets =
             self.compute_tessellation_budgets(module, &demanded_tols, &registry_owned);
         // Step-8 (task ε / 3436): borrowed-view registry for per-op dispatch

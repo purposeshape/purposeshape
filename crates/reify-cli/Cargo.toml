@@ -7,6 +7,10 @@ description = "CLI binary for Reify"
 build = "build.rs"
 autotests = false
 
+[package.metadata.reify-scope]
+corpus_reader = true
+harness_consolidatable = true
+
 [[bin]]
 name = "reify"
 path = "src/main.rs"

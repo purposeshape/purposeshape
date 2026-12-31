@@ -14,10 +14,12 @@ use reify_eval::{CancellationHandle, ComputeOutcome};
 use reify_ir::{OpaqueState, Value};
 
 use crate::common::as_printed::{
-    FEA_H, FEA_L, FEA_W, elastic_options, isotropic_material, length, point_load_list, support_list,
+    FEA_H, FEA_L, FEA_W, elastic_options, isotropic_material, length, point_load_list,
+    support_list, with_field,
 };
 
-/// Run a single FEA solve and return `(result_value, donated_warm_state)`.
+/// Run a single FEA solve on the iterative tier, the one that warm-starts,
+/// and return `(result_value, donated_warm_state)`.
 fn solve(material: Value, prior: Option<OpaqueState>) -> (Value, OpaqueState) {
     let value_inputs = [
         material,
@@ -26,7 +28,11 @@ fn solve(material: Value, prior: Option<OpaqueState>) -> (Value, OpaqueState) {
         length(FEA_H),
         point_load_list(1000.0),
         support_list(),
-        elastic_options(false),
+        with_field(
+            elastic_options(false),
+            "linear_solver",
+            Value::enum_unit("LinearSolver", "Iterative"),
+        ),
     ];
     let cancel = CancellationHandle::new();
     match solve_elastic_static_trampoline(

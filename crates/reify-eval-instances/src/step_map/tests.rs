@@ -13,7 +13,7 @@ use super::{
     constrained, constrained_name, constraint, constraint_index, core_steps, count, count_name,
     definition, definition_name, defs, display, element, element_of, export_set, guard,
     guard_index, handed, handed_path, is_made_or_opened, made, made_by, made_list, member,
-    member_name, mesh, open, open_chain, problem, purpose, purpose_index, root, solves,
+    member_name, mesh, open, open_chain, place_of, problem, purpose, purpose_index, root, solves,
     structural_query, structural_query_of, structural_query_steps, summary, tolerance, typed,
 };
 
@@ -134,6 +134,27 @@ fn a_structural_query_step_reads_back_as_its_query_in_a_space_of_its_own() {
     for step in [defs(), summary(), as_value(), problem(), solves()] {
         assert_eq!(structural_query_of(&step), None, "{step:?}");
     }
+}
+
+/// An instance's problem, a structural query's list and whether a member is
+/// constrained are of the instance, a node's made list of the node; any
+/// other read is of its own node.
+#[test]
+fn a_read_is_of_its_instance_or_its_maker_or_its_own_node() {
+    let [a, s, d, xs] = ["a", "s", "d", "xs"].map(|text| member(&name(text)));
+    let sub = [a.clone(), s];
+    let below_sub = |last: Step| [sub.as_slice(), &[last]].concat();
+    assert_eq!(place_of(&below_sub(problem())), sub);
+    for query in structural_query_steps() {
+        assert_eq!(place_of(&below_sub(query.clone())), sub, "{query:?}");
+    }
+    assert_eq!(place_of(&below_sub(constrained(&name("t")))), sub);
+    let maker = [a.clone(), d];
+    let made = [maker.as_slice(), &[made_list()]].concat();
+    assert_eq!(place_of(&made), maker);
+    let elements = [a, xs];
+    assert_eq!(place_of(&elements), elements);
+    assert_eq!(place_of(&[]), [] as [Step; 0]);
 }
 
 #[test]
@@ -275,6 +296,7 @@ fn a_typed_step_maps_to_the_core_steps_its_kinds_declare() {
     assert_eq!(core_steps(&[PathStep::Summary]), Ok(vec![summary()]));
     assert_eq!(core_steps(&[PathStep::Arguments]), Ok(vec![arguments()]));
     assert_eq!(core_steps(&[PathStep::AsValue]), Ok(vec![as_value()]));
+    assert_eq!(typed(&as_value()), [PathStep::AsValue]);
     assert_ne!(as_value(), member(&name("as_value")));
 
     let vents = name("vents");
@@ -777,6 +799,7 @@ fn the_geometry_children_are_fixed_children_and_a_call_is_keyed_by_its_chain() {
     assert_eq!(core_steps(&[PathStep::Display]), Ok(vec![display()]));
     assert_eq!(core_steps(&[PathStep::ExportSet]), Ok(vec![export_set()]));
     assert_eq!(core_steps(&[PathStep::Call(c.clone())]), Ok(vec![call(&c)]));
+    assert_eq!(typed(&call(&c)), [PathStep::Call(c.clone())]);
     let fixed = [
         brep(),
         mesh(),

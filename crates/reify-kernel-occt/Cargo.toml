@@ -7,6 +7,9 @@ description = "OpenCASCADE geometry kernel implementation"
 build = "build.rs"
 autotests = false
 
+[package.metadata.reify-scope]
+harness_consolidatable = true
+
 [dependencies]
 workspace-feature-union.workspace = true
 reify-core.workspace = true

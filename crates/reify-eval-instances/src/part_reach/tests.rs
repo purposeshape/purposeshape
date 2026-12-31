@@ -2,15 +2,19 @@
 //! #11837), at the owner and one level below, over problems the host
 //! answers from source alone.
 
+use std::collections::BTreeMap;
+
 use reify_core::{InstancePath, PathElement, PathName, PathStep};
 
-use super::{Affects, PartReach, reach_at};
+use super::{Affects, DirectReach, PartReach, reach_at};
 use crate::affect::{
     Affectors, Input, ObjectiveRelation, Place, PlaceRelation, ProblemRelation, TermRelation,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::relation_index::RelationIndex;
+use crate::relation_steps::{assert_costs_what_is_listed, taken_by};
 use crate::step_map;
-use crate::test_support::{compiled, in_entry};
+use crate::test_support::{Wide, compiled, in_entry, wide_group};
 use crate::{Host, HostAnswer, MemberKinds, Settings};
 
 /// gap-cause-followed-through-let's LetForm and BracketLet, an `Asm`
@@ -96,7 +100,7 @@ fn at_the_owner_a_part_counts_what_its_unknowns_reach() {
 fn below_the_owner_a_part_reaches_through_inputs() {
     let owner = relation("Asm", "Asm/problem");
     let part = PartReach::of_part(&[unknown("u")]);
-    let below = part.below(&owner);
+    let below = part.below(&RelationIndex::of(&owner));
     let named: Vec<&Vec<PathStep>> = below.iter().map(|(steps, _)| steps).collect();
     assert_eq!(named, [&vec![PathStep::Member(name("b"))]], "{below:#?}");
     let at_b = reach_at(&part, &below, &[PathStep::Member(name("b"))])
@@ -123,7 +127,7 @@ fn below_the_owner_a_part_reaches_through_inputs() {
 fn a_count_reaches_every_element_whole() {
     let owner = relation("LetForm", "LetForm/problem");
     let part = PartReach::of_part(&[unknown("n")]);
-    let below = part.below(&owner);
+    let below = part.below(&RelationIndex::of(&owner));
     let element = [
         PathStep::Member(name("xs")),
         PathStep::Element(PathElement::Index(3)),
@@ -179,7 +183,7 @@ fn a_place_the_relation_does_not_list_is_unlisted() {
 #[test]
 fn below_an_instance_reached_whole_every_instance_one_level_below_is_reached_whole() {
     let holder = relation("Holder", "Holder/problem");
-    let below = PartReach::Whole.below(&holder);
+    let below = PartReach::Whole.below(&RelationIndex::of(&holder));
     let made_at = |steps: &[PathStep], at: &str| {
         matches!(
             steps,
@@ -213,7 +217,9 @@ fn below_an_instance_reached_whole_every_instance_one_level_below_is_reached_who
         );
     }
     assert!(
-        PartReach::of_part(&[]).below(&holder).is_empty(),
+        PartReach::of_part(&[])
+            .below(&RelationIndex::of(&holder))
+            .is_empty(),
         "the empty part reaches nothing below Holder"
     );
 }
@@ -264,11 +270,11 @@ fn a_part_reaching_an_instance_through_an_argument_reads_directly_only_what_read
         inputs: vec![Input::Parameter(name("len"))],
     };
     let beam_l = objectives_relation("AsmY", "AsmY.a/problem");
-    assert_eq!(through_len.uses(&beam_l), [(0, 0)]);
+    assert_eq!(through_len.uses(&RelationIndex::of(&beam_l)), [(0, 0)]);
     assert!(through_len.reads_directly(&beam_l.objectives[0]));
     let beam = objectives_relation("AsmK", "AsmK.a/problem");
     assert_eq!(
-        through_len.uses(&beam),
+        through_len.uses(&RelationIndex::of(&beam)),
         [(0, 0)],
         "`minimize k` is used for `len`"
     );
@@ -293,7 +299,7 @@ fn an_unknown_whose_answer_no_input_the_part_moves_can_affect_uses_no_term() {
     };
     let beam_w = objectives_relation("AsmW", "AsmW.a/problem");
     assert_eq!(
-        through_len.uses(&beam_w),
+        through_len.uses(&RelationIndex::of(&beam_w)),
         [],
         "`minimize k` is not used where only `w` bounds `k`"
     );
@@ -302,7 +308,7 @@ fn an_unknown_whose_answer_no_input_the_part_moves_can_affect_uses_no_term() {
         inputs: vec![Input::Parameter(name("w"))],
     };
     assert_eq!(
-        through_w.uses(&beam_w),
+        through_w.uses(&RelationIndex::of(&beam_w)),
         [(0, 0)],
         "a part moving `w` uses it"
     );
@@ -314,6 +320,8 @@ fn an_unknown_whose_answer_no_input_the_part_moves_can_affect_uses_no_term() {
 /// input the part moves, is not it. So the pass cannot tell from here what
 /// can affect its answer, and it counts: a part moving `p` uses the term.
 /// Over-using a term is the safe side of "where it cannot tell, it counts".
+/// A part of another unknown, which moves no input, does not use it: what is
+/// not told is whether an input it moves can affect the answer.
 #[test]
 fn an_unknown_held_deeper_counts_for_where_it_cannot_tell_it_counts() {
     let held_by_b = UnknownName::below_owner(vec![
@@ -341,7 +349,13 @@ fn an_unknown_held_deeper_counts_for_where_it_cannot_tell_it_counts() {
         unknowns: Vec::new(),
         inputs: vec![Input::Parameter(name("p"))],
     };
-    assert_eq!(through_p.uses(&relation), [(0, 0)]);
+    assert_eq!(through_p.uses(&RelationIndex::of(&relation)), [(0, 0)]);
+    let of_another = PartReach::of_part(&[unknown("q")]);
+    assert_eq!(
+        of_another.uses(&RelationIndex::of(&relation)),
+        [],
+        "a part that moves no input uses no term through an answer"
+    );
     let own_k = ProblemRelation {
         objectives: vec![ObjectiveRelation {
             terms: vec![TermRelation {
@@ -352,8 +366,74 @@ fn an_unknown_held_deeper_counts_for_where_it_cannot_tell_it_counts() {
         ..relation
     };
     assert_eq!(
-        through_p.uses(&own_k),
+        through_p.uses(&RelationIndex::of(&own_k)),
         [],
         "the relation's own `k`, whose place names no input the part moves, is not used"
     );
+}
+
+/// The steps `compose` takes over the relation of `shape` with `m` unknowns
+/// in its chain, given that relation and the chain's group.
+fn steps_of(shape: Wide, m: usize, compose: fn(&ProblemRelation, &[UnknownName])) -> u64 {
+    let relation = shape.problem(m).relation;
+    let group = wide_group(&relation);
+    taken_by(|| compose(&relation, &group)).1
+}
+
+fn each_unknown_below(relation: &ProblemRelation, group: &[UnknownName]) {
+    DirectReach::of_part(group).below(&RelationIndex::of(relation));
+}
+
+fn the_part_below(relation: &ProblemRelation, group: &[UnknownName]) {
+    PartReach::of_part(group).below(&RelationIndex::of(relation));
+}
+
+fn what_counts_for_the_part(relation: &ProblemRelation, group: &[UnknownName]) {
+    PartReach::of_part(group).counting(relation);
+}
+
+fn the_terms_the_part_uses(relation: &ProblemRelation, group: &[UnknownName]) {
+    PartReach::of_part(group).uses(&RelationIndex::of(relation));
+}
+
+fn who_reads_what_the_part_uses(relation: &ProblemRelation, group: &[UnknownName]) {
+    let used = PartReach::of_part(group).uses(&RelationIndex::of(relation));
+    let readers = DirectReach::of_part(group).readers(relation, &used);
+    assert_eq!(readers, BTreeMap::from([(0, group.to_vec())]));
+}
+
+/// What M joined unknowns reach one level below, each alone and as one
+/// part, and what counts for the part, cost what the relation lists, M
+/// squared: no unknown walks what the others are listed at.
+#[test]
+fn composing_a_wide_part_one_level_down_costs_what_the_relation_lists() {
+    for shape in Wide::ALL {
+        for (what, compose) in [
+            ("each unknown below", each_unknown_below as fn(&_, &_)),
+            ("the part below", the_part_below),
+            ("what counts for the part", what_counts_for_the_part),
+        ] {
+            assert_costs_what_is_listed(&format!("{what} in {shape:?}"), |m| {
+                steps_of(shape, m, compose)
+            });
+        }
+    }
+}
+
+/// The terms a part of M joined unknowns uses, of an objective of M squared
+/// terms that reads them all directly, and who reads it so cost what the
+/// relation lists too: who reads the objective is not asked for each term.
+#[test]
+fn the_terms_a_wide_part_uses_cost_what_the_relation_lists() {
+    for (what, compose) in [
+        (
+            "the terms the part uses",
+            the_terms_the_part_uses as fn(&_, &_),
+        ),
+        ("who reads what the part uses", who_reads_what_the_part_uses),
+    ] {
+        assert_costs_what_is_listed(&format!("{what} in DenseTerms"), |m| {
+            steps_of(Wide::DenseTerms, m, compose)
+        });
+    }
 }

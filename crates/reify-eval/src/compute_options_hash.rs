@@ -141,7 +141,7 @@ mod tests {
     }
 
     /// A field the producer has never named still re-keys the hash, so a new
-    /// result-affecting field (here `linear_solver`, #8374) needs no edit here.
+    /// result-affecting field (as `linear_solver` was) needs no edit here.
     #[test]
     fn a_field_the_producer_never_names_changes_the_hash() {
         let solver = |name: &str| {
@@ -151,7 +151,7 @@ mod tests {
             )
         };
         assert_ne!(
-            cacheable_arg_hash(&solver("Cg")),
+            cacheable_arg_hash(&solver("Iterative")),
             cacheable_arg_hash(&solver("Direct"))
         );
     }

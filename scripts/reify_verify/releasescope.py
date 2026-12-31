@@ -1,4 +1,4 @@
-"""releasescope — the release pass's load-time facts: the release-sensitive crates release-sensitive-crates.txt declares, and whether the merge's delta skips the pass (PRD D15).
+"""releasescope — the release pass's load-time facts: the crates whose Cargo.toml declares release_sensitive, and whether the merge's delta skips the pass (PRD D15).
 
 Both are decided at load for every action, before the plan knows whether it
 holds a release pass. scripts/release-scope-lib.sh answers both; neither is
@@ -28,7 +28,7 @@ class PredicateStatus(IntEnum):
 
 
 def release_declared(repo_root: Path, planning: Mapping[str, str]) -> tuple[str, ...] | Refused:
-    """The release-sensitive crates release-sensitive-crates.txt declares.
+    """The crates whose Cargo.toml declares release_sensitive.
 
     A failing call refuses with the lib's own stderr and status. A function
     that never ran, because sourcing the lib ended the shell, refuses with that

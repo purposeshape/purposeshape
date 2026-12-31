@@ -17,9 +17,9 @@ Rust-comment reader (reads_rust_comments): RUST_COMMENT_LEAVES, selected here,
 and RUST_COMMENT_STATIC_CHECKS, which build.py plans. Those two tuples are the
 one place a further Rust-comment reader is added.
 
-The consolidatable-crate set is read from its one owner, harness-layout-lib.sh.
-A test unit a branch grows in one of those crates, or a change to one's
-Cargo.toml, selects the harness-layout member.
+The harness-layout member is selected by any changed Cargo.toml, and by a test
+unit a branch grows in a consolidatable crate: one whose Cargo.toml declares
+harness_consolidatable, read through harness-layout-lib.sh.
 What feeds the ptodo, pdiag, pdoccover and pdrop ratchets is read from the file
 reify-audit embeds, crates/reify-audit/scope-predicates.toml, through auditscope.
 
@@ -32,7 +32,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
 from reify_verify import auditscope, bashcall, gitcall
@@ -203,15 +203,20 @@ def _map_rows(text: str) -> list[tuple[str, str]]:
 def _harness_layout_triggers(
     decision: ScopeDecision, repo_root: Path, env: Mapping[str, str]
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """A consolidatable crate's test unit, added or edited on the branch, or its Cargo.toml, changed at any
-    scope, selects LAYOUT_LEAF."""
+    """A Cargo.toml changed at any scope, or a consolidatable crate's test unit added or edited on the branch,
+    selects LAYOUT_LEAF.
+
+    The manifest arm never asks for the declared set: the member checks that set against autotests, and a
+    manifest edit that breaks the agreement can take its own crate out of it.
+    """
+    if any(PurePosixPath(path).name == "Cargo.toml" for path in decision.changed_paths):
+        return (LAYOUT_LEAF,), ()
     records = _merge_base_diff(decision, repo_root, env, "--name-status", "--diff-filter=AM")
     unit_crates = {_test_unit_crate(*_status_and_path(record)) for record in records} - {None}
-    manifest_crates = {_manifest_crate(path) for path in decision.changed_paths} - {None}
-    if not unit_crates and not manifest_crates:
+    if not unit_crates:
         return (), ()
     result = bashcall.run(CONSOLIDATABLE_CRATES, (), repo_root, env)
-    if (unit_crates | manifest_crates) & frozenset(result.lines):
+    if unit_crates & frozenset(result.lines):
         return (LAYOUT_LEAF,), result.stderr_lines
     return (), result.stderr_lines
 
@@ -219,12 +224,6 @@ def _harness_layout_triggers(
 def _status_and_path(record: str) -> tuple[str, str]:
     status, _, path = record.partition("\t")
     return status, path.rstrip("\t")
-
-
-def _manifest_crate(path: str) -> str | None:
-    """The crate whose Cargo.toml `path` is, or None; its [[test]] entries are the test-target list."""
-    crate = path.removeprefix("crates/").split("/", 1)[0]
-    return crate if path == f"crates/{crate}/Cargo.toml" else None
 
 
 def _test_unit_crate(status: str, path: str) -> str | None:

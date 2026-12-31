@@ -19,7 +19,7 @@
 
 use crate::affect_closures::AffectClosures;
 use crate::affect_forms::Form;
-use crate::affect_sources::{Sources, ordered};
+use crate::affect_sources::{SourceOrder, Sources, ordered};
 use crate::member_table::{CollectionMember, MemberTable};
 use crate::table_affects::{ClaimHops, GapPlace, PlaceAffects, Source};
 use crate::table_walk::{Frame, walk};
@@ -35,7 +35,7 @@ pub(crate) fn places<'d>(
     closures: &AffectClosures<'_, 'd>,
     frame: Frame<'d, Form<'d>>,
     table: &'d MemberTable,
-    order: &[Source],
+    order: &SourceOrder,
     claims: &[ClaimHops],
 ) -> Vec<PlaceAffects> {
     let mut found: Vec<(GapPlace, Sources)> = Vec::new();

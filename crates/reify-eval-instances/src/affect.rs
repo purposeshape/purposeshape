@@ -26,10 +26,13 @@
 //! Its places ([`Place`]) are where an undetermined verdict's cause can
 //! start, each with what can affect it (PRD 5.3, leaf γ₂ #11837).
 
+use std::collections::HashSet;
+
 use reify_core::{AutoSite, PathName, PathStep};
 use reify_eval_source::{BelowGiven, HandedPath, WriterRead};
 
 use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::relation_steps::step;
 
 /// What a problem's unknowns and inputs can affect.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -78,6 +81,7 @@ impl ProblemRelation {
     pub fn of_unknown(&self, unknown: &UnknownName) -> Option<&Reach> {
         self.unknowns
             .iter()
+            .inspect(|_| step())
             .find(|listed| &listed.unknown == unknown)
             .map(|listed| &listed.reach)
     }
@@ -90,24 +94,26 @@ impl ProblemRelation {
             .find(|group| group.unknowns.contains(unknown))
     }
 
-    /// Whether what `below` is reached through can bear on more of that
-    /// instance than the lines of its braces that read it: the instance is
-    /// reached through what it is given, or through a read of its braces that
-    /// a solve of its own is given, on which that solve's answer then rests.
-    pub(crate) fn goes_into(&self, below: &BelowReach) -> bool {
-        below.reached.through_what_it_is_given()
-            || self
-                .given_to_solves_below
-                .iter()
-                .filter(|given| given.steps == below.steps)
-                .flat_map(|given| &given.reads)
-                .any(|read| below.reached.through_writer(read))
+    /// Each term of the problem's objectives, by its objective's position
+    /// and its own, ascending.
+    pub(crate) fn terms(&self) -> impl Iterator<Item = ((usize, usize), &TermRelation)> {
+        self.objectives
+            .iter()
+            .enumerate()
+            .flat_map(|(objective, written)| {
+                written
+                    .terms
+                    .iter()
+                    .enumerate()
+                    .map(move |(term, listed)| ((objective, term), listed))
+            })
     }
 
     /// What can affect `place`, where the problem lists it.
     pub fn place(&self, place: &Place) -> Option<&Affectors> {
         self.places
             .iter()
+            .inspect(|_| step())
             .find(|listed| &listed.place == place)
             .map(|listed| &listed.affected_by)
     }
@@ -245,24 +251,26 @@ impl Reached {
     /// parameter or a path handed into it. One reached only through what its
     /// braces read of their writer is not: such a read leads to the lines of
     /// the braces that make it, and deeper only where a solve of the
-    /// instance's own is given it ([`ProblemRelation::goes_into`]).
-    fn through_what_it_is_given(&self) -> bool {
+    /// instance's own is given it (`RelationIndex::goes_into`).
+    pub(crate) fn through_what_it_is_given(&self) -> bool {
         match self {
             Reached::Whole => true,
             Reached::Inputs(inputs) => inputs
                 .iter()
+                .inspect(|_| step())
                 .any(|input| !matches!(input, Input::Writer(_))),
         }
     }
 
-    /// Whether the instance is reached through its braces' read `read` of
-    /// their writer.
-    fn through_writer(&self, read: &WriterRead) -> bool {
+    /// Whether the instance is reached through one of the reads `reads` its
+    /// braces make of their writer.
+    pub(crate) fn through_writer(&self, reads: &HashSet<&WriterRead>) -> bool {
         match self {
             Reached::Whole => false,
             Reached::Inputs(inputs) => inputs
                 .iter()
-                .any(|input| matches!(input, Input::Writer(reached) if reached == read)),
+                .inspect(|_| step())
+                .any(|input| matches!(input, Input::Writer(read) if reads.contains(read))),
         }
     }
 }
@@ -295,10 +303,11 @@ pub struct Affectors {
 impl Affectors {
     /// Whether no unknown it names is among `unknowns`, so that nothing of
     /// that group can affect what it is the affectors of.
-    pub(crate) fn names_none_of(&self, unknowns: &[UnknownName]) -> bool {
+    pub(crate) fn names_none_of(&self, unknowns: &HashSet<&UnknownName>) -> bool {
         !self
             .unknowns
             .iter()
+            .inspect(|_| step())
             .any(|unknown| unknowns.contains(unknown))
     }
 }
@@ -349,6 +358,8 @@ pub struct UnknownsBelow {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use reify_core::PathName;
 
     use super::{Affectors, Input};
@@ -369,19 +380,19 @@ mod tests {
     #[test]
     fn affectors_name_none_of_a_group_unless_they_name_one_of_its_unknowns() {
         let [a, b, c] = ["a", "b", "c"].map(unknown);
-        assert!(Affectors::default().names_none_of(std::slice::from_ref(&a)));
+        assert!(Affectors::default().names_none_of(&HashSet::from([&a])));
         let naming_b = Affectors {
             unknowns: vec![b.clone()],
             inputs: Vec::new(),
         };
-        assert!(!naming_b.names_none_of(&[a.clone(), b.clone()]));
+        assert!(!naming_b.names_none_of(&HashSet::from([&a, &b])));
         let naming_c_and_an_input = Affectors {
             unknowns: vec![c],
             inputs: vec![Input::Parameter(name("x"))],
         };
-        assert!(naming_c_and_an_input.names_none_of(&[a, b]));
+        assert!(naming_c_and_an_input.names_none_of(&HashSet::from([&a, &b])));
         for affectors in [Affectors::default(), naming_b, naming_c_and_an_input] {
-            assert!(affectors.names_none_of(&[]), "{affectors:?}");
+            assert!(affectors.names_none_of(&HashSet::new()), "{affectors:?}");
         }
     }
 }

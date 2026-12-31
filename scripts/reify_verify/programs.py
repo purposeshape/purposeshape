@@ -98,6 +98,11 @@ class PassFiles:
         return f"{self.directory}/tests.json"
 
     @property
+    def run_args(self) -> str:
+        """The words the run adds to nextest's own: none, or `--no-tests=pass` when a program left out holds a test."""
+        return f"{self.directory}/run-args.txt"
+
+    @property
     def begin_document(self) -> str:
         """The A8.4 programs document for `begin`: each program's name, selection and facts, and the launch."""
         return f"{self.directory}/begin.json"
@@ -322,9 +327,37 @@ def left_out(metadata: Mapping, programs: Iterable[Program]) -> tuple[Program, .
     return tuple(program for program in pass_programs(metadata, WORKSPACE) if program not in named)
 
 
+def built_together(chosen: Iterable[Program], named: Iterable[Program]) -> tuple[Program, ...]:
+    """The programs of `named`, a whole pass, that a build of `chosen` builds, in `named`'s order (task 12929).
+
+    A target word names more than one program: `--lib` every library, `--test <n>` and `--bin <n>` that name in
+    every package. So a build of `chosen` is this closure of it, which target_args builds exactly.
+    """
+    chosen, named = tuple(chosen), tuple(named)
+    strangers = sorted(program.binary_id for program in set(chosen) - set(named))
+    if strangers:
+        raise ValueError(f"built_together: {strangers[0]!r} is no program of the pass")
+    words = {_target_word(program) for program in chosen}
+    return tuple(program for program in named if _target_word(program) in words)
+
+
+def _target_word(program: Program) -> tuple[ProgramKind, str]:
+    """What target_args says of `program`: its kind, and its target's name unless it is a lib."""
+    return program.kind, "" if program.kind is ProgramKind.LIB else program.target
+
+
+NO_PROGRAM_ARGS = ("--examples",)
+
+
 def target_args(programs: Iterable[Program]) -> tuple[str, ...]:
-    """`--lib` once if any lib, `--bin <n>` per distinct bin, `--test <n>` per distinct test name, sorted."""
+    """`--lib` once if any lib, `--bin <n>` per distinct bin, `--test <n>` per distinct test name, sorted.
+
+    For no program it is NO_PROGRAM_ARGS: with no target word cargo builds every default target, and
+    `--examples` builds none, because pass_programs refuses a pass whose packages hold an example.
+    """
     programs = tuple(programs)
+    if not programs:
+        return NO_PROGRAM_ARGS
     lib = ("--lib",) if any(program.kind is ProgramKind.LIB for program in programs) else ()
     bins = sorted({program.target for program in programs if program.kind is ProgramKind.BIN})
     tests = sorted({program.target for program in programs if program.kind is ProgramKind.TEST})

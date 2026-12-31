@@ -2,7 +2,14 @@
 # scripts/release-scope-lib.sh — shared release-sensitive crate-set logic.
 #
 # This library is the SINGLE implementation of "which workspace crates have tests
-# that behave differently between debug and release builds". It is sourced by both:
+# that behave differently between debug and release builds". The merge gate's
+# RELEASE pass runs only those crates, while its DEBUG pass covers the whole
+# workspace. That is sound because debug_assertions and overflow-checks are the
+# only behavioural difference between the two profiles (third-party numeric
+# deps are built at opt-level 3 in both; root Cargo.toml's profile tables), so
+# the debug pass covers every other crate in full.
+#
+# It is sourced by both:
 #   - scripts/verify.sh                          (decides the release-scoped test pass)
 #   - tests/infra/test_release_scoped_scope.sh   (drift catcher)
 # so the declared set and the grep-derived set each have exactly one definition —
@@ -13,15 +20,19 @@
 #   source "$(dirname "${BASH_SOURCE[0]}")/release-scope-lib.sh"
 #
 # Provides:
-#   release_declared_set    prints the declared release-sensitive crates (one per
-#                           line), reading scripts/release-sensitive-crates.txt with
-#                           comments/blank lines stripped and whitespace trimmed.
+#   release_declared_set    prints the crates that declare
+#                           `release_sensitive = true` under
+#                           [package.metadata.reify-scope] in their Cargo.toml
+#                           (sorted, one per line).
 #   release_sensitive_set   prints the grep-derived release-sensitive workspace crate
 #                           names (sorted-unique, one per line).
 #
-# Environment:
-#   RELEASE_SENSITIVE_CRATES_FILE  Override the declared-list path. Defaults to
-#                                  release-sensitive-crates.txt next to this library.
+# A crate declares the key when it gains a release-only test and drops it when the
+# last one goes. test_release_scoped_scope.sh Test 3 reds when the two sets differ;
+# to see how, from the repo root:
+#     source scripts/release-scope-lib.sh
+#     diff <(release_declared_set | sort) <(release_sensitive_set)
+# '<' lines are declared only, '>' lines are derived only.
 
 # Source guard — prevent double-sourcing.
 if [ "${_REIFY_RELEASE_SCOPE_LIB_SOURCED:-}" = "1" ]; then
@@ -32,7 +43,6 @@ _REIFY_RELEASE_SCOPE_LIB_SOURCED=1
 _RELEASE_SCOPE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Repo root is one level up from scripts/.
 _RELEASE_SCOPE_LIB_REPO_ROOT="$(cd "$_RELEASE_SCOPE_LIB_DIR/.." && pwd)"
-RELEASE_SENSITIVE_CRATES_FILE="${RELEASE_SENSITIVE_CRATES_FILE:-$_RELEASE_SCOPE_LIB_DIR/release-sensitive-crates.txt}"
 
 # Shared file→crate mapping + reverse-dependency closure (affected_crates →
 # affected_crates_closure → _reify_compile_closure). Sourced here so
@@ -46,17 +56,11 @@ RELEASE_SENSITIVE_CRATES_FILE="${RELEASE_SENSITIVE_CRATES_FILE:-$_RELEASE_SCOPE_
 # shellcheck source=scripts/affected-crates-lib.sh
 source "$_RELEASE_SCOPE_LIB_DIR/affected-crates-lib.sh" || return 2
 
-# release_declared_set — print the declared release-sensitive crate list, one crate
-# per line, with comment lines (^\s*#) and blank lines removed and surrounding
-# whitespace trimmed. Mirrors occt_declared_set in scripts/occt-scope-lib.sh.
+# release_declared_set — print the crates declaring release_sensitive, sorted, one per
+# line. Non-zero with the reason on stderr when a manifest or a declaration cannot be
+# read, or when no crate declares the key. Reads the manifests without cargo.
 release_declared_set() {
-    if [ ! -f "$RELEASE_SENSITIVE_CRATES_FILE" ]; then
-        echo "ERROR: release-sensitive-crates.txt not found at $RELEASE_SENSITIVE_CRATES_FILE" >&2
-        return 1
-    fi
-    grep -v '^\s*#' "$RELEASE_SENSITIVE_CRATES_FILE" \
-        | grep -v '^\s*$' \
-        | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+    python3 -S "$_RELEASE_SCOPE_LIB_DIR/reify_path_attribution.py" scope-members release_sensitive
 }
 
 # release_sensitive_set — derive the ACTUAL release-sensitive set by grepping for
@@ -200,8 +204,7 @@ release_delta_requires_pass() {
         affected="$(affected_crates "$@")" || return 0
     fi
 
-    # Read the declared release-sensitive set once (single source of truth,
-    # scripts/release-sensitive-crates.txt); fail-wide to RUN on any read failure.
+    # Read the declared release-sensitive set once; fail-wide to RUN on any read failure.
     local declared
     declared="$(release_declared_set)" || return 0
 

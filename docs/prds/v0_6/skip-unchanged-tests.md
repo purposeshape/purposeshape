@@ -43,6 +43,19 @@ the GUI runner know their own attempt number, and pass the time they give the un
 tell a test its limit, so for Rust `--limit` is one number per pass, the smallest limit the generated
 configuration gives any test (1,200 s today).
 
+**Decided in β2 (2026-12-30), who makes the calls and who sees the session.**
+
+- `begin`, `open` and `close` are made by verify's own process, not by a rendered step. Dark-factory's collector
+  ends once no process of the first call's session is left, and each step has a session of its own. So `begin` and
+  `open` are steps the executor carries out itself, as it does the semaphore's (`plan.py::TestUnitsBegin`,
+  `TestUnitsOpen`).
+- No step inherits the three `DF_VERIFY_UNITS*` variables (`environment.py::STEP_DROPPED_ENV`): a verify nested in an
+  infra script would close the outer session. A pass's run step alone is given them back, with three of
+  reify's own for the runner: the pass, the limit and the policy's path (`testunits.py::TestUnits.step_env`). γ and
+  δ add their steps there. The runner drops all of them before it starts a test.
+- The policy's path is the checkout's real one in every call. `run` executes at `/opt/reify-canon/ws` inside a mount
+  namespace, and the collector outside it could not read a file by that name.
+
 **Build, list, run.** #12901 split the debug pass into a build step with its own time limit and a
 run step. α1 extends that split; it does not invent a second one. In each pass the order becomes: `begin`; a
 build of the chosen programs; the harness check over what was built; a listing; `open`; the run, against the
@@ -66,6 +79,13 @@ session and calls `close` once, at its end. Checked with nextest 0.9.136 on a sm
 others parse. So the build is one script step that reads its targets from a file: all of the pass's programs, or
 `begin`'s answer. The run step reads another, from `open`: what to run, and whether an empty selection is
 allowed. The plan shows the files' names, not hundreds of `--test` words.
+
+**Decided in β2 (2026-12-30), leaving programs out.** `begin`'s answer rewrites the pass's own programs and left-out
+files, and only on success, so every failure leaves the full pass in place. What is really built is the closure of the
+answer under cargo's target words (`programs.py::built_together`), and only the rest counts as left out. A program
+begin left out that `open` does not name in `left_out` is built after all, before the run, by the pass's own build
+step. That one rule covers a failed, late or missing `open`, and a dark-factory whose `open` names none yet (A8 G). A
+pass whose every program is left out still builds, lists and runs, over nothing: its target word is `--examples`.
 
 The *selection* A8 asks for is the hash of the heavy expression, the ignored-test choice and the filter keys of
 the generated nextest configuration. The `package()` terms and retry ids stay out of it (A8.4).
@@ -169,6 +189,11 @@ and the attestation reads them as it does today.
    to an equivalent one, not removed. The list also names `/opt/reify-canon/ws` as the checkout's second root,
    ignores no path beyond A8's three kinds, and takes the rows π finds. No code under `crates/`, `gui/`,
    `scripts/` or `tests/` reads the four nextest values today.
+   **Decided in β2 (2026-12-30):** `REIFY_VERIFY_RUN_ID` is fixed, not removed, because a verify a test starts
+   without one would write the run ledger as a top-level run. `RUSTC_WRAPPER` is fixed to empty, because the sccache
+   server's address is removed and a test that runs cargo must not reach for a default server. The values a login or
+   a unit start makes anew (`INVOCATION_ID`, `JOURNAL_STREAM`, `SYSTEMD_EXEC_PID`, `SSH_*`, `XDG_SESSION_ID`) are
+   removed too.
 7. Dark-factory's code has to be running before reify's configuration names its keys, because the config model
    refuses a key it does not know, and then every reload fails until a restart. Merged is not running. So θ waits
    for A8 I and first reads, from the newest `merge_verify` event, which dark-factory commit the dispatcher runs;

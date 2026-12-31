@@ -40,7 +40,7 @@ pub(crate) use eigen_options::{
 pub(crate) use elastic_material::{DensityNeed, material_density};
 pub(crate) use elastic_options::{
     AdaptiveParams, ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams,
-    ShellExtractOptions, ShellRouteParams, declared_cg_solver_options,
+    ShellExtractOptions, ShellRouteParams, declared_cg_solver_options, declared_linear_solver,
 };
 pub(crate) use fdm::{
     AsPrintedOptions, FdmProcess, FdmSliceOptions, check_as_printed_inputs, check_fdm_slice_inputs,

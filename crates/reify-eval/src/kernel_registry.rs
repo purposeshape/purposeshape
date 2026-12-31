@@ -167,17 +167,17 @@ pub fn pick_lexmin_kernel() -> Option<&'static KernelRegistration> {
 /// Each call invokes `(reg.descriptor)()` once per registered kernel until a
 /// BRep-capable entry is found — allocating a fresh `CapabilityDescriptor`
 /// (and its inner `Vec`) per iteration.  The `registry()` `OnceLock` does
-/// **not** cache these calls.  With v0.2's single OCCT adapter the cost is
-/// trivial (one allocation, found immediately), but as v0.3 adds 3–4 adapters
-/// the scan is O(N) descriptor allocations per call.  **Do not call this on a
-/// hot path.**  It is intended exclusively for one-shot engine construction
-/// inside [`crate::Engine::with_registered_kernel`].
+/// **not** cache these calls.  Call this once per engine, or once per build,
+/// tessellation or distance query.  **Never call it per op.**
 ///
-/// # Consumer
+/// # Consumers
 ///
-/// [`crate::Engine::with_registered_kernel`] uses this function (task 3224).
-/// The generic helper [`pick_lexmin_brep_kernel_in`] contains the testable
-/// filter-and-fallback logic.
+/// The inventory-driven constructors [`crate::Engine::with_registered_kernel`]
+/// and [`crate::Engine::with_registered_kernels_and_manifest`] pick the default
+/// kernel with this function, and `collect_held_registry` reads the default
+/// key of an engine's kernel map with it.  The generic helper
+/// [`pick_lexmin_brep_kernel_in`] contains the testable filter-and-fallback
+/// logic.
 pub fn pick_lexmin_brep_kernel() -> Option<&'static KernelRegistration> {
     pick_lexmin_brep_kernel_in(registry(), |reg| (reg.descriptor)()).copied()
 }
@@ -257,6 +257,38 @@ pub(crate) fn openvdb_kernel_name() -> &'static str {
 pub fn collect_registry() -> BTreeMap<String, CapabilityDescriptor> {
     registry()
         .iter()
+        .map(|(name, reg)| (name.clone(), (reg.descriptor)()))
+        .collect()
+}
+
+/// The [`collect_registry`] rows of the kernels `held` names: the capability
+/// map the dispatcher must plan over. It leaves out a kernel that is linked
+/// into the binary but not held by the engine, so no plan routes to one.
+///
+/// `held` is an engine's kernel map. Each key that is a registry name counts
+/// as itself. The key [`crate::Engine::DEFAULT_KERNEL_NAME`] counts as the
+/// kernel [`pick_lexmin_brep_kernel`] picks, because
+/// [`crate::Engine::with_registered_kernel`] files that kernel under it.
+///
+/// A plan for the kernel under that key carries the picked kernel's registry
+/// name, which `held` does not have as a key. Such an engine therefore needs
+/// the fallback to the default kernel in the zero-conversion arm of
+/// `execute_realization_ops`. The one case where the plan names a kernel the
+/// engine lacks is a kernel injected through [`crate::Engine::new`] or
+/// [`crate::Engine::with_prelude`]: it sits under the same key and is planned
+/// for as the picked kernel, whatever it is, and the same fallback runs the op
+/// on it.
+pub(crate) fn collect_held_registry<V>(
+    held: &BTreeMap<String, V>,
+) -> BTreeMap<String, CapabilityDescriptor> {
+    let picked = held
+        .contains_key(crate::Engine::DEFAULT_KERNEL_NAME)
+        .then(pick_lexmin_brep_kernel)
+        .flatten()
+        .map(|reg| reg.name);
+    registry()
+        .iter()
+        .filter(|(name, _)| held.contains_key(*name) || picked == Some(name.as_str()))
         .map(|(name, reg)| (name.clone(), (reg.descriptor)()))
         .collect()
 }
@@ -1179,6 +1211,66 @@ mod tests {
             "pick_lexmin_kernel must return the BTreeMap-minimum key; \
              this pins the actual lex-min contract independently of any specific synthetic name",
         );
+    }
+
+    /// `collect_held_registry` over a kernel map with the keys `held`. The
+    /// values are `()`, so no kernel factory can be called.
+    fn held_registry(held: &[&str]) -> BTreeMap<String, CapabilityDescriptor> {
+        let held: BTreeMap<String, ()> = held.iter().map(|name| (name.to_string(), ())).collect();
+        collect_held_registry(&held)
+    }
+
+    /// The `collect_registry()` rows named by `names`, which must all exist.
+    fn registry_rows(names: &[&str]) -> BTreeMap<String, CapabilityDescriptor> {
+        let mut all = collect_registry();
+        names
+            .iter()
+            .map(|name| all.remove_entry(*name).expect("a registered synthetic"))
+            .collect()
+    }
+
+    /// The sentinel key stands for the kernel `pick_lexmin_brep_kernel` picks,
+    /// under its real name. The registered Mesh-only synthetic is not held, so
+    /// it is absent.
+    #[test]
+    fn collect_held_registry_reads_the_sentinel_key_as_the_picked_brep_kernel() {
+        let held = held_registry(&[crate::Engine::DEFAULT_KERNEL_NAME]);
+        assert_eq!(held, registry_rows(&[test_synthetic_kernel::NAME_A]));
+        let picked = pick_lexmin_brep_kernel().expect("the synthetics are registered");
+        assert_eq!(held.keys().collect::<Vec<_>>(), [picked.name]);
+    }
+
+    /// The map `ensure_openvdb_kernel` / `ensure_manifold_kernel` leave behind:
+    /// the sentinel plus one kernel under its own name.
+    #[test]
+    fn collect_held_registry_counts_the_sentinel_and_each_named_kernel() {
+        assert_eq!(
+            held_registry(&[
+                crate::Engine::DEFAULT_KERNEL_NAME,
+                test_synthetic_kernel::NAME_B
+            ]),
+            registry_rows(&[test_synthetic_kernel::NAME_A, test_synthetic_kernel::NAME_B]),
+        );
+    }
+
+    #[test]
+    fn collect_held_registry_without_the_sentinel_does_not_count_the_pick() {
+        assert_eq!(
+            held_registry(&[test_synthetic_kernel::NAME_MESH_ONLY]),
+            registry_rows(&[test_synthetic_kernel::NAME_MESH_ONLY]),
+        );
+    }
+
+    #[test]
+    fn collect_held_registry_has_no_row_for_an_empty_map_or_an_unregistered_name() {
+        assert_eq!(held_registry(&[]), BTreeMap::new());
+        assert_eq!(held_registry(&["nobody_registered_this"]), BTreeMap::new());
+    }
+
+    /// The map `with_registered_kernels` leaves behind: every registered name.
+    #[test]
+    fn collect_held_registry_over_every_registered_name_is_the_whole_registry() {
+        assert_eq!(collect_held_registry(registry()), collect_registry());
     }
 
     /// Contract pin: every kernel registered in the global registry exposes a

@@ -19,7 +19,6 @@
 # Rationale for each entry:
 #   - scripts/occt-touching-crates.txt: read by occt-scope-lib.sh to determine
 #     the OCCT-touching crate set; changes shift the plan shape.
-#   - scripts/release-sensitive-crates.txt: read by release-scope-lib.sh; same.
 #   - scripts/verify-pipeline-infra-tests.txt: read by the planner's infra
 #     selection (scripts/reify_verify/selection.py::select_infra); changes
 #     shift which infra tests are pulled in.
@@ -75,7 +74,6 @@
 # planner fork and does not fail closed.
 #
 scripts/occt-touching-crates.txt
-scripts/release-sensitive-crates.txt
 scripts/verify-pipeline-infra-tests.txt
 scripts/gen-nextest-config.sh
 scripts/verify-ledger.py
@@ -258,3 +256,10 @@ scripts/native_deps_table.py
 #   which owns the interim gmsh OCCT pin). An edit to it changes what that
 #   gate checks.
 scripts/occt_closure.py
+#
+# verify-units.toml (task 12929): the policy dark-factory's test-unit cache
+#   reads, which says which differences between two runs of a test do not
+#   count. The planner only hands its path on, so --print-gates cannot declare
+#   it, and a .toml-only change would otherwise land as config with no gate,
+#   although a wrong row can let a test be skipped that would have failed.
+verify-units.toml

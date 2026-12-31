@@ -27,9 +27,9 @@
 //! A value met in mid-expression has one member read, at `/open[chain]`,
 //! in the value's own frame. No read on through a sub below it answers a
 //! body yet, so nothing is placed there. `Mid().leaf.body` is a compile
-//! error. Inside a function body, `m.leaf.body` of a parameter `m` compiles
-//! and answers undefined, with no report, until #13205 lands. A change that
-//! makes such a read answer must also place it by that sub's `at`.
+//! error, and so is `m.leaf.body` of a parameter `m` inside a function body.
+//! A change that makes such a read answer must also place it by that sub's
+//! `at`.
 //!
 //! The value read is placed by each placement there is, the outermost
 //! sub's outermost, with no normalisation ([`composed`]), every shape it

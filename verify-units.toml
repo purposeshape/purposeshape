@@ -1,0 +1,92 @@
+# Reify's policy for dark-factory's test-unit cache (task 12929): what may differ between two runs of a test
+# without making them different. The grammar is dark-factory's (plans/verify-result-cache-prd-a8-recorded-runs.md,
+# A8.4 "Policy"), and its loader refuses the whole file for one key it does not know, which turns the cache off.
+# Which rows belong here: docs/prds/v0_6/skip-unchanged-tests.md, decision 6.
+# Gate: tests/infra/test_verify_units_policy.sh.
+#
+# A test runs with a fixed variable at its value here and without a removed one, whatever verify was given. So a
+# row for a variable a test does read would hide a real difference: grep crates/ and gui/ first, and fix the
+# variable to an equivalent value instead of removing it when something needs it.
+schema = "df.verify-policy/1"
+
+# The checkout's other root: the canonical build path, where a stamped lane builds and runs its tests.
+second_roots = ["/opt/reify-canon/ws"]
+
+[[fix]]
+name = "DF_VERIFY_ROLE"
+value = "task"
+reason = "a test that passed in a task verify may stand at the merge verify; no code under crates/ reads it, and a verify a test starts needs some role"
+
+[[fix]]
+name = "REIFY_VERIFY_RUN_ID"
+value = "test-unit"
+reason = "verify's journal makes one for every run; fixed, not removed, because a verify a test starts must still see one, or it would write the run ledger as a top-level run"
+
+[[fix]]
+name = "RUSTC_WRAPPER"
+value = ""
+reason = "verify exports sccache, whose server address is removed below; without a wrapper, a test that runs cargo cannot reach for the host's default server instead"
+
+[[remove]]
+name = "NEXTEST_RUN_ID"
+reason = "nextest makes one for every run; nothing under crates/ or gui/ reads it"
+
+[[remove]]
+name = "NEXTEST_ATTEMPT_ID"
+reason = "nextest makes one for every attempt from its run id; only .cargo/run-with-occt.sh reads it, before the test starts"
+
+[[remove]]
+name = "NEXTEST_TEST_GLOBAL_SLOT"
+reason = "nextest gives a test the slot that is free when it starts; nothing under crates/ or gui/ reads it"
+
+[[remove]]
+name = "NEXTEST_TEST_GROUP_SLOT"
+reason = "nextest gives a test the slot of its group that is free when it starts; nothing under crates/ or gui/ reads it"
+
+[[remove]]
+name = "REIFY_RUN_ALL_TIMING_OUT"
+reason = "verify's journal names a file in a new scratch directory for every run; only tests/infra/run_all.sh writes to it"
+
+[[remove]]
+name = "REIFY_VERIFY_EVENT_LOG"
+reason = "dark-factory names a new file for every verify; only scripts/ and tests/infra/run_all.sh write to it"
+
+[[remove]]
+name = "REIFY_CANON_ACTIVE"
+reason = "scripts/canon_run.py records the lane, and the supervisor and server it runs under, for every cargo it starts; nothing under crates/ or gui/ reads it"
+
+[[remove]]
+name = "SCCACHE_SERVER_UDS"
+reason = "scripts/canon_cache.py names a new server's socket for every cargo it starts; nothing under crates/ or gui/ reads it"
+
+[[remove]]
+name = "REIFY_CANON_UNCACHED_LOG"
+reason = "scripts/canon_cache.py names a new server's log for every cargo it starts; nothing under crates/ or gui/ reads it"
+
+[[remove]]
+name = "PYTEST_DEBUG_TEMPROOT"
+reason = "dark-factory makes a new directory for every command it dispatches; nothing under crates/ or gui/ runs pytest"
+
+[[remove]]
+name = "INVOCATION_ID"
+reason = "systemd makes one for every start of a unit; nothing under crates/ or gui/ reads it"
+
+[[remove]]
+name = "JOURNAL_STREAM"
+reason = "systemd names the unit's own journal socket at every start; nothing under crates/ or gui/ reads it"
+
+[[remove]]
+name = "SYSTEMD_EXEC_PID"
+reason = "systemd names the process it started at every start; nothing under crates/ or gui/ reads it"
+
+[[remove]]
+name = "SSH_CLIENT"
+reason = "sshd names the client's address and port for every connection; nothing under crates/ or gui/ reads it"
+
+[[remove]]
+name = "SSH_CONNECTION"
+reason = "sshd names both ends of every connection; nothing under crates/ or gui/ reads it"
+
+[[remove]]
+name = "XDG_SESSION_ID"
+reason = "pam_systemd numbers every login; nothing under crates/ or gui/ reads it"

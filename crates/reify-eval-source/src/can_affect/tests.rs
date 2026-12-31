@@ -8,8 +8,8 @@ use crate::affects_test_support::{
     writer_below, writer_value,
 };
 use crate::table_affects::{
-    ArgumentReads, HandedPath, InputsReached, Reach, Reached, Source, TableAffects, WriterRead,
-    WrittenValue,
+    ArgumentReads, BelowGuards, GuardAffects, HandedPath, InputsReached, Reach, Reached, Source,
+    TableAffects, WriterRead, WrittenValue,
 };
 
 fn member(text: &str) -> Source {
@@ -913,6 +913,70 @@ fn each_guard_records_the_sources_that_can_affect_it() {
     );
 }
 
+/// The guard of an argument written in a sub's braces, by name or by path,
+/// is recorded in the writer's own table, with what can affect it in the
+/// writer's terms however it reads it: itself, through a `let` of the writer
+/// or of the braces, through a member of another sub, given or decided by
+/// that sub's own solve, through a member given to a keyed entry, or through
+/// a parameter the same braces give. A member nothing of the writer reaches
+/// records nothing. The braces table records no such list: its `guards` hold
+/// the same guard in the sub's terms.
+#[test]
+fn a_braces_argument_s_guard_is_recorded_in_the_writer_s_terms() {
+    let u = || vec![member("u")];
+    let x = || {
+        vec![auto(
+            anchored_at("m"),
+            vec![AutoSiteSegment::Argument(name("x"))],
+        )]
+    };
+    for (definition, target) in [("Flat", "t"), ("Deep", "leaf.t")] {
+        for (guard, expected) in [
+            ("self.u > 5mm", u()),
+            ("self.big", u()),
+            ("self.q.w > 5mm", u()),
+            ("self.r.y > 5mm", u()),
+            ("self.xs[\"k\"].w > 5mm", u()),
+            ("p > 5mm", u()),
+            ("x > 5mm", x()),
+            ("self.m.x > 5mm", x()),
+            ("own", x()),
+            ("self.q.z > 5mm", vec![]),
+            ("self.xs[\"k\"].z > 5mm", vec![]),
+            ("k > 5mm", vec![]),
+        ] {
+            let output = accepted(&format!(
+                "structure def Leaf {{ param t : Length = 1mm }}\n\
+                 structure def Q {{ param w : Length = 1mm   param z : Length = 8mm }}\n\
+                 structure def R {{ param i : Length = 1mm   param y : Length = auto   \
+                 constraint y == i }}\n\
+                 structure def Flat {{ param x : Length = 1mm   param p : Length = 1mm   \
+                 param k : Length = 8mm   param t : Length = 1mm }}\n\
+                 structure def Deep {{ param x : Length = 1mm   param p : Length = 1mm   \
+                 param k : Length = 8mm   sub leaf : Leaf }}\n\
+                 structure def Top {{ let u : Length = auto   constraint u >= 1mm   \
+                 let big : Bool = u > 5mm   sub q : Q {{ w = self.u }}   \
+                 sub r : R {{ i = self.u }}   sub xs : Keyed<Q> {{ \"k\" => {{ w = self.u }} }}   \
+                 sub m : {definition} {{ let own : Bool = x > 5mm   \
+                 x = auto   p = self.u   {target} = auto where {guard} }} }}\n"
+            ));
+            assert_eq!(
+                affects(&output, "Top").braces_guards,
+                [BelowGuards {
+                    steps: vec![step("m")],
+                    guards: vec![GuardAffects {
+                        index: 0,
+                        sources: expected,
+                    }],
+                }],
+                "`{target} = auto where {guard}`"
+            );
+            let braces = braces_affects(&output, "Top", "m");
+            assert!(braces.braces_guards.is_empty(), "{braces:#?}");
+        }
+    }
+}
+
 /// What each written argument, and each read of the writer a constraint or an
 /// objective of the braces makes, reads of unknowns: the table's own, and one level below those of
 /// the instance it reads, with the member it reads through where the read
@@ -984,6 +1048,33 @@ fn each_written_argument_records_the_unknowns_it_reads() {
         "`u` reaches `a`'s `k` through its solve alone"
     );
     assert_eq!(below(sibling), a_k);
+}
+
+/// The unknowns an argument reads of an instance below are listed in that
+/// instance's table order, neither as read nor sorted.
+#[test]
+fn an_argument_lists_what_it_reads_below_in_that_instances_order() {
+    let output = accepted(
+        "structure def Wide { pub let z : Int = auto   pub let a : Int = auto   \
+         pub let m : Int = auto }\n\
+         structure def Part { param w : Int = 1 }\n\
+         structure def Asm { let b : Int = auto   sub x : Wide   \
+         sub p : Part { w = self.x.m + self.x.a + self.x.z } }\n",
+    );
+    let affects = affects(&output, "Asm");
+    let w = argument_read(
+        affects,
+        &WrittenValue::Argument {
+            steps: vec![step("p")],
+            parameter: name("w"),
+        },
+    )
+    .unwrap_or_else(|| panic!("`p.w` is recorded: {affects:#?}"));
+    let [read] = w.below.as_slice() else {
+        panic!("`p.w` reads one instance below: {:#?}", w.below);
+    };
+    assert_eq!(read.steps, vec![step("x")]);
+    assert_eq!(read.unknowns, sources(&["z", "a", "m"]));
 }
 
 /// A recursive definition settles: the fixpoint ends and records its
@@ -1346,7 +1437,8 @@ fn assert_as_unwritten(source: &str, definition: &str, paths: &[(&str, bool)]) {
 
 /// What an argument by name reads feeds nothing where a path replaces it
 /// (#13149): neither the leaf's constraint, nor what reads the parameter
-/// back, a constraint, a guard, an objective or a second sub.
+/// back, a constraint, a guard, an objective, a second sub or the guard of an
+/// argument in its braces.
 #[test]
 fn a_definition_handed_a_path_over_its_argument_records_as_if_it_wrote_none() {
     let own = "param a : Length = auto   constraint a >= 4mm   param b : Length = auto   \
@@ -1358,6 +1450,7 @@ fn a_definition_handed_a_path_over_its_argument_records_as_if_it_wrote_none() {
         "sub other : Leaf { t = self.leaf.t }",
         "minimize self.leaf.t",
         "constraint a <= 9mm where self.leaf.t > 2mm",
+        "sub other : Leaf { t = 3mm where self.leaf.t > 2mm }",
     ] {
         let mid = twins(
             "Mid",

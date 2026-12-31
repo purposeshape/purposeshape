@@ -60,7 +60,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '9b969ad242f3823bc2a884b7be802953779de405'
+blob = '4d9bdf05c2c375c5efba1bbb483e2e68316fd9e7'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and
@@ -92,7 +92,10 @@ any drop does; and `withdraw` remembers, where a request's end is the
 go; since #10575 `wait` delivers nothing where a wake is owed, what a
 section made staying with its report until the next delivery, and
 `end_out_of_time` ends a request by `end_exhausted`, whose drop releases what
-it holds as any drop does; since the schedule hook of gate #10948 (Leo's ruling of 2026-12-30 on esc-10948-1) `Executor::new` hands the ready queue the schedule a test may build a core with (`Builder::schedule`), and the queue then takes the entry that schedule chooses: no walk of this check builds a core with one, and a core built without one takes ready work as before, which lets no holder go and hands on no section's product'''
+it holds as any drop does; since the schedule hook of gate #10948 (Leo's ruling of 2026-12-30 on esc-10948-1) `Executor::new` hands the ready queue the schedule a test may build a core with (`Builder::schedule`), and the queue then takes the entry that schedule chooses: no walk of this check builds a core with one, and a core built without one takes ready work as before, which lets no holder go and hands on no section's product;
+since #13236 `break_rings` has what each node of a ring of bodies answers worked
+out as the rings are judged (`cycle_answers`), before any lookup is made to
+miss: it only reads, and lets no holder go'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'

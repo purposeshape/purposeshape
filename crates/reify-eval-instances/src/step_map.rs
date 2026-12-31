@@ -107,7 +107,8 @@ pub(crate) fn member_name(step: &Step) -> Option<PathName> {
 /// Whether the member called `name` is constrained (D3):
 /// `/constrained[name]`, in space `constrained`, keyed by the member's
 /// name, apart from the member. No typed step names it, so a host cannot
-/// ask for one, and the reader reaches it only through a `constrained`
+/// ask for one (what starts at one is named by its instance,
+/// [`place_of`]), and the reader reaches it only through a `constrained`
 /// state test.
 pub(crate) fn constrained(name: &PathName) -> Step {
     Step::new(CONSTRAINED, StepKey::Name(name.as_str().into()))
@@ -172,6 +173,12 @@ pub(crate) fn made_chain(step: &Step) -> Option<CallChain> {
 /// for a step of another space.
 fn open_chain_of(step: &Step) -> Option<CallChain> {
     chain_in(OPEN, step)
+}
+
+/// The call chain `step` is the child answering the call of, `/call[chain]`;
+/// none for a step of another space.
+fn call_chain_of(step: &Step) -> Option<CallChain> {
+    chain_in(CALL, step)
 }
 
 /// The call chain of `step`, a step of `space` keyed by its chain; none
@@ -438,8 +445,9 @@ fn site_of_text(text: &str) -> Option<AutoSite> {
 /// The list a structural query `query` reads of an instance, or, for
 /// descendants, of a collection: `children`, `members` or `descendants`,
 /// in space `query`, apart from members of those names. No typed step
-/// names one, so a host cannot ask for one, and the reader reaches it only
-/// through a structural query.
+/// names one, so a host cannot ask for one (what starts at one is named by
+/// what holds it, [`place_of`]), and the reader reaches it only through a
+/// structural query.
 pub(crate) fn structural_query(query: InstanceQuery) -> Step {
     Step::new(QUERY, StepKey::Name(query_word(query).into()))
 }
@@ -812,13 +820,35 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
     }
 }
 
+/// The place the node at `node` is of, named as a relation names a place.
+/// An instance's problem, a node's made list, a structural query's list and
+/// whether a member is constrained are each of what holds them; any other
+/// node is its own place. A query's list and a `constrained` node have no
+/// typed step ([`typed`]), so a gap or a failure that starts at one is
+/// named by its holder.
+pub(crate) fn place_of(node: &[Step]) -> &[Step] {
+    match node.split_last() {
+        Some((last, held))
+            if *last == problem()
+                || *last == made_list()
+                || structural_query_of(last).is_some()
+                || constrained_name(last).is_some() =>
+        {
+            held
+        }
+        _ => node,
+    }
+}
+
 /// The typed steps of `step`, one of the steps a problem or a summary
-/// holds below its instance: a member, a constraint, a guard cell, a count
-/// cell, an element, an unknown with no name of its own, a placement cell,
-/// a connector sub, a made or an opened instance, the planning node, a
-/// purpose instance, the verdict on arguments, or a braces member,
-/// constraint, guard cell or connector sub, which is two.
-/// Panics on any other, which neither holds.
+/// holds below its instance, or one of the steps of a place a gap or a
+/// failure starts at: a member, a constraint, a guard cell, a count cell,
+/// an element, an unknown with no name of its own, a placement cell, a
+/// connector sub, a made or an opened instance, the child answering a
+/// built-in call, the planning node, a purpose instance, the verdict on
+/// arguments, an instance read as a value, or a braces member, constraint,
+/// guard cell or connector sub, which is two.
+/// Panics on a step no arm names.
 pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
     if let Some(name) = member_name(step) {
         vec![PathStep::Member(name)]
@@ -848,6 +878,8 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
         vec![PathStep::Made(chain)]
     } else if let Some(chain) = open_chain_of(step) {
         vec![PathStep::Open(Some(chain))]
+    } else if let Some(chain) = call_chain_of(step) {
+        vec![PathStep::Call(chain)]
     } else if *step == open() {
         vec![PathStep::Open(None)]
     } else if *step == solves() {
@@ -856,8 +888,10 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
         vec![PathStep::Purpose(k)]
     } else if *step == arguments() {
         vec![PathStep::Arguments]
+    } else if *step == as_value() {
+        vec![PathStep::AsValue]
     } else {
-        panic!("neither a problem nor a summary holds a step of {step:?}'s space")
+        panic!("no typed step is given for {step:?}")
     }
 }
 

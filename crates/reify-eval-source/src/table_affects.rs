@@ -73,9 +73,23 @@ pub struct TableAffects {
     /// definition's own table, so no class of `below_ties` holds it (leaf
     /// ψ₄ #12087). A definition's table only.
     pub braces_terms: Vec<Vec<Source>>,
-    /// Each guard of the table, its braces' guarded arguments' included, by
-    /// ascending number.
+    /// Each guard of the table, by ascending number. A braces table's also
+    /// hold those of the arguments written in the braces, in the terms of the
+    /// instance the braces are written on, which know the writer only by what
+    /// the braces read of it ([`Source::Writer`]); the writer's own table holds
+    /// the same guards in its own terms ([`TableAffects::braces_guards`]).
     pub guards: Vec<GuardAffects>,
+    /// Each guard of an argument the table writes in the braces of an
+    /// instance one level below whose definition the pass knows, by name or
+    /// by path, in table order, with what can affect it in the table's own
+    /// terms: a read of the instance below is lifted onto what the table
+    /// writes for it, and an unknown a solve below decides is followed through
+    /// that solve. One entry per such instance a member writes such a guard
+    /// for: a sub declared several times has one for each declaration, though
+    /// no problem lists an `auto` of such a sub. An instance whose definition
+    /// the pass does not know has no entry, so a guard missing here is one not
+    /// recorded, and not one nothing affects. A definition's table only.
+    pub braces_guards: Vec<BelowGuards>,
     /// What each argument the table writes, and each read of the instance a
     /// constraint or an objective of the braces it writes makes, reads of
     /// unknowns (PRD 5.3, for the report of a loop and for what an objective
@@ -515,6 +529,17 @@ pub struct TermAffects {
 pub struct GuardAffects {
     pub index: u64,
     pub sources: Vec<Source>,
+}
+
+/// The guards of the arguments a table writes in the braces of one instance
+/// below.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BelowGuards {
+    /// The instance, by typed steps below the table's instance, as
+    /// [`BelowReach::steps`] names it.
+    pub steps: Vec<PathStep>,
+    /// The guards, by their numbers among the braces' guards, ascending.
+    pub guards: Vec<GuardAffects>,
 }
 
 /// A value the table writes for an instance below, or what braces it writes

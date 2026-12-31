@@ -12,7 +12,11 @@ environment:
 - SENTINEL, with no echo: an acquire starts a holder (holder.Holder) and
   waits until it holds the test-run slot, or ends the run with
   `verify.sh: FAILED (exit N): test-run semaphore acquire`; a release lets
-  the slot go and never fails;
+  the slot go and never fails; a pass's begin and open are the calls of
+  testunits, which verify's own process makes. A begin never fails. An open
+  that has to build the pass again runs the plan's own build step for it,
+  echoed and reported as any step, and that build's failure is its own; one
+  that cannot put the pass's files back for it fails with a FAILED line;
 - MAIN_SHELL, echoed: the node lane's start runs render.node_lane_command in
   the background, its stdin /dev/null, and goes on; its join waits for the
   lane and fails as a rendered step does, naming the join.
@@ -43,8 +47,16 @@ verdict (sweep), the detect record a recording test run leaves for
 replaces it too) and the instrumentation journal's record (journal), each
 carrying the run's status; then the test-count tally's scratch dir is
 removed; and a nextest config the plan generated is removed, though a
-caller's never is. Any other exception is raised again after it. Each step
-runs under the journal's env for it, with the tally's additions (testcounts),
+caller's never is. The test-unit cache's close (testunits) comes after the
+teardown, when every test has ended, on every way out, a refusal, an empty
+plan and a signal among them. A run that ended by itself closes before its
+records, which may then say what the session replayed. A signalled one
+closes last, and makes no other call: a close may take minutes, and whoever
+sent the signal may send KILL seconds later. In either order, what the first
+raises does not skip the second. Any other exception is raised again after
+the cleanup. Each step
+runs under the journal's env for it, with the tally's additions (testcounts)
+and, for a pass's run alone, the test-unit cache's session (testunits),
 and the journal and the tally note each step's start and end, the detect
 record each step's failure. Only a run
 that executed every step attests its test counts: after the last step, held
@@ -56,6 +68,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 
 from reify_verify import build, detectrecord, render, stepproc, teardown
@@ -76,10 +89,14 @@ from reify_verify.plan import (
     SemaphoreRelease,
     Step,
     StepKind,
+    TestUnitsBegin,
+    TestUnitsOpen,
+    pass_build,
 )
 from reify_verify.policy import ROLE_TABLE
 from reify_verify.sweep import BackgroundVerdict, background_verdict
 from reify_verify.testcounts import NoTally, TestTally, open_tally
+from reify_verify.testunits import NoTestUnits, TestUnits, open_units
 
 HANDLED_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 ACQUIRE_FAILED = "verify.sh: FAILED (exit {status}): test-run semaphore acquire"
@@ -171,13 +188,24 @@ class RunState:
         self.journal: Journal | NoJournal | None = None
         self.tally: TestTally | NoTally | None = None
         self.detect: Recorder | NoRecorder | None = None
+        self.units: TestUnits | NoTestUnits = NoTestUnits()
 
     def clean_up(self, status: int, signal_name: str):
-        """Tear down and release the live processes, write the run records with `status`, remove the
-        test-count tally's scratch dir, then remove a generated nextest config. `signal_name` is the INT,
-        TERM or HUP that ended the run, else ""."""
+        """Tear down and release the live processes, then end the test-unit cache's session and finish the run's
+        records and temporary files: in that order, or the other way round after a signal, which leaves no time
+        to wait for the session. `signal_name` is the INT, TERM or HUP that ended the run, else ""."""
         if self.live is not None:
             self.live.close()
+        close, finish = self.units.close, partial(self._finish, status, signal_name)
+        first, then = (finish, close) if signal_name else (close, finish)
+        try:
+            first()
+        finally:
+            then()
+
+    def _finish(self, status: int, signal_name: str):
+        """Write the run records with `status`, remove the test-count tally's scratch dir, then remove a generated
+        nextest config."""
         if self.verdict is not None:
             self.verdict.record(status)
         if self.detect is not None:
@@ -198,6 +226,7 @@ def _plan_and_run(
     gate: SignalGate,
     state: RunState,
 ) -> int:
+    state.units = open_units(env, repo_root, gate)
     with gate:
         state.detect = _detect_recorder(invocation, env, repo_root)
         planned = build.plan_or_refused(invocation, env, repo_root)
@@ -217,7 +246,7 @@ def _plan_and_run(
         )
         state.tally = open_tally(env, repo_root, journaled=isinstance(state.journal, Journal))
     state.live = Live(gate, steps_env, repo_root, ROLE_TABLE[invocation.role].admission_exempt)
-    return _run_plan(planned, state.live, state.journal, state.tally, state.detect)
+    return _run_plan(planned, state.live, state.journal, state.tally, state.detect, state.units)
 
 
 def _detect_recorder(invocation: Invocation, env: Mapping[str, str], repo_root: Path) -> Recorder | NoRecorder:
@@ -311,6 +340,7 @@ def _run_plan(
     journal: Journal | NoJournal,
     tally: TestTally | NoTally,
     detect: Recorder | NoRecorder,
+    units: TestUnits | NoTestUnits,
 ) -> int:
     """The plan's status. The tally attests only where every step has run: an early return skips it."""
     plan = planned.plan
@@ -322,7 +352,7 @@ def _run_plan(
         return 0
     held = 0
     for index, step in enumerate(plan.steps):
-        status = _run_recorded_step(index, step, live, journal, tally, detect)
+        status = _run_recorded_step(index, plan.steps, live, journal, tally, detect, units)
         if status and not step.defers_failure:
             return held or status
         held = held or status
@@ -335,27 +365,31 @@ def _run_plan(
 
 def _run_recorded_step(
     index: int,
-    step: Step,
+    steps: tuple[Step, ...],
     live: Live,
     journal: Journal | NoJournal,
     tally: TestTally | NoTally,
     detect: Recorder | NoRecorder,
+    units: TestUnits | NoTestUnits,
 ) -> int:
-    """Step `index`'s status, run under the journal's env with the tally's additions, both noting its edges,
-    and the detect record noting its failure."""
-    env = tally.step_env(index, step, journal.step_env(index))
+    """Step `index`'s status, run under the journal's env with the tally's and the test-unit cache's additions,
+    the first two noting its edges, and the detect record noting its failure."""
+    step = steps[index]
+    env = units.step_env(step, tally.step_env(index, step, journal.step_env(index)))
     journal.step_began(index)
     tally.step_began(index, step, env)
-    status = _run_step(step, live, env)
+    status = _run_step(step, steps, live, units, env)
     journal.step_ended(index, status)
     tally.step_ended(index, step, env, status)
     detect.step_ended(index, step, status)
     return status
 
 
-def _run_step(step: Step, live: Live, env: Mapping[str, str]) -> int:
+def _run_step(
+    step: Step, steps: tuple[Step, ...], live: Live, units: TestUnits | NoTestUnits, env: Mapping[str, str]
+) -> int:
     if step.kind is StepKind.SENTINEL:
-        return _run_sentinel(step, live, env)
+        return _run_sentinel(step, steps, live, units, env)
     text = render.render_step(step)
     emit((f"verify.sh: + {text}",))
     if step.kind is StepKind.MAIN_SHELL:
@@ -385,12 +419,22 @@ def _status(returncode: int, text: str) -> int:
     return status
 
 
-def _run_sentinel(step: Step, live: Live, env: Mapping[str, str]) -> int:
+def _run_sentinel(
+    step: Step, steps: tuple[Step, ...], live: Live, units: TestUnits | NoTestUnits, env: Mapping[str, str]
+) -> int:
+    """A sentinel's status; `steps` are the plan's, among them the build an open may have to run again."""
     match step.command:
         case SemaphoreAcquire():
             return live.acquire(env)
         case SemaphoreRelease():
             return live.release()
+        case TestUnitsBegin():
+            units.begin(step.command, env)
+            return 0
+        case TestUnitsOpen(files=files):
+            return units.open(
+                step.command, env, lambda: _run_step(pass_build(steps, files), steps, live, units, env)
+            )
     raise TypeError(f"execute: a sentinel step carries {type(step.command).__name__}")
 
 

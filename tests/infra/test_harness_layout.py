@@ -52,23 +52,23 @@ def run(argv, cwd=None, env_overrides=None) -> subprocess.CompletedProcess:
     )
 
 
-def package_manifest(name: str, *, autotests: bool = True, tests=(), tail: str = "") -> str:
-    """A package Cargo.toml; each of `tests` is a dict of one [[test]] entry's keys, `tail` closing TOML."""
+def package_manifest(name: str, *, autotests: bool = True, tests=(), scope: str | None = None) -> str:
+    """A package Cargo.toml; each of `tests` is a dict of one [[test]] entry's keys.
+
+    `scope` is the one key line of its reify-scope table, or "" for no table; by default an
+    autotests = false package declares harness_consolidatable and any other has no table.
+    """
+    if scope is None:
+        scope = "" if autotests else "harness_consolidatable = true"
     lines = ["[package]", f'name = "{name}"', 'version = "0.1.0"', 'edition = "2021"']
     if not autotests:
         lines.append("autotests = false")
+    if scope:
+        lines += ["", "[package.metadata.reify-scope]", scope]
     lines += ["", "[lib]", 'path = "lib.rs"']
     for entry in tests:
         lines += ["", "[[test]]", *(f'{key} = "{value}"' for key, value in entry.items())]
-    return "\n".join(lines) + "\n" + tail
-
-
-CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
-
-
-def crate_set_lib(crates) -> str:
-    """A harness-layout-lib.sh whose harness_layout_consolidatable_crates prints `crates`."""
-    return f"harness_layout_consolidatable_crates() {{\n    printf '%s\\n' {' '.join(crates)}\n}}\n"
+    return "\n".join(lines) + "\n"
 
 
 def entry(name: str, path: str | None) -> dict[str, str]:
@@ -76,19 +76,16 @@ def entry(name: str, path: str | None) -> dict[str, str]:
 
 
 class FixtureRepo:
-    """A cargo workspace committed on branch main of a fresh git repo, with its consolidatable-crate lib."""
+    """A cargo workspace committed on branch main of a fresh git repo."""
 
     def __init__(self, root: Path):
         self.root = root
 
     @classmethod
-    def create(
-        cls, root: Path, manifests: dict[str, str], files=(), branch="main", consolidatable=("consol",)
-    ) -> "FixtureRepo":
+    def create(cls, root: Path, manifests: dict[str, str], files=(), branch="main") -> "FixtureRepo":
         repo = cls(root)
         members = ", ".join(f'"{name}"' for name in manifests)
         repo.write("Cargo.toml", f'[workspace]\nresolver = "2"\nmembers = [{members}]\n')
-        repo.write(CRATE_SET_LIB, crate_set_lib(consolidatable))
         for name, manifest in manifests.items():
             repo.write(f"{name}/Cargo.toml", manifest)
             repo.write(f"{name}/lib.rs")
@@ -209,41 +206,6 @@ class TestRegistered(EngineCase):
         self.assert_grammar(result)
         self.assertEqual(self.fail_lines(result), [])
 
-    def crate_set_check(self, consolidatable) -> subprocess.CompletedProcess:
-        repo = FixtureRepo.create(
-            self.scratch,
-            {
-                "consol": package_manifest("consol", autotests=False, tests=CONSOL_ENTRIES),
-                "plain": package_manifest("plain"),
-            },
-            CONSOL_FILES,
-            consolidatable=consolidatable,
-        )
-        result = repo.engine("check")
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assert_grammar(result)
-        return result
-
-    def test_a_listed_crate_without_autotests_false_disagrees(self):
-        result = self.crate_set_check(("consol", "plain"))
-        self.assertEqual(
-            self.fail_lines(result),
-            [
-                f"HARNESS_LAYOUT FAIL crate=plain unit=- file={CRATE_SET_LIB} "
-                "reason=crate-set-disagrees detail=listed-not-explicit"
-            ],
-        )
-
-    def test_an_autotests_false_crate_missing_from_the_set_disagrees(self):
-        result = self.crate_set_check(())
-        self.assertEqual(
-            self.fail_lines(result),
-            [
-                f"HARNESS_LAYOUT FAIL crate=consol unit=- file={CRATE_SET_LIB} "
-                "reason=crate-set-disagrees detail=explicit-not-listed"
-            ],
-        )
-
     def test_an_entry_naming_an_untracked_file_is_an_orphan(self):
         repo = self.fixture((*CONSOL_ENTRIES, entry("ghost", "tests/ghost.rs")))
         result = repo.engine("check")
@@ -258,10 +220,6 @@ class TestRegistered(EngineCase):
         )
 
 
-def reify_scope(consolidatable: bool) -> str:
-    return f"\n[package.metadata.reify-scope]\nharness_consolidatable = {str(consolidatable).lower()}\n"
-
-
 def shape_line(crate: str, unit: str, detail: str, extra: str = "") -> str:
     return (
         f"HARNESS_LAYOUT FAIL crate={crate} unit={unit} file={crate}/Cargo.toml "
@@ -272,12 +230,12 @@ def shape_line(crate: str, unit: str, detail: str, extra: str = "") -> str:
 class TestEntryShape(EngineCase):
     """BT5: an explicit package's [[test]] entries have the shape the layout relies on."""
 
-    def check(self, consol_entries=CONSOL_ENTRIES, consol_tail="", plain=None, files=()):
+    def check(self, consol_entries=CONSOL_ENTRIES, consol_scope=None, plain=None, files=()):
         repo = FixtureRepo.create(
             self.scratch,
             {
                 "consol": package_manifest(
-                    "consol", autotests=False, tests=consol_entries, tail=consol_tail
+                    "consol", autotests=False, tests=consol_entries, scope=consol_scope
                 ),
                 "plain": plain or package_manifest("plain"),
             },
@@ -314,29 +272,27 @@ class TestEntryShape(EngineCase):
         result = self.check((*CONSOL_ENTRIES, entry("x", "t/x.rs")), files=("consol/t/x.rs",))
         self.assert_shape_fail(result, shape_line("consol", "x", "path-shape", " path=t/x.rs"))
 
-    def test_e_a_scope_key_disagreeing_with_autotests_false(self):
-        result = self.check(consol_tail=reify_scope(False))
-        self.assert_shape_fail(
-            result,
-            shape_line("consol", "-", "scope-disagrees", " autotests=false harness_consolidatable=false"),
-        )
+    AUTOTESTS_FALSE_UNDECLARED = shape_line(
+        "consol", "-", "scope-disagrees", " autotests=false harness_consolidatable=false"
+    )
 
-    def test_f_a_scope_key_disagreeing_with_autotests_on(self):
-        result = self.check(plain=package_manifest("plain", tail=reify_scope(True)))
+    def test_e_an_autotests_false_crate_that_declares_nothing(self):
+        self.assert_shape_fail(self.check(consol_scope=""), self.AUTOTESTS_FALSE_UNDECLARED)
+
+    def test_f_an_autotests_false_crate_that_declares_false(self):
+        result = self.check(consol_scope="harness_consolidatable = false")
+        self.assert_shape_fail(result, self.AUTOTESTS_FALSE_UNDECLARED)
+
+    def test_g_a_declaring_crate_with_autotests_on(self):
+        result = self.check(plain=package_manifest("plain", scope="harness_consolidatable = true"))
         self.assert_shape_fail(
             result,
             shape_line("plain", "-", "scope-disagrees", " autotests=true harness_consolidatable=true"),
         )
 
-    def test_g_no_scope_key_is_not_a_disagreement(self):
-        result = self.check(consol_tail="\n[package.metadata.reify-scope]\nother = 1\n")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.fail_lines(result), [])
-
-    def test_agreeing_scope_keys_pass(self):
-        result = self.check(
-            consol_tail=reify_scope(True), plain=package_manifest("plain", tail=reify_scope(False))
-        )
+    def test_agreeing_crates_pass(self):
+        """An autotests crate agrees by declaring false, and, as every other fixture's does, by declaring nothing."""
+        result = self.check(plain=package_manifest("plain", scope="harness_consolidatable = false"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.fail_lines(result), [])
 
@@ -599,11 +555,10 @@ class TestUnreadableInputs(EngineCase):
         self.assert_unavailable(repo.engine("check"))
         self.assert_unavailable(repo.engine("check-registration"), "consol/Cargo.toml")
 
-    def test_a_missing_crate_set_lib_is_unreadable(self):
+    def test_a_malformed_scope_table_is_unreadable(self):
         repo = self.fixture()
-        repo.git("rm", "-q", "--", CRATE_SET_LIB)
-        repo.commit("no crate-set lib")
-        self.assert_unavailable(repo.engine("check"), CRATE_SET_LIB)
+        repo.write("consol/Cargo.toml", package_manifest("consol", scope='harness_consolidatable = "yes"'))
+        self.assert_unavailable(repo.engine("check"), "consol/Cargo.toml")
 
     def test_a_git_that_cannot_run_is_unreadable(self):
         repo = self.fixture()
@@ -672,7 +627,6 @@ class TestStaleSelector(EngineCase):
         repo = FixtureRepo.create(
             self.scratch,
             {"p": package_manifest("p"), "other": package_manifest("other")},
-            consolidatable=(),
         )
         repo.write("p/tests/harness_x/main.rs", "mod moved;\n")
         repo.write("p/tests/harness_x/moved.rs")

@@ -8,12 +8,14 @@ use std::sync::OnceLock;
 use reify_ast::{Declaration, MemberDecl, ParsedModule, PurposeDef, TraitBoundRef, TraitDecl};
 use reify_compiler::name_env::{self, Origin, Tier};
 use reify_compiler::{
-    CompiledConstraintDef, CompiledField, CompiledModule, CompiledPurpose, CompiledTrait,
-    EntityKind, ModuleEnvs, PreludeContext, TopologyTemplate, TraitContracts, UnitEntry,
-    UnitRegistry, WrittenTypes, assoc_fn_symbol, is_known_builtin, module_trait_contracts,
-    seed_prelude_units,
+    CompiledAssocFn, CompiledConstraintDef, CompiledField, CompiledModule, CompiledPurpose,
+    CompiledTrait, EntityKind, ModuleEnvs, PreludeContext, TopologyTemplate, TraitContracts,
+    UnitEntry, UnitRegistry, WrittenTypes, assoc_fn_symbol, is_known_builtin,
+    module_trait_contracts, seed_prelude_units,
 };
-use reify_core::{DefinitionName, ModuleName, ModulePath, PathName, SourceSpan};
+use reify_core::{
+    DefinitionName, Diagnostic, ModuleName, ModulePath, PathName, Severity, SourceSpan,
+};
 use reify_ir::{CompiledFunction, EnumDef};
 
 use crate::precision::{self, PrecisionLength};
@@ -296,6 +298,19 @@ impl<'m> ModuleContext<'m> {
         &self.parsed.path
     }
 
+    /// The errors the existing compile raised compiling this module itself,
+    /// each with the place its first label marks; one with no label is left
+    /// out. A copy of an import's error carries the prelude span and is left
+    /// out too: the import's own lowering reports the original.
+    pub(crate) fn own_errors(&self) -> impl Iterator<Item = (SourceSpan, &'m Diagnostic)> {
+        self.compiled
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .filter_map(|error| Some((error.labels.first()?.span, error)))
+            .filter(|(at, _)| !at.is_prelude())
+    }
+
     /// The qualified name of a definition this module declares.
     pub(crate) fn own_definition(&self, name: &str) -> DefinitionName {
         DefinitionName::new(self.name.clone(), identifier(name))
@@ -314,21 +329,67 @@ impl<'m> ModuleContext<'m> {
         &self,
         function: &CompiledFunction,
     ) -> Option<InstanceFunction<'m>> {
-        self.compiled
-            .templates
-            .iter()
-            .filter(|template| is_source_definition(template))
-            .find_map(|template| {
-                let assoc_fn = template
-                    .assoc_fns
-                    .iter()
-                    .find(|assoc_fn| assoc_fn_symbol(&template.name, assoc_fn) == function.name)?;
-                Some(InstanceFunction {
-                    owner: self.own_definition(&template.name),
-                    bounds: &template.trait_bounds,
-                    trait_default: (!assoc_fn.is_override).then_some(assoc_fn.trait_name.as_str()),
-                })
-            })
+        self.assoc_fns()
+            .find(|(template, assoc_fn)| assoc_fn_symbol(&template.name, assoc_fn) == function.name)
+            .map(|(template, assoc_fn)| self.instance_function_of(template, assoc_fn))
+    }
+
+    /// Each associated function the existing compile gave a definition this
+    /// module declares, with its compile for that definition. One with no
+    /// `self` is among them, though no call runs that compile of it.
+    pub(crate) fn instance_functions(
+        &self,
+    ) -> impl Iterator<Item = (InstanceFunction<'m>, &'m CompiledFunction)> {
+        self.assoc_fns().map(|(template, assoc_fn)| {
+            let instance = self.instance_function_of(template, assoc_fn);
+            (instance, &assoc_fn.function)
+        })
+    }
+
+    /// The compiles of this module's top-level functions named `name`, one
+    /// for each overload.
+    pub(crate) fn own_functions(&self, name: &str) -> impl Iterator<Item = &'m CompiledFunction> {
+        let functions = self.compiled.functions.iter();
+        functions.filter(move |function| function.name == name)
+    }
+
+    /// Each structure or occurrence definition this module's source writes,
+    /// one nested in a purpose's body included, with the traits it is
+    /// written to conform to.
+    pub(crate) fn conformers(&self) -> impl Iterator<Item = (DefinitionName, &'m [String])> {
+        self.source_definitions().map(|template| {
+            let bounds = template.trait_bounds.as_slice();
+            (self.own_definition(&template.name), bounds)
+        })
+    }
+
+    /// Each associated function the existing compile gave a definition this
+    /// module's source writes, with the definition.
+    fn assoc_fns(&self) -> impl Iterator<Item = (&'m TopologyTemplate, &'m CompiledAssocFn)> {
+        self.source_definitions().flat_map(|template| {
+            let assoc_fns = template.assoc_fns.iter();
+            assoc_fns.map(move |assoc_fn| (template, assoc_fn))
+        })
+    }
+
+    /// The existing compile's template of each definition this module's
+    /// source writes, one nested in a purpose's body included.
+    fn source_definitions(&self) -> impl Iterator<Item = &'m TopologyTemplate> {
+        let templates = self.compiled.templates.iter();
+        templates.filter(|template| is_source_definition(template))
+    }
+
+    fn instance_function_of(
+        &self,
+        template: &'m TopologyTemplate,
+        assoc_fn: &'m CompiledAssocFn,
+    ) -> InstanceFunction<'m> {
+        InstanceFunction {
+            owner: self.own_definition(&template.name),
+            bounds: &template.trait_bounds,
+            name: &assoc_fn.fn_name,
+            trait_default: (!assoc_fn.is_override).then_some(assoc_fn.trait_name.as_str()),
+        }
     }
 
     /// The module's tolerance class: its first well-formed module-level
@@ -368,6 +429,20 @@ impl<'m> ModuleContext<'m> {
         })
     }
 
+    /// Where this module's source writes the structure or occurrence
+    /// definition `name`, one nested in a purpose's body included.
+    pub(crate) fn own_definition_span(&self, name: &str) -> Option<SourceSpan> {
+        self.parsed.declarations.iter().find_map(|decl| match decl {
+            Declaration::Structure(def) => (def.name == name).then_some(def.span),
+            Declaration::Occurrence(def) => (def.name == name).then_some(def.span),
+            Declaration::Purpose(def) => {
+                let nested = def.structures.iter().find(|nested| nested.name == name)?;
+                Some(nested.span)
+            }
+            _ => None,
+        })
+    }
+
     /// The definition a sub's written target binds to, as the existing
     /// compile checks it: this module's own, then each import's `pub` ones,
     /// then the standard library's.
@@ -397,6 +472,11 @@ impl<'m> ModuleContext<'m> {
         })
     }
 
+    /// The existing compile's trait `name` this module declares.
+    pub(crate) fn own_trait(&self, name: &str) -> Option<&'m CompiledTrait> {
+        self.compiled.trait_defs.iter().find(|t| t.name == name)
+    }
+
     /// The declaration of the trait `name` this module declares.
     fn own_trait_decl(&self, name: &str) -> Option<&'m TraitDecl> {
         self.parsed.declarations.iter().find_map(|decl| match decl {
@@ -420,6 +500,8 @@ pub(crate) struct InstanceFunction<'m> {
     pub(crate) owner: DefinitionName,
     /// The traits the owner is written to conform to, in its module's text.
     pub(crate) bounds: &'m [String],
+    /// The function's name in the trait that declares it.
+    pub(crate) name: &'m str,
     /// The trait whose default body the function is, when the owner writes
     /// no `fn` of its own.
     pub(crate) trait_default: Option<&'m str>,

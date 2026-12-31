@@ -126,7 +126,7 @@ impl WalkedFunctions {
 /// default given to a structure, the module of that trait among those the
 /// structure conforms to; else `declaring`. `None` when the structure's
 /// bounds reach no trait of the default's name, which its lowering reports.
-fn written_in<'p, 'm>(
+pub(crate) fn written_in<'p, 'm>(
     instance: Option<&InstanceFunction<'_>>,
     declaring: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
@@ -135,6 +135,7 @@ fn written_in<'p, 'm>(
         owner,
         bounds,
         trait_default: Some(trait_name),
+        ..
     }) = instance
     else {
         return Some(declaring);
@@ -147,7 +148,7 @@ fn written_in<'p, 'm>(
 
 /// The expressions of `function`'s text: its parameters' defaults, its
 /// `let`s' values and its result.
-fn body(function: &CompiledFunction) -> impl Iterator<Item = &CompiledExpr> {
+pub(crate) fn body(function: &CompiledFunction) -> impl Iterator<Item = &CompiledExpr> {
     function
         .param_defaults
         .iter()

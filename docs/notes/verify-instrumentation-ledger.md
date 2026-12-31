@@ -181,7 +181,9 @@ such a step, carries a cargo-bearing phase.
   (`scripts/name-test-programs.py`) is a tool step under `bookkeeping`, and
   so, since task 12928, are the two describe steps
   (`scripts/describe-test-programs.py begin` before the build, `open` after
-  the listing); the debug pass's `check-dep-info` stays under `postflight`.
+  the listing) and, since task 12929, the test-unit cache's begin and open
+  calls, each right after its describe step. A call's step takes no time when
+  no session is set, and an open's includes any rebuild it had to run; the debug pass's `check-dep-info` stays under `postflight`.
 - **Other phases:** `test_slot_acquire` and `test_slot_release` (the semaphore
   markers), `release_skip_marker`, `infra_pool`, `infra_selective`,
   `infra_static`, `psi_gate`, `compile_gate`, `gui_node_launch`,

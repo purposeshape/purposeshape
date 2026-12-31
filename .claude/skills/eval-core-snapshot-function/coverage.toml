@@ -32,7 +32,7 @@ merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '9b969ad242f3823bc2a884b7be802953779de405'
+blob = '4d9bdf05c2c375c5efba1bbb483e2e68316fd9e7'
 what = '''
 `evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
 snapshot's index kept while it is held, while a live request is on it, or while
@@ -148,7 +148,11 @@ at its rank, `next_ready` places again each whose rank changed, once
 rank and then by arrival; `next_step` ends each request out of time
 (`end_out_of_time`) and drops the bodies that leaves unawaited before each step
 of a turn; and `wait` takes a wake before it delivers a section or blocks
-(`deliver_finished`, `await_report`), where `run` and `drain` leave it; since the schedule hook of gate #10948 (Leo's ruling of 2026-12-30 on esc-10948-1) `Executor::new` hands the ready queue the schedule a test may build a core with (`Builder::schedule`), and the queue then takes the entry that schedule chooses: no walk of this check builds a core with one, and a core built without one takes ready work as before'''
+(`deliver_finished`, `await_report`), where `run` and `drain` leave it; since the schedule hook of gate #10948 (Leo's ruling of 2026-12-30 on esc-10948-1) `Executor::new` hands the ready queue the schedule a test may build a core with (`Builder::schedule`), and the queue then takes the entry that schedule chooses: no walk of this check builds a core with one, and a core built without one takes ready work as before;
+since #13236 `break_rings` has what each node of a ring of bodies answers worked
+out as the rings are judged (`cycle_answers`), before any lookup is made to
+miss, which can close the view such a ring lies in; the order in which the rings
+are acted on, and so the state each move leaves, is as before'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'

@@ -104,6 +104,9 @@ mod production_kernel {
     use std::sync::Mutex;
 
     use reify_constraints::SimpleConstraintChecker;
+    use reify_test_support::stl_bytes::{
+        binary_stl_aabb, binary_stl_edge_topology, binary_stl_enclosed_volume,
+    };
 
     use crate::commands::export_impl;
     use crate::engine::EngineSession;
@@ -111,24 +114,23 @@ mod production_kernel {
     /// The ZIP local-file-header magic that opens every 3MF (OPC) package.
     const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 
-    fn occt_box_engine() -> Option<Mutex<EngineSession>> {
+    const BOX: &str = "structure S { let b = box(10mm, 10mm, 10mm) }";
+
+    fn occt_engine(design: &str) -> Option<Mutex<EngineSession>> {
         if !reify_kernel_occt::OCCT_AVAILABLE {
             eprintln!("Skipping: OCCT not available in this build (stub mode)");
             return None;
         }
         let mut session = EngineSession::with_registered_kernel(Box::new(SimpleConstraintChecker));
         session
-            .load_from_source(
-                "structure S { let b = box(10mm, 10mm, 10mm) }",
-                "export_format_box",
-            )
+            .load_from_source(design, "export_format")
             .expect("load_from_source should succeed with the registered OCCT kernel");
         Some(Mutex::new(session))
     }
 
     #[test]
     fn production_kernel_writes_3mf_as_a_zip_package() {
-        let Some(engine) = occt_box_engine() else {
+        let Some(engine) = occt_engine(BOX) else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -147,7 +149,7 @@ mod production_kernel {
 
     #[test]
     fn production_kernel_refuses_obj_and_writes_nothing() {
-        let Some(engine) = occt_box_engine() else {
+        let Some(engine) = occt_engine(BOX) else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -167,6 +169,42 @@ mod production_kernel {
         assert!(
             !path.exists(),
             "a refused export must not leave a file behind"
+        );
+    }
+
+    /// Task 6104: the export holds the whole boolean body. It is planar, so
+    /// its volume, 50·30·20 − 10·10·20 mm³, is exact up to f32 storage.
+    #[test]
+    fn production_kernel_writes_a_boolean_body_whole_to_stl() {
+        let Some(engine) = occt_engine(
+            "structure S { let body = difference(box(50mm, 30mm, 20mm), box(10mm, 10mm, 40mm)) }",
+        ) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("body.stl");
+
+        export_impl(&engine, "stl", path.to_str().unwrap())
+            .expect("export_impl('stl') must succeed");
+
+        let stl = std::fs::read(&path).expect("the STL export must be readable");
+        let topology = binary_stl_edge_topology(&stl);
+        assert!(
+            topology.closed_and_consistently_oriented && topology.components == 1,
+            "the export must be one closed, consistently oriented body; got {topology:?}"
+        );
+        let extent = binary_stl_aabb(&stl).extent();
+        assert!(
+            extent
+                .iter()
+                .zip([50.0, 30.0, 20.0])
+                .all(|(got, want)| (got - want).abs() <= 1e-3),
+            "the body must span 50 × 30 × 20 mm; got {extent:?}"
+        );
+        let volume = binary_stl_enclosed_volume(&stl);
+        assert!(
+            (volume - 28000.0).abs() <= 28000.0 * 1e-5,
+            "the body must enclose 28000 mm³; got {volume} mm³"
         );
     }
 }

@@ -100,6 +100,7 @@ use crate::affect::Place as RelationPlace;
 use crate::part_reach::{self, Affects, DirectBelow, DirectReach, PartReach};
 use crate::presence::PresenceUndetermined;
 use crate::problem::{ChildInstances, ConstraintShape, Problem, ProblemObjective, UnknownAt};
+use crate::relation_index::RelationIndex;
 use crate::solve_failure::{SolveFailure, SolvesOwn};
 use crate::step_map;
 use crate::trial_verdict::{TrialState, TrialVerdict};
@@ -460,10 +461,10 @@ pub struct Place(Vec<Step>);
 impl Place {
     /// The place the read is of, typed below the owner: an instance's
     /// problem by the instance, a made list by the node that made it
-    /// (`cause_follow::read_place`). Read by the gap probe's tests alone.
+    /// (`step_map::place_of`). Read by the gap probe's tests alone.
     #[cfg(test)]
     pub(crate) fn typed(&self) -> Vec<PathStep> {
-        typed(cause_follow::read_place(&self.0))
+        typed(step_map::place_of(&self.0))
     }
 }
 
@@ -996,10 +997,10 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
     /// and for a part what the part reaches there and one level below;
     /// gives what the part reaches there, none for a walk of everything.
     fn enter(&mut self, at: Vec<Step>, problem: EnteredProblem) -> Option<PartReach> {
-        let relation = &problem.get().relation;
+        let index = RelationIndex::of(&problem.get().relation);
         let reach = self.part.as_mut().map(|part| {
             let reach = part.reach.get(&at).cloned().unwrap_or(PartReach::Whole);
-            part.below.insert(at.clone(), reach.below(relation));
+            part.below.insert(at.clone(), reach.below(&index));
             let direct = match part.direct.get(&at) {
                 Some(direct) => direct.clone(),
                 None => {
@@ -1008,7 +1009,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                     whole
                 }
             };
-            part.direct_below.insert(at.clone(), direct.below(relation));
+            part.direct_below.insert(at.clone(), direct.below(&index));
             reach
         });
         self.entered.push(Entered {
@@ -1115,14 +1116,17 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             .and_then(|part| part.direct.get(at))
             .cloned()
             .expect("an instance a part's walk entered has a direct reach");
-        for (objective, term) in reach.uses(&problem.relation) {
+        // Bound before the loop: the index is not `Sync`, so it must be gone
+        // by the loop's reads.
+        let used = reach.uses(&RelationIndex::of(&problem.relation));
+        let readers = direct.readers(&problem.relation, &used);
+        for (objective, term) in used {
             let written = objective_of(problem, objective);
             let line = self.objective_line(at, written);
             let text = match problem.relation.objectives[objective].terms.len() {
                 1 => Some(Arc::clone(&written.text)),
                 _ => None,
             };
-            let read_directly_by = direct.read_directly_by(&problem.relation.objectives[objective]);
             let name = TermName::new(at.to_vec(), objective, term);
             let steps = name.steps();
             let (read, depended) = self
@@ -1145,7 +1149,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                 value: term_value(read),
                 depended,
                 gap,
-                read_directly_by,
+                read_directly_by: readers[&objective].clone(),
             });
         }
     }
@@ -1393,7 +1397,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                         let cell = failure.as_ref().and_then(PresenceUndetermined::of).map(
                             |undetermined| self.placed_from(from, &at, &undetermined.undefined_at),
                         );
-                        let place = cause_follow::read_place(&at).to_vec();
+                        let place = step_map::place_of(&at).to_vec();
                         Some(follow_structure_presence(self.trial, place, cell).await)
                     }
                     false => None,
@@ -1402,7 +1406,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             }
             Read::Failed => {
                 let failure = failure.expect("a failed read gives its failure");
-                let place = cause_follow::read_place(&at).to_vec();
+                let place = step_map::place_of(&at).to_vec();
                 let failed = match follows {
                     true => {
                         let hop = cause_follow::blocked_at(&failure)

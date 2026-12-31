@@ -198,9 +198,9 @@ structure def Assy {
 ";
 
 /// The artifact contract for an assembly of the batch plate: exit 0 with both
-/// instances in the file, or a non-zero exit with no file. It holds whichever
-/// kernel the build takes, so it stays green when the general route (#5220 /
-/// #6104) later lets this assembly build.
+/// instances in the file, or a non-zero exit with no file. The gate refuses
+/// an instanced batch plate, so the assembly builds on OCCT, but the contract
+/// holds whichever kernel the build takes.
 #[test]
 fn a_posed_assembly_of_the_batch_plate_never_leaves_a_partial_stl() {
     let dir = tempfile::tempdir().expect("failed to create temp dir");

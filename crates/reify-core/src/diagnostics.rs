@@ -595,6 +595,21 @@ pub enum DiagnosticCode {
     /// Error: an elastic-static CG solve uses its iteration cap without converging.
     FeaCgCapExhausted,
 
+    /// Info: names the linear solver one elastic-static mesh was solved with, and why.
+    FeaLinearSolveStrategy,
+
+    /// Error: part of the FEA body moves without resistance, so its stiffness is not positive definite.
+    FeaStiffnessNotPositiveDefinite,
+
+    /// Error: a requested direct solve predicts a factor above the engine's byte ceiling.
+    FeaDirectFactorTooLarge,
+
+    /// Error: a direct solve's true relative residual is above the requested tolerance.
+    FeaDirectResidualAboveTolerance,
+
+    /// Error: a linear solve could not reserve the memory it needs.
+    FeaSolverOutOfMemory,
+
     /// Warning: the FEA model has no nonzero loads.
     FeaNoLoads,
 
@@ -1308,6 +1323,22 @@ impl DiagnosticCode {
             "E_FEA_SINGULAR_STIFFNESS",
         ),
         (DiagnosticCode::FeaCgCapExhausted, "E_FEA_CG_CAP_EXHAUSTED"),
+        (
+            DiagnosticCode::FeaStiffnessNotPositiveDefinite,
+            "E_FEA_STIFFNESS_NOT_POSITIVE_DEFINITE",
+        ),
+        (
+            DiagnosticCode::FeaDirectFactorTooLarge,
+            "E_FEA_DIRECT_FACTOR_TOO_LARGE",
+        ),
+        (
+            DiagnosticCode::FeaDirectResidualAboveTolerance,
+            "E_FEA_DIRECT_RESIDUAL_ABOVE_TOLERANCE",
+        ),
+        (
+            DiagnosticCode::FeaSolverOutOfMemory,
+            "E_FEA_SOLVER_OUT_OF_MEMORY",
+        ),
         (DiagnosticCode::FeaNoLoads, "W_FEA_NO_LOADS"),
         (DiagnosticCode::FeaLoadOnInterior, "E_FEA_LOAD_ON_INTERIOR"),
         (

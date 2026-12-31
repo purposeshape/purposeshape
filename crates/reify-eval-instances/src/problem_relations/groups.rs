@@ -18,24 +18,29 @@
 //!
 //! An unknown is marked where a guard it is listed under, or the guard it
 //! is given under, can be affected by another unknown of its own group:
-//! the sources the second output records for that guard
-//! (`TableAffects::guard`, from `can_affect::guards_record`; for a claim's
-//! hop guard, a cell of an instance on its path, the claim record's
-//! `TableAffects::claims`, leaf ψ₄ #12087), named as the problem names
-//! them.
+//! the sources the second output records for that guard, named as the
+//! problem names them. A guard of the definition's own table is read from
+//! that table's record (`TableAffects::guard`), and so is each guard of an
+//! `auto` the definition writes for an instance below: the guard written on
+//! it in the braces (`TableAffects::braces_guards`), and, for a claim, the
+//! guard of a hop, a cell of an instance on its path
+//! (`TableAffects::claims`, leaf ψ₄ #12087). A guard of the braces the
+//! instance's declarer wrote is read from the record of those braces, which
+//! is in the instance's own terms too.
 
 use std::collections::{HashMap, HashSet};
 
-use reify_core::{PathKey, PathName, PathStep};
-use reify_eval_source::{
-    BelowTies, CollectionMember, MemberTable, Source, TableAffects, TieClass, link_groups,
-};
+use reify_core::PathStep;
+use reify_eval_core::Step;
+use reify_eval_source::{BelowTies, Source, TableAffects, TieClass, link_groups};
 
+use super::by_source::BySource;
 use crate::affect::{
     Affectors, BelowReach, Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::problem::{GuardAt, Problem};
+use crate::relation_steps::step;
 use crate::step_map;
 
 /// What the groups are found from.
@@ -43,15 +48,14 @@ pub(super) struct Listed<'a> {
     pub(super) problem: &'a Problem,
     /// Each unknown the problem lists, as a source of its tables, in the
     /// problem's order.
-    pub(super) sources: &'a [(Source, UnknownName)],
+    pub(super) sources: &'a BySource<UnknownName>,
     /// What each of them reaches, in the same order.
     pub(super) unknowns: &'a [UnknownAffects],
     pub(super) objectives: &'a [ObjectiveRelation],
     /// What can affect each term of an objective the instance writes in the
     /// braces of an instance below.
     pub(super) braces_terms: &'a [Affectors],
-    /// The definition's member table.
-    pub(super) table: &'a MemberTable,
+    /// The relation of the definition's own table.
     pub(super) own: &'a TableAffects,
     /// The relation of the braces its declarer wrote, where it wrote them.
     pub(super) braced: Option<&'a TableAffects>,
@@ -66,6 +70,10 @@ pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
         .iter()
         .map(|unknown| &unknown.reach)
         .collect();
+    let mut positions: HashMap<&UnknownName, usize> = HashMap::with_capacity(count);
+    for (at, listed) in listed.unknowns.iter().enumerate() {
+        positions.entry(&listed.unknown).or_insert(at);
+    }
     let terms = listed
         .objectives
         .iter()
@@ -76,16 +84,18 @@ pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
             affected_by
                 .unknowns
                 .iter()
-                .filter_map(|unknown| position(listed.sources, unknown))
+                .inspect(|_| step())
+                .filter_map(|unknown| positions.get(unknown).copied())
                 .collect()
         });
+    // A link of one unknown joins nothing, and `link_groups` walks every
+    // group for each link it is given.
+    let joining = links(&reaches, &listed.own.below_ties)
+        .into_iter()
+        .chain(terms)
+        .filter(|link| link.len() > 1);
     let alone = (0..count).map(|at| HashSet::from([at]));
-    let found = link_groups(
-        links(&reaches, &listed.own.below_ties)
-            .into_iter()
-            .chain(terms)
-            .chain(alone),
-    );
+    let found = link_groups(joining.chain(alone));
     let mut groups: Vec<Vec<usize>> = found
         .into_iter()
         .map(|group| {
@@ -127,23 +137,26 @@ fn links(reaches: &[&Reach], ties: &[BelowTies]) -> Vec<HashSet<usize>> {
     let mut by_constraint: HashMap<&ConstraintName, HashSet<usize>> = HashMap::new();
     for (at, reach) in reaches.iter().enumerate() {
         for constraint in &reach.constraints {
+            step();
             by_constraint.entry(constraint).or_default().insert(at);
         }
     }
     let mut links: Vec<HashSet<usize>> = by_constraint.into_values().collect();
-    for reach in reaches {
-        for below in reach
-            .below
-            .iter()
-            .filter(|below| below.reached == Reached::Whole)
-        {
-            let steps = below.steps.as_slice();
-            links.push(
-                (0..reaches.len())
-                    .filter(|&other| reaches_inside(reaches[other], steps))
-                    .collect(),
-            );
-        }
+    // One link for each instance reached whole, however many unknowns reach
+    // it so.
+    let whole: HashSet<&[PathStep]> = reaches
+        .iter()
+        .flat_map(|reach| &reach.below)
+        .inspect(|_| step())
+        .filter(|below| below.reached == Reached::Whole)
+        .map(|below| below.steps.as_slice())
+        .collect();
+    for steps in whole {
+        links.push(
+            (0..reaches.len())
+                .filter(|&at| reaches_inside(reaches[at], steps))
+                .collect(),
+        );
     }
     for below in ties {
         for class in &below.classes {
@@ -187,9 +200,11 @@ pub(super) fn read_inside(reach: &Reach, ties: &[BelowTies]) -> Vec<Vec<PathStep
         let named = reach
             .constraints
             .iter()
+            .inspect(|_| step())
             .any(|constraint| constraint.typed().starts_with(&below.steps));
         let tied = ties
             .iter()
+            .inspect(|_| step())
             .filter(|ties| ties.steps == below.steps)
             .flat_map(|ties| &ties.classes)
             .any(|class| inputs.iter().any(|input| holds(class, input)));
@@ -209,10 +224,12 @@ fn reaches_inside(reach: &Reach, steps: &[PathStep]) -> bool {
     reach
         .constraints
         .iter()
+        .inspect(|_| step())
         .any(|constraint| constraint.typed().starts_with(steps))
         || reach
             .below
             .iter()
+            .inspect(|_| step())
             .any(|reached| reached.steps.starts_with(steps) || steps.starts_with(&reached.steps))
 }
 
@@ -221,6 +238,7 @@ fn inputs_at(reach: &Reach, steps: &[PathStep]) -> Vec<Input> {
     reach
         .below
         .iter()
+        .inspect(|_| step())
         .filter(|below| below.steps == steps)
         .filter_map(|below| match &below.reached {
             Reached::Inputs(inputs) => Some(inputs.clone()),
@@ -239,78 +257,38 @@ fn presence_affected_by(listed: &Listed<'_>, at: usize) -> Vec<usize> {
         .iter()
         .chain(&unknown.given_under)
         .flat_map(|guard| guard_sources(listed, guard))
-        .filter_map(|source| {
-            listed
-                .sources
-                .iter()
-                .position(|(listed, _)| *listed == source)
-        })
+        .filter_map(|source| listed.sources.position(&source))
         .collect()
 }
 
 /// The sources, in the problem's own terms, that can affect `guard`: an
-/// own guard cell's; those of a guard of the braces the declarer wrote, what
-/// it reads of the writer, inputs of the problem, among them; those of a
-/// guard of braces the instance writes for a sub or a keyed entry that are
-/// the instance's own members; or those of a guard test of a hop of a claim the instance writes, a guard cell of
-/// an instance on the claim's path, by the claim record. None for a guard
-/// the second output records nothing of.
+/// own guard cell's; a guard of the braces the declarer wrote, whatever it
+/// reads: an unknown the instance decides, a value it is given, by name or by
+/// path, or what it reads of the writer; a guard of an argument the instance writes
+/// in the braces of a sub or a keyed entry; or a guard test of a hop of a
+/// claim the instance writes, a guard cell of an instance on the claim's
+/// path. None for a guard the second output records nothing of.
 fn guard_sources(listed: &Listed<'_>, guard: &GuardAt) -> Vec<Source> {
-    recorded_sources(listed.table, listed.own, listed.braced, guard).unwrap_or_default()
+    recorded_sources(listed.own, listed.braced, guard).unwrap_or_default()
 }
 
 /// The sources [`guard_sources`] names for `guard`, or `None` where the
 /// second output records nothing of it, so that a reader that must know
 /// nothing can affect a guard tells "nothing" from "not recorded".
 pub(super) fn recorded_sources(
-    table: &MemberTable,
     own: &TableAffects,
     braced: Option<&TableAffects>,
     guard: &GuardAt,
 ) -> Option<Vec<Source>> {
-    match guard.steps.as_slice() {
-        [step] => {
-            if let Some(k) = step_map::guard_index(step) {
-                own.guard(k).map(<[Source]>::to_vec)
-            } else if let Some(k) = step_map::braces_guard_index(step) {
-                braced
-                    .and_then(|braced| braced.guard(k))
-                    .map(<[Source]>::to_vec)
-            } else {
-                None
-            }
-        }
-        [sub, rest @ .., last] => {
-            if let Some(k) = step_map::guard_index(last) {
-                return hop_guard_sources(own, &guard.steps[..guard.steps.len() - 1], k, guard);
-            }
-            let (Some(sub), Some(k)) = (
-                step_map::member_name(sub),
-                step_map::braces_guard_index(last),
-            ) else {
-                return None;
-            };
-            let key = match rest {
-                [] => None,
-                [element] => match step_map::element_of(element) {
-                    Some(reify_core::PathElement::Key(key)) => Some(key),
-                    _ => return None,
-                },
-                _ => return None,
-            };
-            braces_written(table, &sub, key.as_ref())
-                .and_then(|braces| braces.affects().guard(k).map(<[Source]>::to_vec))
-                .map(|sources| {
-                    sources
-                        .into_iter()
-                        .filter_map(|source| match source {
-                            Source::Writer(read) => read.own_member().cloned().map(Source::Member),
-                            Source::Member(_) | Source::Auto(_) | Source::Handed(_) => None,
-                        })
-                        .collect()
-                })
-        }
-        [] => None,
+    let (last, instance) = guard.steps.split_last()?;
+    let own_guard = step_map::guard_index(last);
+    let braces_guard = step_map::braces_guard_index(last);
+    match (instance, own_guard, braces_guard) {
+        ([], Some(k), _) => own.guard(k).map(<[Source]>::to_vec),
+        ([], None, Some(k)) => braced?.guard(k).map(<[Source]>::to_vec),
+        (at, Some(k), _) => hop_guard_sources(own, at, k, guard),
+        (at, None, Some(k)) => argument_guard_sources(own, at, k),
+        (_, None, None) => None,
     }
 }
 
@@ -321,51 +299,34 @@ pub(super) fn recorded_sources(
 /// path. None where no claim records it.
 fn hop_guard_sources(
     own: &TableAffects,
-    at: &[reify_eval_core::Step],
+    at: &[Step],
     k: u64,
     guard: &GuardAt,
 ) -> Option<Vec<Source>> {
     own.claims
         .iter()
         .flat_map(|claim| &claim.hops)
-        .filter(|hop| step_map::core_steps(&hop.steps).is_ok_and(|steps| steps == at))
+        .filter(|hop| stands_at(&hop.steps, at))
         .flat_map(|hop| hop.declarations.iter().flatten())
         .find(|test| test.index == k && test.condition == guard.condition)
         .map(|test| test.sources.clone())
 }
 
-/// The braces `table` writes for its sub `sub`, or for its keyed entry
-/// `key` of the collection `sub`; the first declaration's that has them.
-fn braces_written<'t>(
-    table: &'t MemberTable,
-    sub: &PathName,
-    key: Option<&PathKey>,
-) -> Option<&'t MemberTable> {
-    for member in table {
-        if member.name.as_ref() == Some(sub) {
-            let braces = match (key, &member.collection) {
-                (None, _) => member.braces.as_ref(),
-                (Some(key), Some(CollectionMember::Keyed(entries))) => entries
-                    .iter()
-                    .find(|entry| &entry.key == key)
-                    .and_then(|entry| entry.braces.as_ref()),
-                (Some(_), _) => None,
-            };
-            if braces.is_some() {
-                return braces;
-            }
-        }
-        if let Some(found) = member
-            .branches
-            .iter()
-            .find_map(|branch| braces_written(branch, sub, key))
-        {
-            return Some(found);
-        }
-    }
-    None
+/// The sources `own` records for the guard numbered `k` of the braces its
+/// table writes on the instance at `at` below, where an argument is written
+/// under it. They are in the writer's terms already, lifted through that
+/// instance. None where no argument of those braces is under it.
+fn argument_guard_sources(own: &TableAffects, at: &[Step], k: u64) -> Option<Vec<Source>> {
+    own.braces_guards
+        .iter()
+        .filter(|below| stands_at(&below.steps, at))
+        .flat_map(|below| &below.guards)
+        .find(|guard| guard.index == k)
+        .map(|guard| guard.sources.clone())
 }
 
-fn position(sources: &[(Source, UnknownName)], unknown: &UnknownName) -> Option<usize> {
-    sources.iter().position(|(_, held)| held == unknown)
+/// Whether the instance below that the second output names by the typed
+/// steps `steps` is the one at `at`.
+fn stands_at(steps: &[PathStep], at: &[Step]) -> bool {
+    step_map::core_steps(steps).is_ok_and(|steps| steps == at)
 }

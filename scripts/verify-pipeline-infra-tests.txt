@@ -65,6 +65,7 @@ scripts/reify_verify/selection.py    tests/infra/test_skill_coverage_records.sh
 .claude/skills/eval-core-trial-truth/coverage.toml    tests/infra/test_skill_coverage_records.sh
 .claude/skills/eval-core-snapshot-function/coverage.toml    tests/infra/test_skill_coverage_records.sh
 .claude/skills/eval-core-no-extra-work/coverage.toml    tests/infra/test_skill_coverage_records.sh
+.claude/skills/eval-core-eventually-answered/coverage.toml    tests/infra/test_skill_coverage_records.sh
 # Task 9113: verify_scope_fixture_lib.sh is sourced by the five test_verify_scope*.sh scenario
 # members and read by the source-mode member test_verify_scope_source_mode.sh; the wildcard selects
 # all six, and deliberately inherits test_verify_scope.sh's LONG_LEAF_WALLS wall for the loop.
@@ -605,6 +606,9 @@ scripts/affected-crates-lib.sh       tests/infra/test_verify_*.sh
 # The path-attribution and compile-closure home both libs above read (task 8662).
 scripts/reify_path_attribution.py    tests/infra/test_affected_crates_lib.sh
 scripts/reify_path_attribution.py    tests/infra/test_verify_*.sh
+# Task 9313: the crate scope tables' reader, and the member whose assertions live in its .py.
+scripts/reify_path_attribution.py    tests/infra/test_crate_scope_declarations.sh
+tests/infra/test_crate_scope_declarations.py    tests/infra/test_crate_scope_declarations.sh
 scripts/release-scope-lib.sh         tests/infra/test_verify_*.sh
 scripts/cpu-admit.sh                 tests/infra/test_verify_*.sh
 # cpu-admit.sh also gets its own dedicated integration guard (task 5125
@@ -867,8 +871,12 @@ scripts/lib_native_ld_path.sh           tests/infra/test_verify_ld_library_path_
 scripts/lib_native_ld_path.sh           tests/infra/test_run_gui_scripts.sh
 scripts/lib_native_ld_path.sh           tests/infra/test_canon_interactive.sh
 crates/reify-build-utils/native-deps.toml  tests/infra/test_verify_ld_library_path_scope.sh
-# The cargo runner's only behavioural guard is that member's Section H.
+# The cargo runner's loader path is that member's Section H. Task 12929: how it starts a test under the
+# test-unit cache is test_run_with_occt_units.sh's, over the stand-in client; the member's own .py selects it.
 .cargo/run-with-occt.sh                 tests/infra/test_verify_ld_library_path_scope.sh
+.cargo/run-with-occt.sh                 tests/infra/test_run_with_occt_units.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_run_with_occt_units.sh
+tests/infra/test_run_with_occt_units.py    tests/infra/test_run_with_occt_units.sh
 
 # Task 5888: the host-global systemd unit ExecStart pinning guard. The suite's
 # Part B EXTRACTS install_build_services() out of scripts/setup-dev.sh and runs
@@ -1067,6 +1075,14 @@ tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_build_rs.sh
 tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_pipeline.sh
 tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_test_lib.sh
 tests/infra/test_tree_sitter_test_lib.py    tests/infra/test_tree_sitter_test_lib.sh
+# Task 9247: the hygiene member runs one fixture-building case of each member
+# below and asserts that its TMPDIR ends empty.
+tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_tmp_hygiene.sh
+tests/infra/test_tree_sitter_freshness.sh  tests/infra/test_tree_sitter_tmp_hygiene.sh
+tests/infra/test_tree_sitter_generate_stamp.sh  tests/infra/test_tree_sitter_tmp_hygiene.sh
+tests/infra/test_tree_sitter_build_rs.sh  tests/infra/test_tree_sitter_tmp_hygiene.sh
+tests/infra/test_tree_sitter_pipeline.sh  tests/infra/test_tree_sitter_tmp_hygiene.sh
+tests/infra/test_tree_sitter_tmp_hygiene.py  tests/infra/test_tree_sitter_tmp_hygiene.sh
 
 # Task 9727 (issue #1): both generators must pass `--abi 14`, held by one
 # behavioural suite. The .py row mirrors test_flake_density_report.py above:
@@ -1714,16 +1730,16 @@ scripts/lib_proc_reaper.sh    tests/infra/test_proc_reaper.sh
 scripts/reap-orphaned-test-binaries.sh    tests/infra/test_proc_reaper.sh
 # Task 9061: the verify planner runs this guard's `check` at plan time (selection.py::_lock_charter), so an edit to it selects the lock-charter tests (the guard, its lifecycle pins, the decompose guard) and catches an _EXTS edit made without its CANONICAL_EXTS / lcl_canonical_extensions pins (the esc-6067-3 shape) at task verify.
 scripts/lock-charter-guard.sh    tests/infra/test_lock_charter_*.sh
-# Task 9403: the harness-layout engine, the consolidatable-crate set's owner and nextest's config select its member. A consolidatable crate's Cargo.toml selects it through scripts/reify_verify/selection.py, which reads the crate set from that owner.
+# Task 9403: the harness-layout engine, the scope-table reader it imports (task 9313) and nextest's config select its member. Any Cargo.toml selects it through scripts/reify_verify/selection.py.
 scripts/harness_layout.py                tests/infra/test_harness_layout.sh
-tests/infra/harness-layout-lib.sh        tests/infra/test_harness_layout.sh
+scripts/reify_path_attribution.py        tests/infra/test_harness_layout.sh
 .config/nextest.toml                     tests/infra/test_harness_layout.sh
 # Task 9404: the engine's measure lexes through the Python lexer seam and the shared lexer lib, so an edit to either selects its member.
 scripts/rust_lexed_source.py             tests/infra/test_harness_layout.sh
 scripts/lib_rust_production_view.sh      tests/infra/test_harness_layout.sh
 # Task 9405: the engine's stale-selector check reads the heavy export as a structured surface (PRD §6.4), so an edit to its lib selects the member.
 scripts/heavy-test-filter-lib.sh         tests/infra/test_harness_layout.sh
-# Task 9405: the engine reads the crate set and the heavy export through the gate's bash seam, so an edit to the seam selects the member.
+# Task 9405: the engine reads the heavy export through the gate's bash seam, so an edit to the seam selects the member.
 scripts/reify_verify/bashcall.py         tests/infra/test_harness_layout.sh
 scripts/reify_verify/childproc.py        tests/infra/test_harness_layout.sh
 # Task 7335: reify-jobserver.service's one rendering site is setup-dev.sh's library block, which the redeploy script sources and test_redeploy_jobserver_unit.py pins.
@@ -1786,6 +1802,21 @@ tests/infra/test_verify_build_inputs.py    tests/infra/test_verify_build_inputs.
 tests/infra/test_verify_pass_facts.py    tests/infra/test_verify_pass_facts.sh
 scripts/cargo_depinfo.py    tests/infra/test_test_programs_build.sh
 scripts/harness_layout.py    tests/infra/test_test_programs_build.sh
+# Task 12929: testunits.py makes verify's calls to dark-factory's test-unit cache. A package module, so it takes
+# the glob rows as every package module above, plus the real cargo member, which runs the runner's prefix and
+# reads the policy under a real nextest. Its member's own .py and the stand-in client select its wrapper.
+scripts/reify_verify/testunits.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/testunits.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/testunits.py    tests/infra/test_test_programs_build.sh
+tests/infra/test_verify_test_units.py    tests/infra/test_verify_test_units.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_verify_test_units.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_test_programs_build.sh
+# Task 12929: the cache's policy. Its member holds the grammar and accounts for each variable; the real cargo
+# member shows that nextest sets each NEXTEST_ one it removes. The runner script's prefix runs there too.
+verify-units.toml    tests/infra/test_verify_units_policy.sh
+verify-units.toml    tests/infra/test_test_programs_build.sh
+.cargo/run-with-occt.sh    tests/infra/test_test_programs_build.sh
+tests/infra/test_verify_units_policy.py    tests/infra/test_verify_units_policy.sh
 # Task 9314: the member that holds selection to reify-audit's scope file. Its own .py and the harness it
 # drives select its wrapper (scope_record_harness.py imports the other three).
 tests/infra/test_verify_audit_scope.py    tests/infra/test_verify_audit_scope.sh

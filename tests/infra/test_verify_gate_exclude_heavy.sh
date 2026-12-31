@@ -28,6 +28,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/test_helpers.sh"
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
+[ -f "$SCRIPT_DIR/copy_list_preflight_lib.sh" ] || { echo "ERROR: copy_list_preflight_lib.sh not found at $SCRIPT_DIR/copy_list_preflight_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/copy_list_preflight_lib.sh"
 
 echo "=== REIFY_GATE_EXCLUDE_HEAVY knob-gated gate exclusion tests (task 4915 / A4) ==="
 
@@ -269,14 +271,14 @@ assert "role=task, knob=1, action=lint: plan has NO heavy partition header (no t
     _ "$_plan" "$HEAVY_HEADER_PREFIX"
 
 # A TEST action can still carry no test passes: `--scope staged` on a clean
-# index classifies RUN_RUST=0. Captured in a throwaway repo (scripts/ and
-# .config/ committed, nothing staged) so neither the host checkout's index nor
+# index classifies RUN_RUST=0. Captured in a throwaway repo (a verify sandbox,
+# committed, nothing staged) so neither the host checkout's index nor
 # a MERGE_HEAD in it (which forces --scope all) can change that classification.
 CLEAN_INDEX_FIX="$(mktemp -d)"
 trap 'rm -rf "$CLEAN_INDEX_FIX"' EXIT
-cp -R "$REPO_ROOT/scripts" "$REPO_ROOT/.config" "$CLEAN_INDEX_FIX/"
+copy_verify_sandbox "$CLEAN_INDEX_FIX" || exit 1
 git -C "$CLEAN_INDEX_FIX" init -q
-git -C "$CLEAN_INDEX_FIX" add scripts .config
+git -C "$CLEAN_INDEX_FIX" add -A
 git -C "$CLEAN_INDEX_FIX" -c user.email=test@invalid.local -c user.name=test commit -q -m base
 
 capture_print_plan _plan "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \

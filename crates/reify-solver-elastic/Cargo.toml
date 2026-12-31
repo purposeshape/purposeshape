@@ -6,6 +6,9 @@ license.workspace = true
 description = "Linear-elastostatic FEA solver kernel for Reify (PRD docs/prds/v0_3/structural-analysis-fea.md)"
 build = "build.rs"
 
+[package.metadata.reify-scope]
+release_sensitive = true
+
 [build-dependencies]
 reify-build-utils.workspace = true
 

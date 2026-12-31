@@ -6,6 +6,11 @@ license.workspace = true
 description = "Engine facade and evaluation loop for Reify"
 autotests = false
 
+[package.metadata.reify-scope]
+corpus_reader = true
+release_sensitive = true
+harness_consolidatable = true
+
 [dependencies]
 workspace-feature-union.workspace = true
 reify-ast.workspace = true
@@ -86,8 +91,8 @@ reify-ir.workspace = true
 # tests/annotation_materialization_eval.rs and by tests/harness_engine/'s
 # diagnostics_cache_replay_migration.rs and engine_eval_commit_migration.rs;
 # as a dev-dependency feature it never reaches a non-test build. Cost: the
-# merge gate's release test pass (scripts/release-sensitive-crates.txt selects
-# this crate) therefore builds its own release reify-compiler and
+# merge gate's release test pass (this crate declares release_sensitive, above)
+# therefore builds its own release reify-compiler and
 # reify-doc-build instead of reusing the release pre-build's.
 reify-compiler = { workspace = true, features = ["test-support"] }
 # Self-dev-dep enables `test-instrumentation`-gated accessors (e.g. Engine::last_guard_phase_group_evals) in integration tests; see src/engine_admin.rs
@@ -201,6 +206,13 @@ reify-mesh-morph = { workspace = true, features = ["testing"] }
 # tests/imported_field_smoke_e2e.rs, is itself `test-fixtures`-gated, so
 # dropping this dev-dep breaks those tests in has_openvdb builds.
 reify-kernel-openvdb = { workspace = true, features = ["test-fixtures"] }
+# Task 8374: the elastic-static seam's tests arm
+# `reify_solver_elastic::linear_solve::fault_injection::FaultProbe` (an
+# out-of-memory reservation; proof that no factorisation was attempted), as
+# reify-solver-elastic's own self-dev-dep does. The hook stays inert unless a
+# test installs a probe, and release builds never enable the feature. It adds no
+# package to the graph.
+reify-solver-elastic = { workspace = true, features = ["linear-solve-fault-injection"] }
 
 # Test targets are declared, not discovered (autotests = false): docs/contributor/harness-layout-contract.md
 [[test]]
@@ -226,6 +238,10 @@ path = "tests/harness_dynamics/main.rs"
 [[test]]
 name = "harness_engine"
 path = "tests/harness_engine/main.rs"
+
+[[test]]
+name = "harness_fea_linear_solve"
+path = "tests/harness_fea_linear_solve/main.rs"
 
 [[test]]
 name = "harness_fea_solver_e2e"

@@ -17,15 +17,16 @@
 //! braces write. A definition's own table also records the deep summaries a
 //! problem cannot read from its children: for each instance one level below, which
 //! of its inputs some link inside it reads together at any depth; each
-//! objective's terms and what it reads directly; each guard's sources; and
-//! what each written argument reads of unknowns. Each table also records
-//! where an undetermined verdict's cause can start, and what can affect each
-//! such place ([`crate::gap_places`], leaf γ₂ #11837), and, for each `auto`
-//! it writes by path, each hop's guard tests with what can affect each in
-//! its own terms (leaf ψ₄ #12087). What each unknown's own
-//! solve is given, and the tie classes of the definition's own inputs, stay
-//! in the settled closures: the pass reads them there when it records an
-//! owner, and nothing reads a copy.
+//! objective's terms and what it reads directly; each guard's sources, and
+//! those of each guard it writes on an argument in the braces of an instance
+//! below; and what each written argument reads of unknowns. Each table also
+//! records where an undetermined verdict's cause can start, and what can
+//! affect each such place ([`crate::gap_places`], leaf γ₂ #11837), and, for
+//! each `auto` it writes by path, each hop's guard tests with what can affect
+//! each in its own terms (leaf ψ₄ #12087). What each unknown's own solve is
+//! given, and the tie classes of the definition's own inputs, stay in the
+//! settled closures: the pass reads them there when it records an owner, and
+//! nothing reads a copy.
 //!
 //! This is the top of the pass's layers, each a crate-level module that
 //! imports only those below it: `affect_forms` lists each definition's forms
@@ -42,7 +43,7 @@ use reify_core::PathName;
 use crate::affect_closures::{AffectClosures, BelowInstance};
 use crate::affect_forms::{BelowKey, Form, Forms};
 use crate::affect_sources::{
-    Claim, Sources, claims, named_sources, numbers_holding, ordered, own_sources, writer_reads,
+    Claim, SourceOrder, Sources, claims, named_sources, numbers_holding, ordered, writer_reads,
 };
 use crate::affects_by_handed::AffectsByHanded;
 use crate::argument_reads::argument_reads;
@@ -53,12 +54,13 @@ use crate::let_frame::LetFrame;
 use crate::member_table::MemberTable;
 use crate::names::Names;
 use crate::table_affects::{
-    BelowGiven, BelowReach, BelowTies, ClaimHops, GuardAffects, HandedPath, InputsReached,
-    ObjectiveAffects, Reach, Reached, Source, SourceAffects, TableAffects, TermAffects, TieClass,
-    WriterRead,
+    BelowGiven, BelowGuards, BelowReach, BelowTies, ClaimHops, GuardAffects, HandedPath,
+    InputsReached, ObjectiveAffects, Reach, Reached, Source, SourceAffects, TableAffects,
+    TermAffects, TieClass, WriterRead,
 };
 use crate::table_walk::{Frame, Written, braces_tables, each_braces_mut, own_units, walk};
 use crate::unit::{Argument, ArgumentScope};
+use crate::unit_id::UnitId;
 
 /// Records what the sources of the tables of `definitions` can affect,
 /// braces tables included; the definitions they write or make may be
@@ -170,7 +172,7 @@ fn own_record<'d>(
         .map(|read| closures.through_solves(form, read))
         .collect();
     let below = closures.below_instances(form);
-    let mut order = own_sources(forms, form);
+    let mut order = closures.own_sources_of(form).clone();
     order.extend(
         forms
             .handed_of(definition)
@@ -226,6 +228,7 @@ fn own_record<'d>(
             .map(|sources| ordered(sources, &order))
             .collect(),
         guards: guards_record(closures, frame, &definition.members, [], &order),
+        braces_guards: braces_guards_record(closures, form, &order),
         arguments: argument_reads(direct, form, &order),
         places: places(closures, frame, &definition.members, &order, &claims),
         instances_below: below.iter().fold(Vec::new(), |mut listed, instance| {
@@ -293,6 +296,7 @@ fn braces_record<'d>(
                 .chain(written.path_arguments.iter().map(|path| &path.argument)),
             &sources,
         ),
+        braces_guards: Vec::new(),
         arguments: Vec::new(),
         places: places(closures, frame, table, &sources, &[]),
         instances_below: Vec::new(),
@@ -343,7 +347,7 @@ fn classes_record<'d>(closures: &AffectClosures<'_, 'd>, form: Form<'d>) -> Vec<
 fn claims_record<'d>(
     closures: &AffectClosures<'_, 'd>,
     form: Form<'d>,
-    order: &[Source],
+    order: &SourceOrder,
 ) -> Vec<ClaimHops> {
     claims(closures.forms(), form)
         .into_iter()
@@ -399,7 +403,7 @@ fn objectives_record<'d>(
     term_frame: LetFrame<'d>,
     table: &'d MemberTable,
     direct: &AffectClosures<'_, 'd>,
-    order: &[Source],
+    order: &SourceOrder,
 ) -> Vec<ObjectiveAffects> {
     let mut found = Vec::new();
     walk(table, &mut Vec::new(), &mut |member, enclosing| {
@@ -435,30 +439,87 @@ fn guards_record<'d>(
     frame: Frame<'d, Form<'d>>,
     table: &'d MemberTable,
     arguments: impl IntoIterator<Item = &'d Argument>,
-    order: &[Source],
+    order: &SourceOrder,
 ) -> Vec<GuardAffects> {
-    let mut found: Vec<(u64, Sources)> = Vec::new();
-    let mut add = |guard: Option<Guard>| {
-        let Some(guard) = guard else {
-            return;
-        };
-        let sources = match guard.unit {
-            Some(unit) => closures.units_sources(frame, [unit], None, None),
-            None => closures.everything(frame),
-        };
-        match found.iter_mut().find(|(index, _)| *index == guard.index) {
-            Some((_, held)) => held.extend(sources),
-            None => found.push((guard.index, sources)),
-        }
-    };
-    walk(table, &mut Vec::new(), &mut |member, _| add(member.guard));
-    for argument in arguments
+    let mut guards: Vec<Guard> = Vec::new();
+    walk(table, &mut Vec::new(), &mut |member, _| {
+        guards.extend(member.guard);
+    });
+    guards.extend(guards_in_braces(arguments));
+    numbered(guards, order, |unit| match unit {
+        Some(unit) => closures.units_sources(frame, [unit], None, None),
+        None => closures.everything(frame),
+    })
+}
+
+/// The guards of the arguments `form`'s table writes in the braces of each
+/// instance below whose definition the pass knows, by name or by path, in
+/// table order, with what can affect each in `form`'s terms: a guard's own
+/// unit, each read of it lifted onto what `form` writes for that instance, or
+/// every source of `form` where the guard has no unit. An argument another
+/// replaces writes none ([`Forms::written`]). An instance given no such guard
+/// has no entry, and neither has one whose definition the pass does not know,
+/// whatever is written for it.
+fn braces_guards_record<'d>(
+    closures: &AffectClosures<'_, 'd>,
+    form: Form<'d>,
+    order: &SourceOrder,
+) -> Vec<BelowGuards> {
+    let mut found = Vec::new();
+    walk(
+        &form.definition.members,
+        &mut Vec::new(),
+        &mut |member, _| {
+            for below in closures.forms().written(form, member) {
+                let Some(target) = below.target else {
+                    continue;
+                };
+                let by_path = below.path_arguments.iter().map(|path| &path.argument);
+                let frame = Frame::braces(target, form, below.braces);
+                let guards = numbered(
+                    guards_in_braces(below.arguments.iter().copied().chain(by_path)),
+                    order,
+                    |unit| match unit {
+                        Some(unit) => closures.units_sources(frame, [unit], None, Some(&below.key)),
+                        None => closures.everything(Frame::own(form)),
+                    },
+                );
+                if !guards.is_empty() {
+                    found.push(BelowGuards {
+                        steps: below.key.steps(),
+                        guards,
+                    });
+                }
+            }
+        },
+    );
+    found
+}
+
+/// The guard of each of `arguments` that is written under one in braces.
+fn guards_in_braces<'d>(
+    arguments: impl IntoIterator<Item = &'d Argument>,
+) -> impl Iterator<Item = Guard> {
+    arguments
         .into_iter()
         .filter(|argument| argument.written == ArgumentScope::Braces)
-    {
-        add(argument.guard);
+        .filter_map(|argument| argument.guard)
+}
+
+/// `guards` by ascending number, one record for each number, with what
+/// `sources` says of its unit, listed in `order`.
+fn numbered(
+    guards: impl IntoIterator<Item = Guard>,
+    order: &SourceOrder,
+    sources: impl Fn(Option<UnitId>) -> Sources,
+) -> Vec<GuardAffects> {
+    let mut found: BTreeMap<u64, Sources> = BTreeMap::new();
+    for guard in guards {
+        found
+            .entry(guard.index)
+            .or_default()
+            .extend(sources(guard.unit));
     }
-    found.sort_by_key(|(index, _)| *index);
     found
         .into_iter()
         .map(|(index, sources)| GuardAffects {

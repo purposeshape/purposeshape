@@ -22,8 +22,10 @@
 //! element's, the collection's); the owner's is outside it; a made or an
 //! opened instance has none. A forall block's constraint's `element` is its
 //! element of the collection the block ranges over, which the problem
-//! records. A node's `place` is the node itself. No other binding is
-//! placed.
+//! records. A node's `place` is the node itself. A node's `declarer` is the
+//! node one step up, where a guarded node reports the guard cells it stands
+//! under and a `constrained` node those of the constraints it counts. No
+//! other binding is placed.
 //!
 //! The rules. A parameter with no value, a literal `undef`, an operation
 //! with no value, an unknown its solve or the trial assigned nothing, and a
@@ -37,9 +39,11 @@
 //! the instances that cell made, to each such parameter. A binding that
 //! cannot be placed is a start, unresolved, at the node that read it,
 //! never dropped and never a first hop; a name of the owner's writer is a
-//! start outside the owner. Each place is followed once, so it ends; and an
-//! undetermined verdict never ends without a start: where nothing else is
-//! found, the gap starts at the verdict.
+//! start outside the owner. A start at a node no typed step names, a
+//! structural query's list or a `constrained` node, is named by the instance
+//! or collection that holds it. Each place is followed once, so it ends;
+//! and an undetermined verdict never ends without a start: where nothing
+//! else is found, the gap starts at the verdict.
 //!
 //! A failure is followed here too ([`FailureFollowing`], leaf η #11843):
 //! while what failed is the core's blocked-by at a ref, the ref is placed by
@@ -350,8 +354,9 @@ impl Following {
     /// The following of the guard cell at `guard`, read undefined, of the
     /// verdict of undetermined presence at `verdict`: the cell's cause is
     /// followed as an undetermined verdict's is. A guard cell is no place a
-    /// relation lists, so it is no first hop and no start: the gap has no
-    /// first hop, and where nothing else is found it starts at the verdict.
+    /// relation lists, so it is no first hop, and the gap has none. It is a
+    /// start where it is itself the cause, a literal `undef` or an operation
+    /// with no value; where nothing is found the gap starts at the verdict.
     pub(crate) fn of_guard(verdict: Vec<Step>, guard: Vec<Step>, undefined: &Undefined) -> Self {
         let mut following = Self {
             verdict: verdict.clone(),
@@ -972,19 +977,6 @@ pub(crate) fn placed_from_reader(
     }
 }
 
-/// The place a structure read at `node` is of: an instance's problem is
-/// of the instance, a node's made list of the node, any other read of its
-/// own node. It is where a structure read that gives no further hop starts,
-/// named as a relation names a place.
-pub(crate) fn read_place(node: &[Step]) -> &[Step] {
-    match node.split_last() {
-        Some((last, held)) if *last == step_map::problem() || *last == step_map::made_list() => {
-            held
-        }
-        _ => node,
-    }
-}
-
 /// The instance of the cell at `at`, whose bindings it reads through: one
 /// step up ([`instance_of`]).
 pub(crate) fn cell_instance(at: &[Step]) -> Vec<Step> {
@@ -1061,6 +1053,10 @@ fn base(at: &[Step], node: Node, instance: &[Step], problem: Option<&Problem>, n
         },
         declarations::ELEMENT => element(at, instance, problem),
         declarations::PLACE => Base::Below(at.to_vec()),
+        declarations::DECLARER => match at.split_last() {
+            Some((_, declarer)) => Base::Below(declarer.to_vec()),
+            None => Base::Unplaced,
+        },
         _ => Base::Unplaced,
     }
 }

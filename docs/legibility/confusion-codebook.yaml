@@ -7420,6 +7420,13 @@ entries:
     manifested_phase: unknown
     note: The agent issued a Bash call, but Bash is disabled for this session, so the call failed with a tool error. This shows the agent assuming an unrestricted default toolset.
     evidence_quote: '<tool_use_error>Error: No such tool available: Bash. Bash is disabled for this session, in subagents as well as here.</tool_use_error>'
+  - date: '2026-12-30'
+    project: reify
+    session: d5c87633-5cc3-44e6-ae19-8b32225940f4
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The session invoked Bash, which is disabled for this session, so the agent assumed a toolset broader than the one it had. Phase is not supported by the digest.
+    evidence_quote: 'Error: No such tool available: Bash. Bash is disabled for this session, in subagents as well as here.'
   last_seen_runs:
   - census-reify-20261106
   - census-reify-20261112
@@ -9916,6 +9923,20 @@ entries:
     manifested_phase: unknown
     note: A wc call against .task/iterations.jsonl fails because the per-lane task-meta iterations file is absent at the path the agent expected.
     evidence_quote: '(record 34) [no such file or directory] wc: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-30'
+    project: reify
+    session: 7d94e2cd-38e2-454c-b6d7-81dfc4c43a85
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent reads .task/iterations.jsonl in a warm-lane worktree and gets No such file or directory, matching the codebook entry's missing per-lane task-meta iterations.jsonl at its expected path.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-30'
+    project: reify
+    session: 22f5cb11-afc5-406d-ae2b-f556f6e32973
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: 'Same mechanism: an iterations.jsonl read at an assumed lane-local path returns does-not-exist. The digest path is .task/iterations.jsonl rather than the task-meta path the title names, so this is a partial match on the path.'
+    evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-6/.task/iterations.jsonl"}) -> File does not exist.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -10755,6 +10776,13 @@ entries:
     manifested_phase: unknown
     note: Warm-lane worktree session (cwd _lane-6) tried to read .task/plan.json and got 'No such file or directory'. This shows the plan.json-missing mechanism the entry names. The digest does not show whether this occurred at bootstrap, so phases are left unknown.
     evidence_quote: 'cat: .task/plan.json: No such file or directory'
+  - date: '2026-12-30'
+    project: reify
+    session: c0792988-82b2-4263-b302-023c3484631f
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Warm-lane task directory lacks .task/plan.json, so the agent's Read of the expected plan file fails with 'File does not exist'.
+    evidence_quote: '(record 25) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-51/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-51.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -11123,6 +11151,13 @@ entries:
     origin_phase: unknown
     manifested_phase: unknown
     note: The agent issued a Grep pattern using a look-behind assertion, (?<!fn ), and the ripgrep backend rejected it because look-around is unsupported without PCRE2. This is the assumed-full-PCRE-support mechanism the entry names. The digest does not establish a phase.
+    evidence_quote: 'error: look-around, including look-ahead and look-behind, is not supported'
+  - date: '2026-12-30'
+    project: reify
+    session: fe4fd0a7-b971-4efc-bcc9-6300f57e39b8
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: 'The agent submitted a Grep pattern containing a look-ahead, and ripgrep rejected it because look-around is unsupported in this tool. This is the mechanism the entry names: the agent assumed full PCRE support.'
     evidence_quote: 'error: look-around, including look-ahead and look-behind, is not supported'
 - id: entry-cand-20260724-6
   title: Foreground build reproduction killed by harness timeout before yielding the real error
@@ -14992,6 +15027,20 @@ entries:
     manifested_phase: architect
     note: Task-meta plan.json and iterations.jsonl are both absent at bootstrap for warm lane _lane-12, so the architect cannot write a plan and the worktree has no diff against main.
     evidence_quote: 'The architect correctly refused to write a plan: .task-meta/_lane-12/plan.json does not exist, iterations.jsonl does not exist, and reviews/ and verdicts/ are empty'
+  - date: '2026-12-30'
+    project: reify
+    session: f2e5d78e-5e8a-43ce-b3c3-12e3f96efd51
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: 'The digest shows the warm-lane .task/plan.json artifact is missing: it is a symlink to a target that does not exist, so the agent worked from a false premise.'
+    evidence_quote: ever committed (the worktree's `.task/plan.json` is a symlink to a target that does not exist). So the agent produced task 6308 and the false-premise writeup
+  - date: '2026-12-30'
+    project: reify
+    session: c0792988-82b2-4263-b302-023c3484631f
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A task-meta iteration artifact (.task/iterations.jsonl) is missing in the warm lane at the expected path, and the agent's read fails with 'File does not exist'.
+    evidence_quote: '(record 27) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-51/.task/iterations.jsonl"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-51.'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -37481,6 +37530,32 @@ candidates:
     origin_phase: unknown
     manifested_phase: verify
     evidence_quote: 'verify.sh: ERROR — internal: ModuleNotFoundError: No module named ''cargo_depinfo'''
+- id: cand-20261230-1
+  title: Warm-lane GC reclaim removes build binaries mid-run, so test failures surface as spurious No such file or directory errors
+  cause: A dark-factory warm-lane GC pass reclaimed files while cargo test was executing, so 218 targets failed with No such file or directory on binaries cargo had just reported as running. That looks like real test failure and invites misdiagnosis.
+  area: warm-lane tooling / verify
+  first_seen: '2026-12-30'
+  disposition: pending
+  sightings:
+  - date: '2026-12-30'
+    project: reify
+    session: 7d94e2cd-38e2-454c-b6d7-81dfc4c43a85
+    origin_phase: unknown
+    manifested_phase: verify
+    evidence_quote: 218 targets failed `No such file or directory` on binaries cargo had just reported *Running* (22:41:31Z). dark-factory's `_run_warm_lane_gc_reclaim` was mid-pass across that entire window
+- id: cand-20261230-2
+  title: Skill documents a scratch break as never reached while an un-ignored test exercises it
+  cause: A skill's stated coverage claim (scratch break a1 never reached) went stale relative to the test suite, so an agent relying on the skill holds a false belief about which code paths are exercised.
+  area: skills/documentation
+  first_seen: '2026-12-30'
+  disposition: pending
+  sightings:
+  - date: '2026-12-30'
+    project: reify
+    session: 4c4aeca2-47e0-4dac-968e-21d6256cc471
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: the skill lists scratch break `a1` as never reached, but the un-ignored test catches it.
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:

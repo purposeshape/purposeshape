@@ -1,9 +1,10 @@
 """nextest — the one nextest-pass emitter and the config file every pass names (PRD D1, §12).
 
-emit_steps builds every test pass, the gui-feature pass included, as six
-steps: naming its programs, describing them (begin), building them, listing
-their tests, describing what was built (open) and running them (task 12926;
-the two describe steps task 12928). What varies per pass is its PassSpec, and what the role sets
+emit_steps builds every test pass, the gui-feature pass included, as eight
+steps: naming its programs, describing them (begin), asking the test-unit
+cache which to build, building them, listing their tests, describing what was
+built (open), telling the cache, and running them (task 12926; the two
+describe steps task 12928; the two calls task 12929). What varies per pass is its PassSpec, and what the role sets
 for all of them is the TestRunner. A spec's PassKind and profile say which
 pass it is (PASS_PHASES): its name, which fixes the files its steps share
 (programs.PassFiles), the ledger phases of its build, listing and run, and
@@ -16,6 +17,7 @@ only when a pass will name it. The --confirm-failed runner asks once per
 profile it re-runs.
 """
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
@@ -48,6 +50,8 @@ from reify_verify.plan import (
     SlotFdClosed,
     Step,
     StepKind,
+    TestUnitsBegin,
+    TestUnitsOpen,
     unquotable_knob,
 )
 from reify_verify.programs import PassFiles, PassName
@@ -150,6 +154,36 @@ def generate_config(
     return NextestConfig(
         result.stdout.rstrip("\n"), ConfigOrigin.GENERATED, tuple(result.stderr_lines)
     )
+
+
+_PERIOD_PART = re.compile(r"(\d+)(ms|s|m|h|d)", re.ASCII)
+_PERIOD_UNIT_SECS = MappingProxyType({"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400})
+
+
+def smallest_test_limit(decoded: Mapping) -> float | None:
+    """The shortest time, in seconds, after which a decoded nextest configuration ends any test; None when it ends none.
+
+    An entry's limit is its slow-timeout's period times terminate-after, over the default profile, which every
+    pass runs, and its overrides. An entry without terminate-after ends no test. A period this cannot read is a
+    ValueError naming it.
+    """
+    default = decoded.get("profile", {}).get("default", {})
+    entries = (default, *default.get("overrides", ()))
+    limits = [
+        _period_secs(slow["period"]) * slow["terminate-after"]
+        for slow in (entry.get("slow-timeout") for entry in entries)
+        if isinstance(slow, Mapping) and "terminate-after" in slow
+    ]
+    return min(limits, default=None)
+
+
+def _period_secs(period: object) -> float:
+    """The seconds of a period as nextest writes one: `120s`, `1h 30m`."""
+    text = "".join(period.split()) if isinstance(period, str) else ""
+    parts = _PERIOD_PART.findall(text)
+    if not parts or "".join(f"{count}{unit}" for count, unit in parts) != text:
+        raise ValueError(f"smallest_test_limit: period {period!r} is no length of time this reads")
+    return sum(int(count) * _PERIOD_UNIT_SECS[unit] for count, unit in parts)
 
 
 class PassKind(Enum):
@@ -316,8 +350,8 @@ class TestRunner:
 
 
 def emit_steps(spec: PassSpec, runner: TestRunner) -> tuple[Step, ...]:
-    """The pass `spec` describes, run as `runner` runs every pass: its naming, describe begin, build, listing,
-    describe open and run.
+    """The pass `spec` describes, run as `runner` runs every pass: its naming, describe begin, begin call, build,
+    listing, describe open, open call and run.
 
     - Naming (TOOL, bookkeeping) writes the pass's programs and the
       workspace's programs it leaves out; it defers nothing, since every step
@@ -326,6 +360,8 @@ def emit_steps(spec: PassSpec, runner: TestRunner) -> tuple[Step, ...]:
       document from the naming's programs: their names, the pass's selection
       (the run's heavy term and --run-ignored, never a package() term or a
       retry id), facts and launch.
+    - The begin call (SENTINEL, bookkeeping) asks the test-unit cache which
+      of them to build, when a session is set (testunits). It never fails.
     - The build (CARGO, the pass's build phase) builds exactly those programs
       under build_wall and writes the binaries and cargo metadata the listing
       and run read; no run-only flag reaches it.
@@ -335,6 +371,9 @@ def emit_steps(spec: PassSpec, runner: TestRunner) -> tuple[Step, ...]:
       the begin document, the build's two files and the listing.
     - Neither describe step defers its failure, and their script exits 0
       whenever it cannot describe, writing no document.
+    - The open call (SENTINEL, bookkeeping) tells the cache what was built.
+      It fails only with a build it had to run again, so it defers as the
+      build does.
     - The run (CARGO, the pass's run phase) runs them under wall, counted
       from its JUnit report. A recording runner wraps a recording kind's run,
       and only its run, in the confirm recorder.
@@ -345,7 +384,8 @@ def emit_steps(spec: PassSpec, runner: TestRunner) -> tuple[Step, ...]:
     fail fast each defers its failure. A pass names the runner's config, so a
     runner holding none is refused. A guarded pass's cargo steps run behind
     its guard, and its naming and describe steps behind the guard's manifest
-    alone.
+    alone. The calls carry no guard: each does nothing without the document the
+    describe step before it writes.
     """
     _refuse_configless("emit_steps", spec, runner)
     phases = PASS_PHASES[(spec.kind, spec.profile)]
@@ -377,13 +417,23 @@ def emit_steps(spec: PassSpec, runner: TestRunner) -> tuple[Step, ...]:
         run_gate = CONFIRM_RECORDER
     defers = runner.no_fail_fast
     guard = spec.guard
+    guard_file = None if guard is None else guard.manifest
+    begin_call = Step(
+        StepKind.SENTINEL, Phase.BOOKKEEPING, TestUnitsBegin(files), None, guard_file, _begin_annotation(files)
+    )
+    open_call = Step(
+        StepKind.SENTINEL, Phase.BOOKKEEPING, TestUnitsOpen(files), None, guard_file, _open_annotation(files),
+        defers_failure=defers,
+    )
     if guard is None:
         return (
             Step(StepKind.TOOL, Phase.BOOKKEEPING, naming, NAME_PROGRAMS.path, None),
             Step(StepKind.TOOL, Phase.BOOKKEEPING, begin, DESCRIBE_PROGRAMS.path, None),
+            begin_call,
             Step(StepKind.CARGO, phases.build, SlotFdClosed(build), BUILD_PROGRAMS.path, None, defers_failure=defers),
             Step(StepKind.CARGO, phases.list, SlotFdClosed(listing), None, None, defers_failure=defers),
             Step(StepKind.TOOL, Phase.BOOKKEEPING, opened, DESCRIBE_PROGRAMS.path, None),
+            open_call,
             Step(
                 StepKind.CARGO, phases.run, SlotFdClosed(run), run_gate, None,
                 defers_failure=defers, counted_by=CountedBy.NEXTEST_JUNIT,
@@ -404,10 +454,30 @@ def emit_steps(spec: PassSpec, runner: TestRunner) -> tuple[Step, ...]:
     return (
         behind_manifest(naming, NAME_PROGRAMS.path),
         behind_manifest(begin, DESCRIBE_PROGRAMS.path),
+        begin_call,
         guarded(phases.build, build),
         guarded(phases.list, listing),
         behind_manifest(opened, DESCRIBE_PROGRAMS.path),
+        open_call,
         guarded(phases.run, run, CountedBy.NEXTEST_JUNIT),
+    )
+
+
+def _begin_annotation(files: PassFiles) -> tuple[str, ...]:
+    return (
+        f"# test-unit cache, begin ({files.pass_name.value}): with a session set, verify asks which programs of "
+        f"{files.begin_document}",
+        f"#     to build, and leaves the others out of {files.programs} into {files.left_out}",
+    )
+
+
+def _open_annotation(files: PassFiles) -> tuple[str, ...]:
+    return (
+        f"# test-unit cache, open ({files.pass_name.value}): with a session set, verify tells it what was built "
+        f"({files.open_document})",
+        f"#     and writes {files.run_args}; when a program left out has to run after all, it restores "
+        f"{files.programs}",
+        f"#     and {files.left_out}, and builds the pass again",
     )
 
 

@@ -309,9 +309,11 @@ JS
 
 # ts_normalize_lane_mtimes <dir>
 #
-# Stamp every non-target/ file under <dir> to 2020-01-01, reproducing what
-# scripts/seed-warm-lane.sh does to a lane (measured in _lane-26: every entry
-# under tree-sitter-reify/src/ reads `Jan  1  2020`).
+# Stamp every entry under <dir> except target/ and <dir> itself to 2020-01-01,
+# reproducing what scripts/seed-warm-lane.sh does to a lane (measured in
+# _lane-26: every entry under tree-sitter-reify/src/ reads `Jan  1  2020`).
+# <dir> keeps its own mtime: dated 2020, a live fixture would look stale to an
+# age-based /tmp sweep, and a leaked one would hide when it was made.
 #
 # LOAD-BEARING, not decoration. Without it the stale parser.c would carry a
 # mtime of NOW — newer than .grammar_hash.stamp — and build.rs's OLD condition 4
@@ -319,7 +321,7 @@ JS
 # reason. Normalizing is what renders that heuristic inert and leaves content as
 # the only signal.
 ts_normalize_lane_mtimes() {
-    find "$1" -path "$1/target" -prune -o -print0 \
+    find "$1" -mindepth 1 -path "$1/target" -prune -o -print0 \
         | xargs -0 -r touch -d '2020-01-01 00:00:00'
 }
 
@@ -1004,6 +1006,30 @@ test_masked_path_dir_helper_allocates_no_temp_of_its_own() {
         env PATH="$target" bash -c 'command -v ls'
 }
 
+test_normalize_lane_mtimes_stamps_the_copies_not_the_fixture_root() {
+    # The stamp belongs to what a lane holds, not to the temp dir itself.
+    local va fix stamp
+    va=$(mktemp); CLEANUP_ACTIONS+=("rm -f '$va'")
+    ts_write_grammar_variant "$va" a
+    fix=$(mktemp -d); CLEANUP_ACTIONS+=("rm -rf '$fix'")
+    mk_ts_build_fixture "$fix" "$va" || return 1
+    mkdir -p "$fix/target/debug" || return 1
+    touch "$fix/target/debug/marker" || return 1
+
+    ts_normalize_lane_mtimes "$fix" || return 1
+
+    stamp=$(date -d '2020-01-01 00:00:00' +%s) || return 1
+    local rel
+    for rel in grammar.js src src/scanner.c; do
+        assert "lane mtimes: $rel is stamped 2020-01-01" \
+            ts_text_is "$stamp" "$(stat -c %Y "$fix/$rel")"
+    done
+    assert "lane mtimes: target/debug/marker keeps its own mtime" \
+        ts_text_differs "$stamp" "$(stat -c %Y "$fix/target/debug/marker")"
+    assert "lane mtimes: the fixture root keeps its own mtime" \
+        ts_text_differs "$stamp" "$(stat -c %Y "$fix")"
+}
+
 # --- Main ---
 ts_run_cases \
     test_build_rs_watches_all_compiled_inputs \
@@ -1018,5 +1044,6 @@ ts_run_cases \
     test_build_rs_watches_the_cli_and_regenerates_on_a_version_change \
     test_freshness_detects_and_repairs_a_stale_archive \
     test_masked_path_dir_helper_allocates_no_temp_of_its_own \
+    test_normalize_lane_mtimes_stamps_the_copies_not_the_fixture_root \
     -- "$@"
 test_summary

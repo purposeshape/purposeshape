@@ -423,6 +423,51 @@ class TestTargetArgs(unittest.TestCase):
         found = programs.pass_programs(tree(), WORKSPACE)
         self.assertEqual(programs.target_args(tuple(reversed(found))), programs.target_args(found))
 
+    def test_no_program_still_names_a_target(self):
+        """With no target word cargo would build every one; test_test_programs_build.py shows this builds none."""
+        self.assertEqual(programs.target_args(()), ("--examples",))
+
+
+class TestBuiltTogether(unittest.TestCase):
+    """(d2) What a narrowed build builds: every program of the pass its target words also name (task 12929)."""
+
+    ALL = tuple(
+        map(Program.parse, (
+            "alpha", "alpha::bin/tool", "alpha::common", "alpha::only_alpha",
+            "beta", "beta::bin/tool", "beta::bin/other", "beta::common",
+        ))
+    )
+
+    def together(self, *chosen):
+        found = programs.built_together(tuple(map(Program.parse, chosen)), self.ALL)
+        return {program.binary_id for program in found}
+
+    def test_each_target_word_brings_every_program_it_names(self):
+        cases = (
+            ("one library brings every library", ("alpha",), {"alpha", "beta"}),
+            ("a test name brings every package's", ("alpha::common",), {"alpha::common", "beta::common"}),
+            ("a bin name likewise", ("beta::bin/tool",), {"alpha::bin/tool", "beta::bin/tool"}),
+            ("a name no other package has", ("alpha::only_alpha", "beta::bin/other"),
+             {"alpha::only_alpha", "beta::bin/other"}),
+            ("nothing brings nothing", (), set()),
+        )
+        for label, chosen, expected in cases:
+            with self.subTest(label):
+                self.assertEqual(self.together(*chosen), expected)
+
+    def test_its_own_target_words_build_it_and_no_more(self):
+        for chosen in (("alpha",), ("beta::common", "alpha::bin/tool"), ("alpha", "beta::bin/other"), ()):
+            with self.subTest(chosen=chosen):
+                once = programs.built_together(tuple(map(Program.parse, chosen)), self.ALL)
+                self.assertEqual(programs.built_together(once, self.ALL), once)
+                self.assertEqual(
+                    programs.target_args(once), programs.target_args(tuple(map(Program.parse, chosen)))
+                )
+
+    def test_a_chosen_program_outside_the_pass_is_refused_by_name(self):
+        with self.assertRaisesRegex(ValueError, "gamma::common"):
+            self.together("alpha", "gamma::common")
+
 
 class TestLeftOut(unittest.TestCase):
     """(e) The workspace's programs a pass does not name."""
@@ -478,6 +523,7 @@ class TestPassFiles(unittest.TestCase):
             with self.subTest(name=name):
                 files = PassFiles(name)
                 root = f"target/reify-verify/{name.value}"
+                self.assertEqual(files.run_args, f"{root}/run-args.txt")
                 self.assertEqual(
                     (files.programs, files.left_out, files.binaries, files.cargo_metadata, files.tests),
                     (

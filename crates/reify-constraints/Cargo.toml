@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 description = "Constraint checking implementation for Reify"
 
+[package.metadata.reify-scope]
+# Hosts the release-only
+# `fold_keeps_the_trial_scalar_on_the_production_path_in_release` (task 5721).
+release_sensitive = true
+
 [dependencies]
 workspace-feature-union.workspace = true
 reify-core.workspace = true

@@ -2553,6 +2553,7 @@ let inv = stress_invariants(stress)
 ```
 enum ElementOrder { P1, P2 }          // linear (4-node) or quadratic (10-node) tetrahedra
 enum ShellForce { Off, Auto, On }     // shell routing: never / classify by shell_threshold / always
+enum LinearSolver { Auto, Direct, Iterative }   // engine's choice / sparse Cholesky / preconditioned CG
 enum BudgetReason { TargetMissed, MaxIterations, MaxDofs, Stalled }
 enum ConvergenceStatus {
     Converged { final_indicator: Real },    // final global relative energy-norm error
@@ -2587,6 +2588,7 @@ structure def ElasticOptions {
     param max_dofs : Int = 5000000
     param target_quantity_of_interest : Option<QoIDescriptor> = none
     param adaptive : Bool = false
+    param linear_solver : LinearSolver = LinearSolver.Auto
 
     constraint max_iter > 0
     constraint cg_tolerance > 0
@@ -2608,21 +2610,22 @@ Every param has a default, so a bare `ElasticOptions()` is the standard setup; o
 |---|---|---|
 | `element_order` | P1 or P2 tetrahedra | **No** — the static solve always assembles P1, and a non-default value is refused with `E_PARAM_NOT_HONORED`. `BucklingOptions` and `ModalOptions` declare their own `element_order`, which those solvers honour. |
 | `mesh_size` | target mesh edge length; `none` = solver's choice | **No** — a non-default value is refused with `E_PARAM_NOT_HONORED` |
-| `max_iter` | conjugate-gradient (CG) iteration cap | **Yes**, on every route (tet and shell). A solve that exhausts it fails with `E_FEA_CG_CAP_EXHAUSTED` rather than return an unconverged result |
-| `cg_tolerance` | CG relative-residual convergence threshold (`‖r‖/‖f‖`) | **Yes**, on every route |
-| `threads` | worker-thread count; `none` = host CPU count | **Yes**; small problems run single-threaded whatever the value |
+| `max_iter` | conjugate-gradient (CG) iteration cap | **Yes**, wherever CG runs: the iterative tier of the solid route (see `linear_solver`) and the shell route. A solve that exhausts it fails with `E_FEA_CG_CAP_EXHAUSTED` rather than return an unconverged result. It does not apply to a direct solve |
+| `cg_tolerance` | relative-residual tolerance of the linear solve | **Yes**, on every route. CG stops when its recurrence residual `‖r‖/‖f‖` is below it; a direct solve's true residual `‖f − K·u‖/‖f‖` is checked against it once, and fails with `E_FEA_DIRECT_RESIDUAL_ABOVE_TOLERANCE` above it |
+| `threads` | worker threads for stiffness assembly; `none` = host CPU count | **Yes**, on the solid route. Never changes a bit of the result |
 | `shell_threshold` | thickness/extent ratio below which `Auto` picks the shell route | **Yes**, on the box-dimension overloads; the `body : Solid` overload always solves as a solid |
 | `shell_voxel_size` | voxel size for medial-axis extraction; `none` = solver's choice | **No** — any value is discarded |
 | `shell_branch_prune_ratio` | medial-axis branch-pruning threshold | **No effect on the result** — read only by the shell route's medial-axis extraction step, which today runs on a stand-in slab rather than the body |
 | `shell_force` | shell routing: `Off` solid, `Auto` classify by `shell_threshold`, `On` shell | **Yes**, as `shell_threshold` |
 | `force_tet` | disable hex/wedge promotion | **No** — the static solve meshes tetrahedra only, and a non-default value is refused with `E_PARAM_NOT_HONORED` |
 | `require_hex_wedge` | make a fall-back to tetrahedra an error | **No** — see `force_tet`; a non-default value is refused with `E_PARAM_NOT_HONORED` |
-| `deterministic` | single-threaded, fixed-order reductions: bit-identical results across runs and machines | **Yes** |
+| `deterministic` | always the same answer (bit-identical), whatever path led to it | **Yes**, on the solid route: `true` disables the iterative tier's warm start from earlier evaluations. A direct solve needs no such request. Results are bit-identical across runs and `threads` values on one machine, and tolerance-equivalent across machines |
 | `target_accuracy` | relative energy-norm error target of the adaptive loop | **Yes**, with `adaptive: true`; a non-default value without it draws a warning |
 | `max_refinement_iterations` | refinement-iteration cap; `0` = coarse pass only | **Yes**, as `target_accuracy` |
 | `max_dofs` | degrees-of-freedom cap on a refined mesh | **Yes**, as `target_accuracy` |
 | `target_quantity_of_interest` | goal-oriented error-estimation hook | **No** — `QoIDescriptor` has no variants yet, so `none` is its only value |
 | `adaptive` | opt into a-posteriori adaptive refinement | **Yes**, on the solid route with an isotropic material; any other material draws a warning and gets a single solve. The shell route ignores it. |
+| `linear_solver` | what solves the assembled system: `Auto`, `Direct` (sparse Cholesky), `Iterative` (Jacobi-preconditioned CG) | **Yes**, on the solid route; the shell route always runs CG. `Auto` factors directly when the predicted factor fits the engine's 2 GiB budget, else iterates. `Direct` fails with `E_FEA_DIRECT_FACTOR_TOO_LARGE` above the engine's 8 GiB ceiling. Every solved mesh reports the solver used, and why, as an info diagnostic |
 
 The declarations depart from PRD `docs/prds/v0_3/structural-analysis-fea.md` in two ways. The PRD's `Integer` (e.g. `iterations : Integer`) is spelled `Int`, Reify's builtin name. And the PRD's defaults for `mesh_size` (an automatic size) and `threads` (`num_cpus::get()`, every hardware thread) cannot be written as `.ri` defaults, so both ship as `Option<T> = none`, meaning "no preference": the solver picks the value (for `threads`, the host CPU count).
 
@@ -2671,7 +2674,7 @@ structure def ShellStress {
 | `max_von_mises`, `converged`, `iterations` | set | set |
 | `error_indicator`, `global_relative_energy_error`, `convergence_status` | the adaptive loop's values when it ran (§16.2's `adaptive`), else the defaults | the defaults |
 
-`max_von_mises` is the peak von Mises stress over the mesh's elements — on a shell result, over the top, mid and bottom layers. It is not the same number as `max(von_mises(result.stress))` (§10): `stress` is resampled from the element values onto a sample grid, and on a solid result that field reduction is never higher, so `max_von_mises` is the more conservative yield check. `converged` and `iterations` report the conjugate-gradient solve: `converged` is `true` on every returned result and `iterations` is at most `ElasticOptions.max_iter` (§16.2), because a solve that exhausts the cap fails with `E_FEA_CG_CAP_EXHAUSTED` instead of returning. The defaults of the three a-posteriori fields — `none`, `none` and `Converged { final_indicator: 0.0 }` — are what a single-shot, non-adaptive solve reports. For what the derivative channels mean — why `curl` is dimensionless and `rotation` / `shear_angles` carry `Angle` — see §11's "`ElasticResult` derivative channels".
+`max_von_mises` is the peak von Mises stress over the mesh's elements — on a shell result, over the top, mid and bottom layers. It is not the same number as `max(von_mises(result.stress))` (§10): `stress` is resampled from the element values onto a sample grid, and on a solid result that field reduction is never higher, so `max_von_mises` is the more conservative yield check. `converged` and `iterations` report the linear solve: `converged` is `true` on every returned result, because a solve that misses `cg_tolerance` (§16.2) fails with a coded error instead of returning, and `iterations` counts conjugate-gradient iterations, so it is 0 for a direct solve. The defaults of the three a-posteriori fields — `none`, `none` and `Converged { final_indicator: 0.0 }` — are what a single-shot, non-adaptive solve reports. For what the derivative channels mean — why `curl` is dimensionless and `rotation` / `shear_angles` carry `Angle` — see §11's "`ElasticResult` derivative channels".
 
 ### 16.4 `solve_elastic_static`
 

@@ -4565,6 +4565,7 @@ dependencies = [
 name = "reify-eval-instances"
 version = "0.1.0"
 dependencies = [
+ "indexmap 2.14.0",
  "reify-ast",
  "reify-constraints",
  "reify-core",
@@ -4611,6 +4612,7 @@ dependencies = [
 name = "reify-eval-source"
 version = "0.1.0"
 dependencies = [
+ "indexmap 2.14.0",
  "reify-ast",
  "reify-compiler",
  "reify-core",

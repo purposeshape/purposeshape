@@ -5,7 +5,8 @@
 //! The member forms are lowered from the syntax tree. Names and declared types
 //! are read from the existing compile's output, which runs unchanged as the
 //! resolver; its diagnostics are not forwarded, since the two lowerings
-//! disagree by design on what compiles.
+//! disagree by design on what compiles. The one exception is an error it
+//! raised in a function's text, which it alone compiles (`function_errors`).
 //!
 //! The second output raises warnings of its own, coded, on a separate
 //! channel, `SourceOutput::warnings`: a repeated braces assignment (leaf ψ₃,
@@ -41,7 +42,9 @@ mod definition_units;
 mod determinacy_intrinsic;
 mod expression_children;
 mod forall_range;
+mod foreign_text;
 mod free_auto_value;
+mod function_errors;
 mod function_expressions;
 mod gap_places;
 mod group;
@@ -134,10 +137,10 @@ pub use refusal::SourceRefusal;
 pub use search_reads::{Comparing, MeasureShape, MeasureUnit, SearchReads};
 pub use sub_placement::{At, AutoParameter, WrittenAuto};
 pub use table_affects::{
-    ArgumentReads, BelowGiven, BelowReach, BelowTies, ClaimHops, EmptyHandedPath, GapPlace, GuardAffects,
-    HandedPath, HopGuard, HopGuards, InputsReached, ObjectiveAffects, PlaceAffects, Reach, Reached,
-    Source, SourceAffects, TableAffects, TermAffects, TieClass, UnknownsRead, WriterRead,
-    WrittenValue,
+    ArgumentReads, BelowGiven, BelowGuards, BelowReach, BelowTies, ClaimHops, EmptyHandedPath,
+    GapPlace, GuardAffects, HandedPath, HopGuard, HopGuards, InputsReached, ObjectiveAffects,
+    PlaceAffects, Reach, Reached, Source, SourceAffects, TableAffects, TermAffects, TieClass,
+    UnknownsRead, WriterRead, WrittenValue,
 };
 pub use table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};
@@ -152,7 +155,8 @@ pub struct SourceOutput {
     /// Every defect found, each coded. A defect in a member leaves the
     /// member in its table; a constraint not typed `Bool` stays there with
     /// no unit. A definition that repeats an earlier name in its module is
-    /// reported and not listed.
+    /// reported and not listed. An error in a function's text is the existing
+    /// compile's own, forwarded.
     pub diagnostics: Vec<Diagnostic>,
     /// The second output's own coded warnings, and nothing else: a braces
     /// body that assigns one target twice, unguarded

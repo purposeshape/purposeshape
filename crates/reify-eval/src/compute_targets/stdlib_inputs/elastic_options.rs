@@ -19,6 +19,7 @@
 use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam};
 use reify_ir::{StructureInstanceData, Value};
 use reify_solver_elastic::CgSolverOptions;
+use reify_solver_elastic::linear_solve::LinearSolverChoice;
 
 use super::honored_set::declared_default_value;
 use super::{
@@ -36,7 +37,9 @@ const STRUCTURE: &str = "ElasticOptions";
 /// `shell_voxel_size` and `shell_branch_prune_ratio`; `solver::multi_case`
 /// solves each `LoadCase.options` through this trampoline. The body overload
 /// forces the tet route, so the `shell_*` params reach no kernel there: the
-/// known limit PRD §12.2 records.
+/// known limit PRD §12.2 records. `max_iter` is honored because the iterative
+/// tier and the shell route read it; the linear-solve adapter warns when a
+/// direct solve does not.
 #[rustfmt::skip]
 pub(crate) const ELASTIC_STATIC_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
     trampoline: "solver::elastic_static",
@@ -54,6 +57,7 @@ pub(crate) const ELASTIC_STATIC_HONORED_SET: HonoredSetDeclaration = HonoredSetD
         "target_accuracy",
         "max_refinement_iterations",
         "max_dofs",
+        "linear_solver",
     ],
     ignored: &[
         IgnoredParam { param: "mesh_size", owner: 7074 },
@@ -73,6 +77,16 @@ const SHELL_FORCES: [(&str, ShellForce); 3] = [
 ];
 
 const SHELL_FORCE_NAMES: [&str; SHELL_FORCES.len()] = spellings_of(&SHELL_FORCES);
+
+/// The `.ri` spelling of each [`LinearSolverChoice`]: the one statement of
+/// that fact.
+const LINEAR_SOLVERS: [(&str, LinearSolverChoice); 3] = [
+    ("Auto", LinearSolverChoice::Auto),
+    ("Direct", LinearSolverChoice::Direct),
+    ("Iterative", LinearSolverChoice::Iterative),
+];
+
+const LINEAR_SOLVER_NAMES: [&str; LINEAR_SOLVERS.len()] = spellings_of(&LINEAR_SOLVERS);
 
 /// The two params that pick the shell or tet route.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -99,12 +113,12 @@ impl DecodeStdlibInput for ShellRouteParams {
     }
 }
 
-/// The solver's execution mode.
+/// The solver's execution knobs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ExecutionParams {
-    /// Single-threaded, fixed-order reductions for bit-stable results.
+    /// The answer must not depend on an earlier evaluation: no warm start.
     pub(crate) deterministic: bool,
-    /// `None` resolves to the host CPU count.
+    /// Assembly threads; `None` resolves to the host CPU count.
     pub(crate) threads: Option<usize>,
 }
 
@@ -170,7 +184,8 @@ impl DecodeStdlibInput for CgSolverOptions {
     const STRUCTURE: &'static str = STRUCTURE;
 
     fn decode_fields(data: &StructureInstanceData) -> Result<Self, InputDecodeError> {
-        let max_iter: u32 = required_positive_count(data, STRUCTURE, "max_iter")?;
+        let max_iter: u32 =
+            required_positive_count(data, STRUCTURE, ElasticOptions::MAX_ITER_FIELD)?;
         Ok(CgSolverOptions {
             tolerance: required_positive_finite_field(
                 data,
@@ -195,6 +210,20 @@ pub(crate) fn declared_cg_solver_options() -> CgSolverOptions {
     })
 }
 
+/// The tier the stdlib's own `ElasticOptions()` asks for: what a solve runs
+/// on when its overload declares no options to ask for another.
+///
+/// # Panics
+/// As [`declared_cg_solver_options`].
+pub(crate) fn declared_linear_solver() -> LinearSolverChoice {
+    let declared = declared_default_value(STRUCTURE);
+    ElasticOptions::decode(&declared)
+        .unwrap_or_else(|err| {
+            panic!("INV: the stdlib's ElasticOptions() linear_solver does not decode: {err}")
+        })
+        .linear_solver
+}
+
 /// The `ElasticOptions` params `solver::elastic_static` reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ElasticOptions {
@@ -202,6 +231,12 @@ pub(crate) struct ElasticOptions {
     pub(crate) execution: ExecutionParams,
     pub(crate) adaptive: AdaptiveParams,
     pub(crate) cg: CgSolverOptions,
+    pub(crate) linear_solver: LinearSolverChoice,
+}
+
+impl ElasticOptions {
+    /// The `ElasticOptions` field `cg.max_iter` is read from.
+    pub(crate) const MAX_ITER_FIELD: &'static str = "max_iter";
 }
 
 impl DecodeStdlibInput for ElasticOptions {
@@ -213,6 +248,13 @@ impl DecodeStdlibInput for ElasticOptions {
             execution: ExecutionParams::decode_fields(data)?,
             adaptive: AdaptiveParams::decode_fields(data)?,
             cg: CgSolverOptions::decode_fields(data)?,
+            linear_solver: required_enum(
+                data,
+                STRUCTURE,
+                "linear_solver",
+                &LINEAR_SOLVERS,
+                &LINEAR_SOLVER_NAMES,
+            )?,
         })
     }
 }
@@ -273,12 +315,13 @@ mod tests {
     use super::super::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
     use super::{
         ELASTIC_STATIC_HONORED_SET, ElasticOptions, ShellExtractOptions, ShellRouteParams,
-        declared_cg_solver_options,
+        declared_cg_solver_options, declared_linear_solver,
     };
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
     use crate::compute_targets::shell_solve::ShellForce;
     use reify_solver_elastic::CgSolverOptions;
+    use reify_solver_elastic::linear_solve::LinearSolverChoice;
 
     const INPUT: &str = "ElasticOptions";
 
@@ -392,6 +435,7 @@ mod tests {
             "max_dofs",
             "max_iter",
             "cg_tolerance",
+            "linear_solver",
         ] {
             assert_eq!(
                 ElasticOptions::decode(&without_field(defaults(), key)).map(|_| ()),
@@ -479,6 +523,54 @@ mod tests {
         assert_wrong_shape_at(
             ShellRouteParams::decode(&defaults_with("shell_force", Value::Real(1.0))),
             "shell_force",
+        );
+    }
+
+    // ── (d2) linear_solver is a closed set, Auto unless spelled ─────────────
+
+    #[test]
+    fn every_linear_solver_spelling_decodes_to_its_choice() {
+        let decode =
+            |options: &Value| ElasticOptions::decode(options).map(|decoded| decoded.linear_solver);
+        assert_eq!(decode(&defaults()), Ok(LinearSolverChoice::Auto));
+        for (name, choice) in [
+            ("Auto", LinearSolverChoice::Auto),
+            ("Direct", LinearSolverChoice::Direct),
+            ("Iterative", LinearSolverChoice::Iterative),
+        ] {
+            let spelled = defaults_with("linear_solver", Value::enum_unit("LinearSolver", name));
+            assert_eq!(decode(&spelled), Ok(choice), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_linear_solver_is_an_unknown_variant_naming_the_three_spellings() {
+        let err = ElasticOptions::decode(&defaults_with(
+            "linear_solver",
+            Value::enum_unit("LinearSolver", "Cg"),
+        ))
+        .expect_err("Cg is not a LinearSolver");
+        assert_eq!(
+            err,
+            at(
+                "linear_solver",
+                DecodeFailure::UnknownVariant {
+                    got: "Cg".into(),
+                    supported: &["Auto", "Direct", "Iterative"],
+                }
+            )
+        );
+        assert_wrong_shape_at(
+            ElasticOptions::decode(&defaults_with("linear_solver", Value::Real(1.0))),
+            "linear_solver",
+        );
+    }
+
+    #[test]
+    fn the_declared_linear_solver_is_that_of_the_ctor_built_default_instance() {
+        assert_eq!(
+            Ok(declared_linear_solver()),
+            ElasticOptions::decode(&defaults()).map(|decoded| decoded.linear_solver)
         );
     }
 

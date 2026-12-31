@@ -45,6 +45,7 @@ mod guards;
 mod handed_arguments;
 mod handed_cells;
 mod handed_down;
+mod handed_placements;
 mod host;
 mod instance;
 mod kernel_slot;
@@ -74,6 +75,8 @@ mod problem_formulas;
 mod problem_node;
 mod problem_relations;
 mod rank_record;
+mod relation_index;
+mod relation_steps;
 mod solve_failure;
 #[cfg(test)]
 mod solve_probe;

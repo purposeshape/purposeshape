@@ -24,7 +24,9 @@
 pub mod dirichlet;
 pub mod neumann;
 pub mod patch_load;
+pub mod unanchored;
 
 pub use dirichlet::{DirichletBc, apply_dirichlet_row_elimination};
 pub use neumann::{FaceOrder, apply_body_force, apply_point_load, apply_traction_load};
 pub use patch_load::{apply_patch_resultant, free_faces_within};
+pub use unanchored::{UnanchoredComponent, unanchored_components};

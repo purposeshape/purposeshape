@@ -11,8 +11,8 @@ use reify_core::{PathName, PathStep};
 use reify_ir::CompiledExpr;
 
 use crate::affect_closures::AffectClosures;
-use crate::affect_forms::{BelowKey, Form, Forms};
-use crate::affect_sources::{Sources, entry_read, ordered, own_sources, readable_below};
+use crate::affect_forms::{BelowKey, Form};
+use crate::affect_sources::{SourceOrder, Sources, entry_read, ordered, readable_below};
 use crate::definition_list::Definition;
 use crate::made_reads::{made_value, read_steps, references_in};
 use crate::member_kind::MemberKind;
@@ -30,7 +30,7 @@ use crate::unit::{ArgumentScope, Unit};
 pub(crate) fn argument_reads<'d>(
     direct: &AffectClosures<'_, 'd>,
     form: Form<'d>,
-    order: &[Source],
+    order: &SourceOrder,
 ) -> Vec<ArgumentReads> {
     assert!(
         !direct.follows_solves(),
@@ -76,7 +76,7 @@ pub(crate) fn argument_reads<'d>(
                         parameter: argument.parameter.clone(),
                     },
                     own: own(direct.units_sources(read_frame, [unit], None, lift)),
-                    below: reads.listed(direct.forms()),
+                    below: reads.listed(direct),
                 });
             }
             for (read, sources) in direct.braces_reads(form, below) {
@@ -90,7 +90,7 @@ pub(crate) fn argument_reads<'d>(
                         read,
                     },
                     own: own(sources),
-                    below: reads.listed(direct.forms()),
+                    below: reads.listed(direct),
                 });
             }
         }
@@ -146,7 +146,7 @@ impl<'d> Reader<'_, '_, 'd> {
                     parameter: parameter.clone(),
                 },
                 own: own(read),
-                below: reads.listed(self.direct.forms()),
+                below: reads.listed(self.direct),
             });
         }
     }
@@ -325,12 +325,12 @@ impl<'d> BelowReads<'d> {
         }
     }
 
-    fn listed(self, forms: &Forms<'d>) -> Vec<UnknownsRead> {
+    fn listed(self, direct: &AffectClosures<'_, 'd>) -> Vec<UnknownsRead> {
         self.found
             .into_iter()
             .map(|(target, steps, unknowns, through)| UnknownsRead {
                 steps,
-                unknowns: ordered(&unknowns, &own_sources(forms, target)),
+                unknowns: ordered(&unknowns, direct.own_sources_of(target)),
                 through,
             })
             .collect()

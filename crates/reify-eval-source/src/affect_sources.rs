@@ -9,7 +9,9 @@
 //! closure.
 
 use std::collections::{BTreeSet, HashSet};
+use std::hash::Hash;
 
+use indexmap::IndexSet;
 use reify_core::{
     AutoAnchor, AutoSite, AutoSiteSegment, PathElement, PathKey, PathName, PathStep, Type,
 };
@@ -28,6 +30,9 @@ use crate::unit::{Argument, PathArgument, Unit};
 
 /// The sources that can affect one thing.
 pub(crate) type Sources = HashSet<Source>;
+
+/// The sources of one table, each once, in the order its records list them.
+pub(crate) type SourceOrder = IndexSet<Source>;
 
 /// The steps `rest` of a read into a member that writes instances, split
 /// at the entry they name: a key names that keyed entry, while any other
@@ -383,13 +388,11 @@ pub(crate) fn placement_source(name: &PathName) -> Source {
 /// and the `auto`s written as its subs', keyed entries' and connectors'
 /// arguments, by name then by path. An argument another replaces writes
 /// none ([`Forms::written`]).
-pub(crate) fn own_sources<'d>(forms: &Forms<'d>, form: Form<'d>) -> Vec<Source> {
+pub(crate) fn own_sources<'d>(forms: &Forms<'d>, form: Form<'d>) -> SourceOrder {
     let definition = form.definition;
-    let mut sources: Vec<Source> = Vec::new();
+    let mut sources = SourceOrder::new();
     let mut push = |source: Source| {
-        if !sources.contains(&source) {
-            sources.push(source);
-        }
+        sources.insert(source);
     };
     walk(&definition.members, &mut Vec::new(), &mut |member, _| {
         if let Some(name) = &member.name {
@@ -526,10 +529,9 @@ fn path_hops<'d>(
     })
 }
 
-/// The unknowns of `form`'s instances, as sources of its own: its named
-/// unknowns, and every `auto` rule F anchors at it.
-pub(crate) fn unknown_sources<'d>(forms: &Forms<'d>, form: Form<'d>) -> Sources {
-    let definition = form.definition;
+/// The unknowns among `own`, the [`own_sources`] of a form of `definition`:
+/// its named unknowns, and every `auto` rule F anchors at it.
+pub(crate) fn unknown_sources(definition: &Definition, own: &SourceOrder) -> Sources {
     let mut names = HashSet::new();
     walk(&definition.members, &mut Vec::new(), &mut |member, _| {
         if member.unknown
@@ -538,28 +540,25 @@ pub(crate) fn unknown_sources<'d>(forms: &Forms<'d>, form: Form<'d>) -> Sources 
             names.insert(name.clone());
         }
     });
-    own_sources(forms, form)
-        .into_iter()
+    own.iter()
         .filter(|source| match source {
             Source::Member(name) => names.contains(name),
             Source::Auto(_) => true,
             Source::Handed(_) | Source::Writer(_) => false,
         })
+        .cloned()
         .collect()
 }
 
 /// The named sources of `definition`: its named unknowns and parameters, in
 /// walk order, which its braces read bare.
-pub(crate) fn named_sources(definition: &Definition) -> Vec<Source> {
-    let mut sources: Vec<Source> = Vec::new();
+pub(crate) fn named_sources(definition: &Definition) -> SourceOrder {
+    let mut sources = SourceOrder::new();
     walk(&definition.members, &mut Vec::new(), &mut |member, _| {
         if let Some(name) = &member.name
             && (member.parameter || member.unknown)
         {
-            let source = Source::Member(name.clone());
-            if !sources.contains(&source) {
-                sources.push(source);
-            }
+            sources.insert(Source::Member(name.clone()));
         }
     });
     sources
@@ -575,18 +574,26 @@ pub(crate) fn numbers_holding(constraints: &[Sources], source: &Source) -> Vec<u
 }
 
 /// `set`, in the order of `order`, then whatever `order` does not hold,
-/// in the order of [`Source`]s.
-pub(crate) fn ordered(set: &Sources, order: &[Source]) -> Vec<Source> {
-    let mut listed: Vec<Source> = order
-        .iter()
-        .filter(|source| set.contains(*source))
-        .cloned()
-        .collect();
-    let mut rest: Vec<&Source> = set
-        .iter()
-        .filter(|source| !order.contains(source))
-        .collect();
+/// in the items' own order. It looks each item of `set` up and never walks
+/// `order`, so a call costs its set.
+pub(crate) fn ordered<T: Clone + Eq + Hash + Ord>(set: &HashSet<T>, order: &IndexSet<T>) -> Vec<T> {
+    let mut placed: Vec<(usize, &T)> = Vec::new();
+    let mut rest: Vec<&T> = Vec::new();
+    for item in set {
+        match order.get_index_of(item) {
+            Some(position) => placed.push((position, item)),
+            None => rest.push(item),
+        }
+    }
+    placed.sort_unstable_by_key(|&(position, _)| position);
     rest.sort();
-    listed.extend(rest.into_iter().cloned());
-    listed
+    placed
+        .into_iter()
+        .map(|(_, item)| item)
+        .chain(rest)
+        .cloned()
+        .collect()
 }
+
+#[cfg(test)]
+mod tests;

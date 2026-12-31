@@ -30,6 +30,8 @@ source "$SCRIPT_DIR/tree_sitter_test_lib.sh"
 # --print-plan capture (task 5260), plus plan_step_index and plan_header_field.
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
+[ -f "$SCRIPT_DIR/copy_list_preflight_lib.sh" ] || { echo "ERROR: copy_list_preflight_lib.sh not found at $SCRIPT_DIR/copy_list_preflight_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/copy_list_preflight_lib.sh"
 trap cleanup EXIT
 
 VERIFY="$REPO_ROOT/scripts/verify.sh"
@@ -47,20 +49,12 @@ TS_FRESHNESS_ACTIONS=(
 # mk_verify_fixture <dir>
 #
 # Fill the empty <dir>, which the caller created and registered for cleanup,
-# with a throwaway git repo holding a copy of scripts/ and .config/, enough for
+# with a throwaway git repo holding a verify sandbox, enough for
 # `verify.sh ... --print-plan` to classify scope from a staged file list without
 # touching the real worktree's index.
-#
-# Copies the WHOLE scripts/ dir (1.8 MB) rather than enumerating verify.sh's
-# source closure the way test_verify_scope.sh's make_fixture does: that file
-# needs the explicit list because it also asserts on it, whereas here a missing
-# lib would only ever produce a confusing failure. Wholesale copy cannot drift.
 mk_verify_fixture() {
     local dir="$1"
-    cp -r "$REPO_ROOT/scripts" "$dir/scripts" || return 1
-    if [ -d "$REPO_ROOT/.config" ]; then
-        cp -r "$REPO_ROOT/.config" "$dir/.config" || return 1
-    fi
+    copy_verify_sandbox "$dir" || return 1
     mkdir -p "$dir/docs"
     git -C "$dir" init -q || return 1
     git -C "$dir" config user.email "test@test.com"
@@ -418,6 +412,8 @@ test_each_tree_sitter_artifact_routes_to_its_members() {
     # <artifact> <member>: every member with a case that exercises the artifact,
     # and for tree_sitter_test_lib.sh every member that sources it, by name: a
     # glob over test_tree_sitter_*.sh would also select the members that do not.
+    # test_tree_sitter_tmp_hygiene.sh runs one case of each member that sources the
+    # lib, so the lib and each of those members route to it.
     # build_support.rs holds the generation and attestation predicates that
     # build.rs include!s, so an edit to it alone must route too.
     local routes
@@ -434,6 +430,11 @@ tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_generate_stamp.
 tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_build_rs.sh
 tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_pipeline.sh
 tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_test_lib.sh
+tests/infra/tree_sitter_test_lib.sh tests/infra/test_tree_sitter_tmp_hygiene.sh
+tests/infra/test_tree_sitter_freshness.sh tests/infra/test_tree_sitter_tmp_hygiene.sh
+tests/infra/test_tree_sitter_generate_stamp.sh tests/infra/test_tree_sitter_tmp_hygiene.sh
+tests/infra/test_tree_sitter_build_rs.sh tests/infra/test_tree_sitter_tmp_hygiene.sh
+tests/infra/test_tree_sitter_pipeline.sh tests/infra/test_tree_sitter_tmp_hygiene.sh
 ROUTES
 )
     # <artifact> <member> pairs that must NOT route: no case of the member
