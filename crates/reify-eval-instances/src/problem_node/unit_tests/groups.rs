@@ -29,6 +29,23 @@ fn argument_auto(sub: &str, parameter: &str) -> UnknownName {
     UnknownName::below_owner(vec![step_map::auto(&site)])
 }
 
+/// The `auto` written in the braces of the keyed entry `ms["a"]` for the
+/// parameter `path` ends at: its one name, or the hops before it too, where
+/// it is a claim.
+fn keyed_auto(path: &[&str]) -> UnknownName {
+    let site = AutoSite::new(
+        AutoAnchor::Member {
+            name: name("ms"),
+            key: Some(PathKey::new("a")),
+        },
+        path.iter()
+            .map(|hop| AutoSiteSegment::Argument(name(hop)))
+            .collect(),
+    )
+    .expect("an `auto`'s site has a segment per hop and its parameter");
+    UnknownName::below_owner(vec![step_map::auto(&site)])
+}
+
 /// The relation's groups, each its unknowns.
 fn groups(relation: &ProblemRelation) -> Vec<Vec<UnknownName>> {
     relation
@@ -264,33 +281,23 @@ fn a_claim_whose_hop_guard_its_group_can_affect_is_marked() {
 
 /// A claim's own guard, written on it in the braces, marks it as the guard
 /// of an `auto` written there by name does, on a sub and on a keyed entry:
-/// `u` can affect the guard and shares a constraint with the claim. A guard
-/// that only what is fixed can affect marks neither (leaf ψ₄ #12087).
+/// `u` can affect the guard and shares a constraint with the claim, whether
+/// the guard reads `u` itself, a `let` that reads it, or a member of another
+/// sub it is given to. A guard that only what is fixed can affect, another
+/// member of that sub included, marks neither (leaf ψ₄ #12087).
 #[test]
 fn a_claim_whose_own_guard_its_group_can_affect_is_marked() {
     let relation = |sub: &str, read: &str, guard: &str| {
         let source = format!(
             "structure def LeafD {{ param t : Length = 1mm }}\n\
              structure def Mid {{ sub leaf : LeafD }}\n\
+             structure def Q {{ param w : Length = 1mm   param z : Length = 8mm }}\n\
              structure def Top {{ param on : Bool = true   let u : Length = auto   \
-             constraint u >= 6mm   {} \
+             constraint u >= 6mm   let big : Bool = u > 5mm   sub q : Q {{ w = self.u }}   {} \
              constraint {read}.t <= self.u }}\n",
             sub.replace("GUARD", guard),
         );
         root_problem(&source, "Top").relation
-    };
-    let keyed = |hops: &[&str]| {
-        let site = AutoSite::new(
-            AutoAnchor::Member {
-                name: name("ms"),
-                key: Some(PathKey::new("a")),
-            },
-            hops.iter()
-                .map(|hop| AutoSiteSegment::Argument(name(hop)))
-                .collect(),
-        )
-        .expect("a claim's site has a segment per hop and its parameter");
-        UnknownName::below_owner(vec![step_map::auto(&site)])
     };
     for (sub, read, claimed) in [
         (
@@ -306,29 +313,110 @@ fn a_claim_whose_own_guard_its_group_can_affect_is_marked() {
         (
             "sub ms : Keyed<LeafD> { \"a\" => { t = auto where GUARD } }",
             "ms[\"a\"]",
-            keyed(&["t"]),
+            keyed_auto(&["t"]),
         ),
         (
             "sub ms : Keyed<Mid> { \"a\" => { leaf.t = auto where GUARD } }",
             "ms[\"a\"].leaf",
-            keyed(&["leaf", "t"]),
+            keyed_auto(&["leaf", "t"]),
         ),
     ] {
-        let decided = relation(sub, read, "self.u > 5mm");
-        assert_eq!(decided.groups.len(), 1, "`{sub}`: {:#?}", decided.groups);
-        assert_eq!(
-            decided.groups[0].marked,
-            std::slice::from_ref(&claimed),
-            "`{sub}`"
-        );
-        let fixed = relation(sub, read, "self.on");
-        assert_eq!(fixed.groups.len(), 1, "`{sub}`: {:#?}", fixed.groups);
-        assert!(
-            fixed.groups[0].marked.is_empty(),
-            "`{sub}`: {:#?}",
-            fixed.groups
-        );
+        for (guard, marked) in [
+            ("self.u > 5mm", true),
+            ("self.big", true),
+            ("self.q.w > 5mm", true),
+            ("self.on", false),
+            ("self.q.z > 5mm", false),
+        ] {
+            let relation = relation(sub, read, guard);
+            assert_eq!(
+                groups(&relation),
+                [vec![member("u"), claimed.clone()]],
+                "`{sub}` where {guard}"
+            );
+            let expected = if marked {
+                std::slice::from_ref(&claimed)
+            } else {
+                &[]
+            };
+            assert_eq!(relation.groups[0].marked, expected, "`{sub}` where {guard}");
+        }
     }
+}
+
+/// An `auto` guarded by a parameter the same braces write `auto` is marked:
+/// the two share a constraint inside the sub, so its own group can affect
+/// whether it is present. By name and by path, on a sub and on a keyed
+/// entry. A guard on a parameter that keeps its default marks nothing, and
+/// the group is the same.
+///
+/// Reproducer for defect `followup:12087:braces-guard-reads-sibling-auto`.
+#[test]
+fn an_auto_guarded_by_another_auto_of_its_braces_is_marked() {
+    for (sub, x, guarded) in [
+        (
+            "sub m : L2 { x = auto   t = auto where GUARD }",
+            argument_auto("m", "x"),
+            argument_auto("m", "t"),
+        ),
+        (
+            "sub m : M2 { x = auto   leaf.t = auto where GUARD }",
+            argument_auto("m", "x"),
+            claim("m", &["leaf"], "t"),
+        ),
+        (
+            "sub ms : Keyed<L2> { \"a\" => { x = auto   t = auto where GUARD } }",
+            keyed_auto(&["x"]),
+            keyed_auto(&["t"]),
+        ),
+        (
+            "sub ms : Keyed<M2> { \"a\" => { x = auto   leaf.t = auto where GUARD } }",
+            keyed_auto(&["x"]),
+            keyed_auto(&["leaf", "t"]),
+        ),
+    ] {
+        for (guard, marked) in [("x > 5mm", true), ("k > 5mm", false)] {
+            let source = format!(
+                "structure def LeafD {{ param t : Length = 1mm }}\n\
+                 structure def L2 {{ param t : Length = 1mm   param x : Length = 2mm   \
+                 param k : Length = 8mm   constraint t <= x }}\n\
+                 structure def M2 {{ sub leaf : LeafD   param x : Length = 2mm   \
+                 param k : Length = 8mm   constraint self.leaf.t <= x }}\n\
+                 structure def Top {{ {} }}\n",
+                sub.replace("GUARD", guard),
+            );
+            let relation = root_problem(&source, "Top").relation;
+            assert_eq!(
+                groups(&relation),
+                [vec![x.clone(), guarded.clone()]],
+                "`{sub}` where {guard}"
+            );
+            let expected = if marked {
+                std::slice::from_ref(&guarded)
+            } else {
+                &[]
+            };
+            assert_eq!(relation.groups[0].marked, expected, "`{sub}` where {guard}");
+        }
+    }
+}
+
+/// A value the declarer gives an `auto` parameter under a guard, where the
+/// guard reads an `auto` the instance writes for a sub of its own, marks the
+/// parameter: `Bar`'s solve decides `leaf.t`, which its constraint ties to
+/// `t`, and `leaf.t` decides whether `t` is given the value or is an unknown.
+#[test]
+fn a_parameter_given_under_a_guard_its_group_decides_below_is_marked() {
+    let source = "structure def LeafD { param t : Length = 1mm }\n\
+                  structure def Bar { param t : Length = auto   sub leaf : LeafD { t = auto }   \
+                  constraint t <= self.leaf.t   constraint self.leaf.t >= 6mm }\n\
+                  structure def Top { sub m : Bar { t = 3mm where leaf.t > 5mm } }\n";
+    let relation = answered_relation(source, &["Top"], "Top.m/problem");
+    assert_eq!(
+        groups(&relation),
+        [vec![member("t"), argument_auto("leaf", "t")]]
+    );
+    assert_eq!(relation.groups[0].marked, [member("t")]);
 }
 
 /// Unknowns only arguments that paths from further out replace tie are
