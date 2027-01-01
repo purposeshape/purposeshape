@@ -4,7 +4,7 @@
 #
 # This wrapper is the member run_all.sh actually discovers (it globs
 # `test_*.sh` only); the assertions live in the sibling .py, which EXECUTES the
-# real scripts/verify.sh `typecheck` with stub cargo/sccache.
+# real scripts/verify.sh `typecheck` with a stub cargo.
 #
 # CLASSIFIED `pool` on the same basis as test_verify_background_sweep_ledger.sh:
 # the vehicle holds no test-run semaphore slot, and the only lane-shared state

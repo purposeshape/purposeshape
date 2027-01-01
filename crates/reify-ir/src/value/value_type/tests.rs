@@ -1464,6 +1464,15 @@ fn try_infer_type_of_a_geometry_description_is_its_shape_or_selector_type() {
 
 // ── try_infer_type() tests: None for genuinely ambiguous cases ─────────
 
+/// A value records its enum by bare name only (C-I10), so it does not know
+/// which module's enum it is of, and neither does a collection of them.
+#[test]
+fn try_infer_type_of_an_enum_value_returns_none() {
+    let hard = Value::enum_unit("Grade", "Hard");
+    assert_eq!(hard.try_infer_type(), None);
+    assert_eq!(Value::List(vec![hard]).try_infer_type(), None);
+}
+
 #[test]
 fn try_infer_type_empty_list_returns_none() {
     let v = Value::List(vec![]);

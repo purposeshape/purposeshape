@@ -30,10 +30,14 @@
 //!    instance whose input is kept by 1; the incoming reads, each that reads
 //!    an unknown of the group, kept where its own cell, read at the writer,
 //!    answers the cycle; both in the relation's order. A read is named by
-//!    its source text (`reify_eval_source::Argument::text`), a read of the
-//!    writer by its path (`s`, `leaf.t`; `leaf` for a sub read as a value). An
-//!    argument whose source text was not recorded is named by none, so the
-//!    report says it has no text rather than naming a stand-in.
+//!    what is written ([`ReadSource`]): an argument by its unit, which the
+//!    writer's problem gives (`Problem::argument_unit`), a read of the writer
+//!    by its path (`s`, `leaf.t`; `leaf` for a sub read as a value). An
+//!    argument no child of the writer's problem declares, a made instance's
+//!    (#12998), is named by none, so the report says it has no text rather
+//!    than naming a stand-in. No source text is read here: the host attaches
+//!    it when it shows the report, so an edit of spelling alone runs no
+//!    report node (contract 3.1, 5.4).
 
 use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref};
@@ -43,6 +47,7 @@ use crate::before_trial::{OwnProblem, ReadFailed, WRITER, cell_at_writer, given_
 use crate::constraint_name::UnknownName;
 use crate::core_seam::{self, Read};
 use crate::problem::Problem;
+use crate::solve_results::ReadSource;
 use crate::step_map;
 
 /// A solve's side of a loop, every place below the writer, typed.
@@ -63,10 +68,10 @@ pub struct LoopSide {
 /// that reads unknowns of others.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosingRead {
-    /// Its source text: an argument as written, or the path of what braces
-    /// read of the writer; none for an argument whose source text was not
-    /// recorded.
-    pub text: Option<String>,
+    /// What is written there: an argument, or what braces read of the
+    /// writer; none for an argument no child of the writer's problem
+    /// declares.
+    pub source: Option<ReadSource>,
     /// The instance it is written for.
     pub of: Vec<PathStep>,
     /// Each instance whose unknowns it reads, the writer's own (`[]`)
@@ -205,7 +210,7 @@ fn read_unknowns(relation: &ArgumentRelation) -> Vec<Vec<PathStep>> {
         .collect()
 }
 
-/// `relation` as a read that closes the loop, named by its source text.
+/// `relation` as a read that closes the loop, named by its source.
 fn closing_read(writer: &Problem, relation: &ArgumentRelation) -> ClosingRead {
     let leads_to = (!relation.own.is_empty())
         .then(Vec::new)
@@ -219,31 +224,23 @@ fn closing_read(writer: &Problem, relation: &ArgumentRelation) -> ClosingRead {
         )
         .collect();
     ClosingRead {
-        text: text_of(writer, &relation.read),
+        source: source_of(writer, &relation.read),
         of: written_for(&relation.read).to_vec(),
         leads_to,
         unknowns: read_unknowns(relation),
     }
 }
 
-/// The source text of `read`: the first argument written for its parameter
-/// (the one the instance takes, decision D19 of
-/// docs/prds/solve-on-the-core.md, specification 4.9), as written; a read of
-/// the writer, its path.
-/// None for an argument whose source text was not recorded: its bare
-/// parameter is not the read as written.
-fn text_of(writer: &Problem, read: &ArgumentRead) -> Option<String> {
+/// What `read` is written as: an argument, by its unit
+/// ([`Problem::argument_unit`]); a read of the writer, by its path. None for
+/// an argument no child of the writer's problem declares: its bare parameter
+/// is not the read as written.
+fn source_of(writer: &Problem, read: &ArgumentRead) -> Option<ReadSource> {
     match read {
         ArgumentRead::Argument { steps, parameter } => writer
-            .arguments_written_for(steps)
-            .and_then(|arguments| {
-                arguments
-                    .iter()
-                    .find(|argument| argument.parameter == *parameter)
-            })
-            .and_then(|argument| argument.text.as_deref())
-            .map(str::to_string),
-        ArgumentRead::Writer { read, .. } => Some(read.text()),
+            .argument_unit(steps, parameter)
+            .map(ReadSource::Argument),
+        ArgumentRead::Writer { read, .. } => Some(ReadSource::Writer(read.clone())),
     }
 }
 

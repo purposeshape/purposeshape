@@ -298,3 +298,111 @@ fn export_stl_of_voxel_grid_matches_its_tessellation() {
     );
 }
 
+/// The volume `mesh` encloses, in m³: positive when its triangles wind
+/// outward.
+fn signed_volume_m3(mesh: &reify_ir::Mesh) -> f64 {
+    let mut stl = Vec::new();
+    reify_ir::write_stl_binary(mesh, &mut stl).expect("write_stl_binary must accept the mesh");
+    reify_test_support::stl_bytes::binary_stl_enclosed_volume(&stl) * 1e-9
+}
+
+// ---------------------------------------------------------------------------
+// (h) isosurface_of_a_cube_encloses_the_cubes_volume
+// ---------------------------------------------------------------------------
+
+/// The iso-0 surface of the voxelized 2 m cube encloses +8 m³, to within one
+/// voxel of surface displacement.
+///
+/// Reproducer for defect `followup:6104:e6ceba84f54e3a89`.
+#[test]
+fn isosurface_of_a_cube_encloses_the_cubes_volume() {
+    use reify_kernel_openvdb::{MarchingCubesOptions, MeshToVoxelOptions};
+
+    let h = MeshToVoxelOptions::honest_floor(&cube_2unit_mesh())
+        .expect("honest_floor must return Some")
+        .voxel_size;
+    let (kernel, handle) = build_cube_voxel_grid();
+    let mesh = kernel
+        .realize_mesh_from_voxel_with_options(handle, &MarchingCubesOptions::default())
+        .expect("marching cubes must succeed for a valid grid");
+
+    // Each vertex lies in a voxel the surface crosses, so the 24 m² surface moves by at most h.
+    let bound = 24.0 * h;
+    let volume = signed_volume_m3(&mesh);
+    assert!(
+        (volume - 8.0).abs() <= bound,
+        "the 2 m cube's isosurface must enclose +8 m³ within {bound} m³, got a signed volume of \
+         {volume} m³ (negative: the triangles wind inward)",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// (i) isosurface_faces_wind_outward_in_uniform_and_adaptive_meshing
+// ---------------------------------------------------------------------------
+
+/// Uniform and adaptive meshes of a sphere are closed, consistently wound and
+/// outward, both from its level set (inside below the isovalue) and from a fog
+/// volume of it (inside above the isovalue). The mesh contract alone passes a
+/// wholly inward surface, and the sign of the volume alone passes one with a
+/// few faces reversed.
+///
+/// Reproducer for defect `followup:6104:e6ceba84f54e3a89`.
+#[test]
+fn isosurface_faces_wind_outward_in_uniform_and_adaptive_meshing() {
+    use reify_ir::{ImplicitOptions, Voxelization};
+    use reify_kernel_openvdb::{MarchingCubesOptions, OpenVdbKernel, test_fixtures};
+
+    // Meshed adaptively, this sphere makes OpenVDB return both of its face kinds (measured: 30
+    // triangles and 139 quads from the level set, 10 and 114 from the fog volume). The cube and
+    // other radii can return quads only, which would leave the triangle branch of
+    // `volume_to_mesh_ffi` untested.
+    let h = 5e-4;
+    let grid = test_fixtures::sphere_sdf_grid(
+        [0.010, -0.020, 0.005],
+        [1.0e-4, -1.5e-4, 2.0e-4],
+        20.0 * h,
+        [52; 3],
+        h,
+    );
+    let mut kernel = OpenVdbKernel::new();
+    let level_set = kernel
+        .ingest_dense_sdf(
+            &grid,
+            &ImplicitOptions::new(h, 3).expect("valid fixture options"),
+        )
+        .expect("ingest_dense_sdf must accept the fixture sphere")
+        .id;
+    let fog_volume = kernel
+        .register_fog_volume_for_test(level_set)
+        .expect("register_fog_volume_for_test on a registered level set");
+
+    for (class, handle, iso_level) in [
+        ("level set", level_set, 0.0),
+        ("fog volume", fog_volume, 0.5),
+    ] {
+        for adaptive in [false, true] {
+            let mesh = kernel
+                .realize_mesh_from_voxel_with_options(
+                    handle,
+                    &MarchingCubesOptions {
+                        iso_level,
+                        adaptive,
+                    },
+                )
+                .expect("marching cubes must succeed for a valid grid");
+
+            let contract = mesh.check_mesh_contract(0.0);
+            assert!(
+                contract.is_ok(),
+                "{class}, adaptive={adaptive}: the sphere's isosurface must be closed and \
+                 consistently wound; got {contract:?}",
+            );
+            let volume = signed_volume_m3(&mesh);
+            assert!(
+                volume > 0.0,
+                "{class}, adaptive={adaptive}: the sphere's isosurface must wind outward, got a \
+                 signed volume of {volume} m³",
+            );
+        }
+    }
+}

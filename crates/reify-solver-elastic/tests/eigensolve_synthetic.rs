@@ -20,7 +20,15 @@
 //!   and for the non-convergence signal (max_iters=1, tol=1e-300 —
 //!   pathologically under-budgeted).
 
-use faer::Mat;
+#[path = "common/eigen_fixtures.rs"]
+mod eigen_fixtures;
+#[path = "common/spd_fixtures.rs"]
+mod spd_fixtures;
+
+use eigen_fixtures::{
+    assert_eigen_residuals, fixture_a, fixture_a_expected, fixture_c, fixture_c_expected_5,
+    tight_eigen_opts,
+};
 use faer::sparse::{SparseRowMat, Triplet};
 use reify_solver_elastic::eigensolve::test_support::{
     graded_diagonal_b_pencil, indefinite_b_pencil, laplacian_lambdas, laplacian_pencil,
@@ -33,29 +41,7 @@ use reify_solver_elastic::{
     LanczosMetric, SparseFactorRef, SparseMetricOp, SparseStiffnessOp, SplitCholesky,
     lanczos_shift_invert, lanczos_shift_invert_in_metric,
 };
-
-// ---------------------------------------------------------------------------
-// Fixture-A helpers
-// ---------------------------------------------------------------------------
-
-/// Build K = I (5×5 identity) and B = diag(1,2,3,4,5) as SparseRowMat.
-fn fixture_a() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
-    let n = 5;
-    let k_trips: Vec<Triplet<usize, usize, f64>> =
-        (0..n).map(|i| Triplet::new(i, i, 1.0)).collect();
-    let b_trips: Vec<Triplet<usize, usize, f64>> =
-        (0..n).map(|i| Triplet::new(i, i, (i + 1) as f64)).collect();
-    let k = SparseRowMat::try_new_from_triplets(n, n, &k_trips).unwrap();
-    let b = SparseRowMat::try_new_from_triplets(n, n, &b_trips).unwrap();
-    (k, b)
-}
-
-/// Closed-form ascending-|λ| spectrum for Fixture A.
-/// Kφ = λBφ → Iφ = λ·diag(b_i)φ → λ_i = 1/b_i.
-/// Ascending: 1/5, 1/4, 1/3, 1/2, 1/1.
-fn fixture_a_expected() -> [f64; 5] {
-    [0.2, 0.25, 1.0 / 3.0, 0.5, 1.0]
-}
+use spd_fixtures::scaled;
 
 // ---------------------------------------------------------------------------
 // Step-1 test: dense path, Fixture A
@@ -220,11 +206,6 @@ fn dense_recovers_closed_form_on_50dof_laplacian() {
 // eigenvalues and (b) the dense path, to 1e-8 (PRD §13 "8 digits").
 // ---------------------------------------------------------------------------
 
-/// Closed-form smallest 5 eigenvalues of fixture C (Kφ = λBφ = λφ).
-fn fixture_c_expected_5() -> [f64; 5] {
-    laplacian_lambdas(FIXTURE_C_N)
-}
-
 // NOTE: this test requires the root Cargo.toml profile overrides added in
 // task 4055 ([profile.dev.package."*"] opt-level=3 and
 // [profile.dev.package.reify-solver-elastic] opt-level=2).  Without them,
@@ -280,19 +261,6 @@ fn shift_invert_and_dense_agree_on_80dof_synthetic_pair() {
             (si - d).abs(),
         );
     }
-}
-
-// ---------------------------------------------------------------------------
-// Fixture-C helpers: 80-DOF Laplacian (n > 64 so Lanczos actually runs)
-// ---------------------------------------------------------------------------
-
-/// Fixture C: K = tridiag(-1,2,-1) (80×80), B = I, from the shared seam.
-/// n=80 > 64 so faer's effective_max_dim = min(max(32,64,10),80) = 64 < 80:
-/// partial_self_adjoint_eigen runs the Lanczos loop without the dense fallback.
-const FIXTURE_C_N: usize = 80;
-
-fn fixture_c() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
-    laplacian_pencil(FIXTURE_C_N)
 }
 
 // ---------------------------------------------------------------------------
@@ -359,62 +327,6 @@ fn shift_invert_reports_non_convergence_when_max_iters_too_low() {
 //
 // Residual: ‖K φ_i − λ_i B φ_i‖ / ‖K φ_i‖ < 1e-8 for each returned mode.
 // ---------------------------------------------------------------------------
-
-/// Compute y = M · x for a SparseRowMat (CSR) by iterating stored entries.
-fn csr_matvec(m: &SparseRowMat<usize, f64>, x: &[f64]) -> Vec<f64> {
-    let n = m.nrows();
-    assert_eq!(x.len(), m.ncols());
-    let m_ref = m.as_ref();
-    let m_sym = m_ref.symbolic();
-    let mut y = vec![0.0_f64; n];
-    for (i, y_i) in y.iter_mut().enumerate() {
-        let cols = m_sym.col_idx_of_row_raw(i);
-        let vals = m_ref.val_of_row(i);
-        let mut acc = 0.0_f64;
-        for (col_idx, &val) in cols.iter().zip(vals.iter()) {
-            acc += val * x[*col_idx];
-        }
-        *y_i = acc;
-    }
-    y
-}
-
-fn l2_norm(v: &[f64]) -> f64 {
-    v.iter().map(|x| x * x).sum::<f64>().sqrt()
-}
-
-/// Assert ‖K φ_i − λ_i B φ_i‖ / ‖K φ_i‖ < tol for every returned mode.
-fn assert_eigen_residuals(
-    k: &SparseRowMat<usize, f64>,
-    b: &SparseRowMat<usize, f64>,
-    eigenvalues: &[f64],
-    eigenvectors: &Mat<f64>,
-    tol: f64,
-    label: &str,
-) {
-    let n = k.nrows();
-    assert_eq!(eigenvectors.nrows(), n, "{label}: eigenvector row count mismatch");
-    assert_eq!(
-        eigenvectors.ncols(),
-        eigenvalues.len(),
-        "{label}: eigenvector column count must match eigenvalue count",
-    );
-    for (i, &lam) in eigenvalues.iter().enumerate() {
-        let phi: Vec<f64> = (0..n).map(|row| eigenvectors[(row, i)]).collect();
-        let k_phi = csr_matvec(k, &phi);
-        let b_phi = csr_matvec(b, &phi);
-        let resid: Vec<f64> = k_phi.iter().zip(b_phi.iter())
-            .map(|(k_, b_)| k_ - lam * b_)
-            .collect();
-        let nr = l2_norm(&resid);
-        let nk = l2_norm(&k_phi);
-        let rel = nr / nk.max(f64::MIN_POSITIVE);
-        assert!(
-            rel < tol,
-            "{label} mode[{i}] (λ={lam}): ‖K φ − λ B φ‖/‖K φ‖ = {rel:.3e} ≥ tol={tol:.3e}",
-        );
-    }
-}
 
 #[test]
 fn dense_eigenvector_residual_matches_eigenvalue_on_5x5_diagonal_pair() {
@@ -971,15 +883,6 @@ fn shifted_tridiagonal_pencil(
     SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
 }
 
-fn metric_opts(n_modes: usize, sigma: f64) -> EigenSolverOptions {
-    EigenSolverOptions {
-        n_modes,
-        tol: 1e-10,
-        max_iters: 1000,
-        sigma,
-    }
-}
-
 /// The eigenvalues of `got` and `want` agree as MULTISETS: each sorted pair
 /// `(g, w)` is within `tolerance(g, w)`.
 fn assert_same_eigenvalue_multiset(
@@ -1071,13 +974,13 @@ fn stiffness_metric_solve(
 fn graded_metric_at_sigma_zero() -> MetricCoreSolve {
     let pencil = graded_diagonal_b_pencil(80);
     let k = pencil.0.clone();
-    shifted_pencil_metric_solve("graded σ=0 ShiftedPencil", pencil, &k, metric_opts(2, 0.0))
+    shifted_pencil_metric_solve("graded σ=0 ShiftedPencil", pencil, &k, tight_eigen_opts(2, 0.0))
 }
 
 /// σ = 5e-4, below λ₁ ≈ 1.002e-3: `K − σB` is SPD and is the metric.
 fn graded_metric_below_lambda_one() -> MetricCoreSolve {
     let pencil = graded_diagonal_b_pencil(80);
-    let opts = metric_opts(2, 5e-4);
+    let opts = tight_eigen_opts(2, 5e-4);
     let w = shifted_tridiagonal_pencil(&pencil.0, &pencil.1, opts.sigma);
     shifted_pencil_metric_solve("graded σ=5e-4 ShiftedPencil", pencil, &w, opts)
 }
@@ -1087,7 +990,7 @@ fn graded_metric_above_a_mode() -> MetricCoreSolve {
     stiffness_metric_solve(
         "graded σ=0.5 Stiffness",
         graded_diagonal_b_pencil(80),
-        metric_opts(2, 0.5),
+        tight_eigen_opts(2, 0.5),
     )
 }
 
@@ -1097,7 +1000,7 @@ fn indefinite_metric_above_a_mode() -> MetricCoreSolve {
     stiffness_metric_solve(
         "indefinite σ=0.02 Stiffness",
         indefinite_b_pencil(136),
-        metric_opts(3, 0.02),
+        tight_eigen_opts(3, 0.02),
     )
 }
 
@@ -1168,7 +1071,7 @@ fn assert_shift_invert_matches_dense_across(
     label: &str,
 ) {
     for &sigma in sigmas {
-        let opts = metric_opts(n_modes, sigma);
+        let opts = tight_eigen_opts(n_modes, sigma);
         let lanczos = solve_eigen_shift_invert(k, b, opts.clone());
         let ctx = format!("{label} σ={sigma}");
         assert!(
@@ -1232,7 +1135,7 @@ fn euclidean_core_solve(
 #[test]
 fn euclidean_core_misused_on_a_non_identity_b_reports_unverified_pairs() {
     let (k, b) = graded_diagonal_b_pencil(80);
-    let misused = euclidean_core_solve(&k, &b, metric_opts(2, 0.0));
+    let misused = euclidean_core_solve(&k, &b, tight_eigen_opts(2, 0.0));
     assert_eq!(misused.eigenvalues.len(), 2, "the pairs must still be returned");
     assert_eq!(
         misused.residual_check_failures, 2,
@@ -1241,22 +1144,9 @@ fn euclidean_core_misused_on_a_non_identity_b_reports_unverified_pairs() {
     assert!(!misused.converged, "unverified pairs must not report converged");
 
     let (k_c, b_c) = fixture_c();
-    let control = euclidean_core_solve(&k_c, &b_c, metric_opts(2, 0.0));
+    let control = euclidean_core_solve(&k_c, &b_c, tight_eigen_opts(2, 0.0));
     assert!(control.converged, "B = I: the Euclidean core is valid and converges");
     assert_eq!(control.residual_check_failures, 0, "B = I: every pair verifies");
-}
-
-/// `m` with every stored entry multiplied by `factor`.
-fn scaled(m: &SparseRowMat<usize, f64>, factor: f64) -> SparseRowMat<usize, f64> {
-    let m_ref = m.as_ref();
-    let mut trips = Vec::with_capacity(m.compute_nnz());
-    for i in 0..m.nrows() {
-        let columns = m_ref.symbolic().col_idx_of_row_raw(i);
-        for (&j, &value) in columns.iter().zip(m_ref.val_of_row(i)) {
-            trips.push(Triplet::new(i, j, factor * value));
-        }
-    }
-    SparseRowMat::try_new_from_triplets(m.nrows(), m.ncols(), &trips).unwrap()
 }
 
 /// `K × 1e10` puts λ near 1e7, so `|μ| = 1/|λ|` is near 1e-7: the scale of an
@@ -1296,6 +1186,6 @@ fn euclidean_core_misused_at_si_unit_scale_still_reports_unverified_pairs() {
 #[test]
 fn dense_path_reports_no_residual_check_failures() {
     let (k, b) = graded_diagonal_b_pencil(80);
-    let result = solve_eigen_dense(&k, &b, metric_opts(2, 0.0));
+    let result = solve_eigen_dense(&k, &b, tight_eigen_opts(2, 0.0));
     assert_eq!(result.residual_check_failures, 0);
 }

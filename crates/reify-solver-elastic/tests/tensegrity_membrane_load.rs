@@ -27,25 +27,20 @@
 //! transverse stiffness (the ζ element is patch-test-validated), so the
 //! independent transverse-diagonal reference is method-exact.
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use reify_solver_elastic::assembly::test_support::assert_close;
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, BarMember, BarSection, CgSolverOptions, DirichletBc,
-    IsotropicElastic, MemberKind, MembraneLoadOptions, MembranePatch, MembranePrestress, SolverMode,
-    apply_dirichlet_row_elimination, apply_point_load, assemble_global_stiffness,
+    AssemblyElement, BarMember, BarSection, CgSolverOptions, DirichletBc, IsotropicElastic,
+    MemberKind, MembranePatch, MembranePrestress, SolverMode,
+    apply_dirichlet_row_elimination, apply_point_load, assemble_stiffness,
     geometric_element_stiffness_membrane_cst, membrane_load_analysis, membrane_tangent_stiffness,
-    solve_cg,
+    never_cancel, solve_cg,
 };
 
-/// Tight inner-CG options shared across the goldens.
-fn tight_options() -> MembraneLoadOptions {
-    MembraneLoadOptions {
-        cg: CgSolverOptions {
-            tolerance: 1.0e-12,
-            max_iter: 1000,
-        },
-        ..MembraneLoadOptions::default()
-    }
-}
+mod common;
+use common::tight_options;
 
 /// A ν = 0 plane-stress fabric so the in-plane elastic block is well-conditioned
 /// without coupling into the (decoupled) transverse response.
@@ -355,12 +350,9 @@ fn reduced_single_patch_uf(
         &MembranePrestress::isotropic(sigma * t),
     );
     let conn = [0usize, 1, 2];
-    let elem = AssemblyElement {
-        id: 0,
-        connectivity: &conn,
-        k_e: &kt,
-    };
-    let mut k = assemble_global_stiffness(3, &[elem], AssemblyMode::Deterministic);
+    let elem = AssemblyElement::new(0, &conn, &kt);
+    let ControlFlow::Continue(mut k) =
+        assemble_stiffness(3, &[elem], NonZeroUsize::MIN, &mut never_cancel);
     let mut ff = vec![0.0_f64; 9];
     apply_point_load(&mut ff, 0, [load_x, 0.0, 0.0]);
     let mut bcs: Vec<DirichletBc> = Vec::new();

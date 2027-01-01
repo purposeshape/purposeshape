@@ -78,10 +78,13 @@
 //!   `recover_nodal_stress_p1` (volume-weighted nodal averaging, documented as
 //!   connectivity-shape agnostic).
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use faer::sparse::SparseRowMat;
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, ElementOrder, ElementStiffness,
-    assemble_global_stiffness,
+    AssemblyElement, ElementOrder, ElementStiffness,
+    assemble_stiffness, never_cancel,
     DirichletBc, FaceOrder, IsotropicElastic,
     StressElement, element_stress_p1, element_stress_p2,
     recover_nodal_stress_p1, tet_volume_p1,
@@ -261,9 +264,8 @@ fn add_edge_midpoint_nodes(
     (p2_nodes, p2_conns)
 }
 
-/// Assemble the global stiffness matrix of a P2 tetrahedral mesh, in
-/// `AssemblyMode::Deterministic`; the P2 counterpart of
-/// [`fea_harness::assemble_p1_stiffness`].
+/// Assemble the global stiffness matrix of a P2 tetrahedral mesh on one thread;
+/// the P2 counterpart of [`fea_harness::assemble_p1_stiffness`].
 fn assemble_p2_stiffness(
     nodes: &[[f64; 3]],
     conns: &[[usize; 10]],
@@ -281,14 +283,12 @@ fn assemble_p2_stiffness(
         .iter()
         .zip(ke_list.iter())
         .enumerate()
-        .map(|(i, (conn, ke))| AssemblyElement {
-            id: i,
-            connectivity: conn.as_slice(),
-            k_e: ke,
-        })
+        .map(|(i, (conn, ke))| AssemblyElement::new(i, conn.as_slice(), ke))
         .collect();
 
-    assemble_global_stiffness(nodes.len(), &elements, AssemblyMode::Deterministic)
+    let ControlFlow::Continue(k) =
+        assemble_stiffness(nodes.len(), &elements, NonZeroUsize::MIN, &mut never_cancel);
+    k
 }
 
 /// Assemble, apply BCs, and CG-solve a P2 tetrahedral FEA system:

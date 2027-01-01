@@ -85,6 +85,7 @@ mod port_path;
 pub mod prelude_context;
 pub mod program;
 pub mod program_scope;
+mod rank2_shape;
 mod re_exports;
 pub(crate) mod recursion_guard;
 mod rejected_param_defaults;
@@ -182,7 +183,6 @@ pub use compile_builder::module_env::{EnumBindings, ModuleEnv, OwnDefinitions, T
 // G-allow: the module-environment provider (PRD cross-module-lexical-scoping ζ); its consumers are the Foreign::compile_with call sites of #11490, #11491, #11492 and #11494
 pub use compile_builder::module_env::{ModuleEnvs, StdFallback, Unavailable};
 #[doc(hidden)]
-// G-allow: the compile scope's module-env and provider seams (PRD cross-module-lexical-scoping η); their consumers are reify-eval-source's definition scopes and the type-directed lookups of #11339 and #11485
 pub use scope::module_env_view::{EmptyModuleEnv, ModuleEnvView, ModuleProvider, NoModules};
 #[doc(hidden)]
 // G-allow: the table ModuleEnvView::enum_table returns; implementors outside this crate name it in that signature: reify-eval-source's DefinitionNames, which answers EnumTable::empty, and the compiler harness test's RegistryEnv, which builds one with EnumTable::all_nameable_borrowed
@@ -575,7 +575,7 @@ fn compile_module_body(
         ctx: mut compile_ctx,
         decl_refs,
         prelude_refs,
-    } = compile_builder::resolution_context::resolution_context(compile_ctx, parsed, ctx);
+    } = compile_builder::resolution_context::resolution_context(compile_ctx, parsed, ctx, envs);
 
     // The provider handed in must reach every module this compile can see
     // (C-E4). A miss is a programmer error in the entry that built it.
@@ -848,6 +848,7 @@ pub fn module_trait_contracts(
         compile_builder::ctx::CompilationCtx::for_module(parsed.path.clone()),
         parsed,
         prelude,
+        &ModuleEnvs::of_slice(prelude.modules(), Some(stdlib_loader::load_stdlib)),
     );
     ModuleEnv::of(OwnDefinitions::compiled(compiled), resolution.prelude_refs)
         .trait_contracts()

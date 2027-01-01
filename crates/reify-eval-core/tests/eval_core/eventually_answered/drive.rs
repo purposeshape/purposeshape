@@ -4,17 +4,16 @@
 //! fails instead. Whatever the core tells is held to what may be told there
 //! as it is heard, and at each rest to what the family states.
 
-use std::any::Any;
 use std::mem;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use reify_eval_core::{Builder, Core, Counters, Request, Snapshot, Turn};
+use reify_eval_kind_checks::choices::{Among, Bound, Choice, Choices, Plan};
+use reify_eval_kind_checks::orders::run_held_to_plan;
 
 use super::allowance::Allowance;
-use super::choices::{Among, Bound, Choice, Choices, Plan};
 use super::family::{Family, Sections, Source};
 use super::held_sections::HeldSections;
-use super::judge::Breach;
+use super::judge::{Breach, Broken};
 use super::kinds::with_the_walks_kinds;
 use super::transcript::{Asked, Progress, Told, Transcript};
 use crate::toy;
@@ -30,29 +29,17 @@ pub struct Bounds {
 
 impl Bounds {
     /// For a run in the core's own order, which sets the bounds of the
-    /// others: far above what a design of a few nodes takes.
+    /// others.
     pub const OWN_ORDER: Bounds = Bounds {
-        rounds: Self::far_above(10_000),
-        waits: Self::far_above(1_000),
+        rounds: Bound::far_above(10_000),
+        waits: Bound::far_above(1_000),
     };
 
-    const fn far_above(most: u64) -> Bound {
-        let fixed_as = "a number far above what a design of a few nodes takes in the core's own \
-                        order";
-        Bound { most, fixed_as }
-    }
-
-    /// For any order of a case that took `own` in the core's own order: ten
-    /// times as much, and ten more. Another order can run a body again, or
-    /// break a ring one rest later, but a few times each, not ten.
+    /// For any order of a case that took `own` in the core's own order.
     pub fn for_a_case_that_took(own: &Ran) -> Self {
-        let bound = |own: u64| Bound {
-            most: 10 * own + 10,
-            fixed_as: "ten times what the case took in the core's own order, and ten more",
-        };
         Self {
-            rounds: bound(own.rounds),
-            waits: bound(own.waits),
+            rounds: Bound::for_a_case_that_took(own.rounds),
+            waits: Bound::for_a_case_that_took(own.waits),
         }
     }
 }
@@ -76,12 +63,6 @@ impl Ran {
         let mut made = self.made.iter();
         made.any(|choice| choice.among() == Among::Sections && choice.departs())
     }
-}
-
-/// A run that broke what it is held to, and the choices it had made.
-pub struct Broken {
-    pub made: Vec<Choice>,
-    pub breach: Breach,
 }
 
 /// A core of one family as a run drives it. The held sections come before
@@ -332,35 +313,19 @@ pub fn run<T>(
     host: impl FnOnce(&mut Drive) -> Result<T, Breach>,
 ) -> Result<(Ran, T), Broken> {
     let choices = Choices::new(plan, family.offered, bounds.rounds);
-    let hosted = || {
+    let (waits, waited_for_a_confirmation, told, given) = run_held_to_plan(&choices, || {
         let mut drive = Drive::on_the_snapshot_of(family, choices.clone(), bounds.waits)?;
         let given = host(&mut drive)?;
-        choices.assert_followed_to_the_end();
         let waited = drive.waited_for_a_confirmation();
         Ok((drive.waits, waited, drive.transcript.told(), given))
+    })?;
+    let ran = Ran {
+        made: choices.made(),
+        rounds: choices.rounds(),
+        waits,
+        met_two_ranks: choices.met_two_ranks(),
+        waited_for_a_confirmation,
+        told,
     };
-    let ended = catch_unwind(AssertUnwindSafe(hosted));
-    let ended = ended.unwrap_or_else(|payload| Err(Breach::Stopped(panic_message(&*payload))));
-    let made = choices.made();
-    match ended {
-        Ok((waits, waited_for_a_confirmation, told, given)) => {
-            let ran = Ran {
-                made,
-                rounds: choices.rounds(),
-                waits,
-                met_two_ranks: choices.met_two_ranks(),
-                waited_for_a_confirmation,
-                told,
-            };
-            Ok((ran, given))
-        }
-        Err(breach) => Err(Broken { made, breach }),
-    }
-}
-
-fn panic_message(payload: &(dyn Any + Send)) -> String {
-    let literal = payload.downcast_ref::<&str>().map(ToString::to_string);
-    let formatted = payload.downcast_ref::<String>().cloned();
-    let message = literal.or(formatted);
-    message.unwrap_or_else(|| String::from("a panic that is no text"))
+    Ok((ran, given))
 }

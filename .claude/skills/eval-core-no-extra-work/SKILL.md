@@ -16,7 +16,7 @@ The check is not a model and not a proof. It is a set of rules about which bodie
 ## Run it
 
 ```
-export CARGO_HOME=/tmp/reify-agent-cargo-home RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0
+export CARGO_HOME=/tmp/reify-agent-cargo-home CARGO_INCREMENTAL=0
 cargo test -p reify-eval-core --test eval_core snapshot_function -- --nocapture
 ```
 
@@ -122,7 +122,7 @@ Each family is one design (`families.rs`) with what it says of its work (`family
 | a call declaring its child | none | R1, R5 | R0, R2, R3, R4: a call is dropped as it declares the child its last waiter waits through, and runs again when wanted (contract 10) |
 | a solve, its solved part, and a probe | `[t]` with itself on a second snapshot, passers. Exempt: the solved part | R1 to R5, R7 (`k := -2` → 1 solve body, `u := 1` → 0) | R0: the reference works every path of a trial out afresh, the core shares what did not depend |
 | a ring that an input opens | none | R1, R5 | R0, R2, R3, R4: a ring's bodies are discarded, and breaking a ring through a lookup starts bodies again (F1 below) |
-| a call past a children setting, and its reader | none | R1, R5 | R0 on all 12 held demands it judged, R2 and R4 in 1 session each before #11516 (in 2 each at its rebased tip, 2026-12-23): not read |
+| a call past a children setting, and its reader | none | R1, R5; in the second walk R2 and R4 too | R0 on all 12 held demands it judged, R2 and R4 in 1 session each before #11516 (in 2 each at its rebased tip, 2026-12-23): not read. R2 and R4 fail only where the id of the snapshot `i := 2` makes is less than its source's: a fourth cell body starts for `open [c]; open [r] on children := 2; open [r] on i := 2; run`, for a result another filed. Since #13248 the gate walk sets that order, where they fail in 2 sessions each, and a second walk takes the other order, where they fail in none and the family asserts them |
 | a call reading another call's child | none | R1, R5 | R0 on 8 held demands, R3 on 544 steps, R4 in 104 sessions before #11516 (R3 on 2,008 steps, R4 in 292 sessions at its rebased tip, 2026-12-23): asked `[r]`, a cold core starts two call bodies, files one and drops the other, a call dropped as it declares the child its last waiter waits through (contract 10), as in "a call declaring its child" |
 | a grandchild under a call declaring its child only when on | none | R1, R5 | |
 | a member reading through its scope's binding | none | R0 to R5 | |

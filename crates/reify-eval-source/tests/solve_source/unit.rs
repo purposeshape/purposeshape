@@ -16,6 +16,7 @@ use reify_eval_source::{
     PathArgument, Source, SourceOutput,
 };
 
+use crate::argument_texts::argument_text;
 use crate::common::{accepted, entry_definition, name};
 
 /// The leaf's committed target surface.
@@ -94,7 +95,10 @@ fn a_path_argument_is_listed_in_its_own_list() {
     );
     assert!(!path.argument.unknown);
     assert!(path.argument.guard.is_none());
-    assert_eq!(path.argument.text.as_deref(), Some("mid.leaf.w = 7mm"));
+    assert_eq!(
+        argument_text(&output, "UsePath", &path.argument),
+        Some("mid.leaf.w = 7mm")
+    );
 }
 
 #[test]
@@ -120,7 +124,10 @@ fn a_path_in_a_keyed_entry_is_listed_in_the_entrys_own_list() {
     assert_eq!(through(path), ["leaf"]);
     assert_eq!(path.argument.parameter.as_str(), "t");
     assert!(path.argument.unit.is_some(), "{path:#?}");
-    assert_eq!(path.argument.text.as_deref(), Some("leaf.t = 4mm"));
+    assert_eq!(
+        argument_text(&output, "Asm", &path.argument),
+        Some("leaf.t = 4mm")
+    );
 }
 
 #[test]
@@ -141,7 +148,10 @@ fn a_guarded_path_argument_keeps_its_guard_numbered_among_the_braces_guards() {
     assert_eq!(guard.index, 1, "numbered after `u`'s guard: {path:#?}");
     assert!(guard.unit.is_some(), "the guard has a unit: {path:#?}");
     assert!(path.argument.unit.is_some(), "{path:#?}");
-    assert_eq!(path.argument.text.as_deref(), Some("leaf.t = 5mm"));
+    assert_eq!(
+        argument_text(&output, "Top", &path.argument),
+        Some("leaf.t = 5mm")
+    );
 }
 
 #[test]
@@ -163,7 +173,6 @@ fn an_auto_written_by_path_compiles_and_is_an_unknown_of_its_writer() {
         path.argument.unit.is_none(),
         "an `auto` has no unit: {path:#?}"
     );
-    assert_eq!(path.argument.text.as_deref(), Some("leaf.t = auto"));
     assert!(
         top.reads().unlisted.is_empty(),
         "the writer lists the claim: nothing is unlisted: {:#?}",

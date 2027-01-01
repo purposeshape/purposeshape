@@ -1,6 +1,6 @@
 use crate::common;
 
-use reify_test_support::stl_bytes::binary_stl_aabb;
+use reify_test_support::stl_bytes::{binary_stl_aabb, binary_stl_enclosed_volume};
 
 /// Task 5002 (δ) integration gate, strengthened by task 6308: `reify build
 /// examples/multi_kernel/voxel_to_mesh.ri -o shell.stl` (a real BRep→Voxel
@@ -14,6 +14,10 @@ use reify_test_support::stl_bytes::binary_stl_aabb;
 /// single-face mesh (the pre-6308 defect: the OpenVDB-owned terminal exported
 /// through OCCT printed `Triangles: 2`) fails both the floor and the 3-axis
 /// bbox.
+///
+/// The STL must also enclose the box's volume with outward-facing facets,
+/// which neither the triangle count nor the extent can see (task 13279).
+/// Reproducer for defect `followup:6104:e6ceba84f54e3a89`.
 ///
 /// Gated `#[cfg(has_openvdb)]` (reify-cli's build.rs emits this cfg only when
 /// OpenVDB native libraries are available) — mirrors the engine-level e2e
@@ -81,4 +85,13 @@ fn build_voxel_to_mesh_writes_the_whole_isosurface() {
              ({aabb:?})"
         );
     }
+
+    // The 20 mm box's 2400 mm² surface moves by at most one 20 mm / 64 voxel.
+    let bound = 2400.0 * 20.0 / 64.0;
+    let volume = binary_stl_enclosed_volume(&stl);
+    assert!(
+        (volume - 8000.0).abs() <= bound,
+        "the 20mm box's isosurface must enclose 8000 mm³ within {bound} mm³, got {volume} mm³ \
+         (negative: the facets point into the part)"
+    );
 }

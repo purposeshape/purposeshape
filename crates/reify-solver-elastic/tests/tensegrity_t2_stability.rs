@@ -22,52 +22,18 @@
 //! # Fixtures
 //!
 //! The triplex prism geometry is the shared
-//! `reify_test_support::tensegrity_fixtures` canonical prism. Integration tests
-//! cannot reach the kernel's `#[cfg(test)]` helpers, so the member list, the
-//! closed-form force densities and the open square are declared locally.
+//! `reify_test_support::tensegrity_fixtures` canonical prism; its member list and
+//! closed-form force densities are `common`'s. The open square is this file's own.
 
 use reify_solver_elastic::{StabilityResult, analyze_prestress_stability};
 use reify_test_support::tensegrity_fixtures::{CANONICAL_TRIPLEX_BOTTOM_Z, triplex_node_coords};
 
+mod common;
+use common::{analytic_combined_q, triplex_topology};
+
 // ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
-
-/// The complete 9-cable triplex topology in struts-then-cables member order
-/// (3 struts + 9 cables). Mirrors the kernel's `triplex_members` fixture.
-fn triplex_members() -> Vec<(usize, usize)> {
-    vec![
-        // struts
-        (0, 4),
-        (1, 5),
-        (2, 3),
-        // top horizontals
-        (0, 1),
-        (1, 2),
-        (2, 0),
-        // bottom horizontals
-        (3, 4),
-        (4, 5),
-        (5, 3),
-        // verticals
-        (0, 3),
-        (1, 4),
-        (2, 5),
-    ]
-}
-
-/// Closed-form force densities for the symmetric prism, struts-then-cables order:
-/// struts −√3, the six horizontals +1, verticals +√3. These make `D` rank-
-/// deficient by exactly 4 (D eigenvalues 0,0,0,0,6,6) — the super-stable spectrum.
-fn closed_form_q() -> Vec<f64> {
-    let s = 3.0_f64.sqrt();
-    vec![
-        -s, -s, -s, // struts
-        1.0, 1.0, 1.0, // top horizontals
-        1.0, 1.0, 1.0, // bottom horizontals
-        s, s, s, // verticals
-    ]
-}
 
 /// A planar open square: 4 coplanar nodes of the unit square (z = 0).
 fn open_square() -> Vec<[f64; 3]> {
@@ -91,7 +57,10 @@ fn square_members() -> Vec<(usize, usize)> {
 #[test]
 fn canonical_triplex_is_super_stable() {
     let prism = triplex_node_coords(CANONICAL_TRIPLEX_BOTTOM_Z);
-    let result = analyze_prestress_stability(&prism, &triplex_members(), &closed_form_q())
+    let (members, _) = triplex_topology();
+    // At σ = 0 these densities make D rank-deficient by exactly 4 (eigenvalues
+    // 0,0,0,0,6,6): the super-stable spectrum.
+    let result = analyze_prestress_stability(&prism, &members, &analytic_combined_q(0.0))
         .expect("the canonical triplex + closed-form q is a well-formed analysis input");
 
     // The full five-field PRD §5 verdict, pinned exactly: one self-stress state,

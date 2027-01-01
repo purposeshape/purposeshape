@@ -17,21 +17,24 @@
 //! membrane patches (patches whose minimum principal stress goes compressive)
 //! and re-solves to a fixed point.
 //!
+//! It is also the kernel behind `solver::tensegrity_load`, whose bar/cable nets
+//! are this problem with no patches (see [`crate::tensegrity_load_analysis`]).
+//!
 //! # Method
 //!
 //! Bars and flat CST membranes both expose three translational DOF per node with
 //! the same `3·node + axis` DOF layout, so they scatter through the unchanged
-//! [`crate::assemble_global_stiffness`] into **one** global SPD system — the
+//! [`crate::assemble_stiffness`] into **one** global SPD system — the
 //! "pavilion under load" is one combined solve. External loads are applied with
 //! [`crate::apply_point_load`]; each fixed node expands to three homogeneous
 //! Dirichlet BCs applied via [`crate::apply_dirichlet_row_elimination`]; the
 //! reduced system is solved with [`crate::solve_cg`].
 //!
 //! The line-member force delta is `dNᵢ = (Eᵢ Aᵢ / Lᵢ) · cᵢ · (u_k − u_j)` and the
-//! total member force is `Nᵢ = prestressᵢ + dNᵢ` — the verbatim T3b
-//! (`tensegrity_load`) bar delta. Each membrane patch's in-plane stress delta
-//! `Δσ` is recovered by [`membrane_stress_delta`] (a constant-strain recovery),
-//! and the patch's total stress `σ_total = σ₀·I + Δσ` feeds the slack test.
+//! total member force is `Nᵢ = prestressᵢ + dNᵢ`. Each membrane patch's in-plane
+//! stress delta `Δσ` is recovered by [`membrane_stress_delta`] (a constant-strain
+//! recovery), and the patch's total stress `σ_total = σ₀·I + Δσ` feeds the slack
+//! test.
 //!
 //! The tension-only active set drops any active cable whose total force is
 //! compressive (`Nᵢ < −slack_tol`) and any active membrane patch whose minimum
@@ -51,9 +54,12 @@
 //! `K_g`, and per-patch heterogeneous fabrics are out of scope (PRD §10 future
 //! work).
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use crate::assembly::bar::MIN_BAR_LENGTH;
 use crate::assembly::{
-    AssemblyElement, AssemblyMode, BarSection, ElementStiffness, assemble_global_stiffness,
+    AssemblyElement, BarSection, ElementStiffness, assemble_stiffness, never_cancel,
 };
 use crate::boundary::{DirichletBc, apply_dirichlet_row_elimination, apply_point_load};
 use crate::constitutive::IsotropicElastic;
@@ -63,7 +69,6 @@ use crate::form_find::MemberKind;
 use crate::geometric_stiffness::{MembranePrestress, bar_tangent_stiffness, membrane_tangent_stiffness};
 use crate::shell_kinematics::shell_kinematics;
 use crate::solver::{CgSolverOptions, SolverMode, solve_cg};
-use crate::tensegrity_load::BarMember;
 
 /// Diagonal magnitude seeded at an orphan fixed node's DOFs so the Dirichlet
 /// row-elimination has a stored diagonal to overwrite.
@@ -72,8 +77,28 @@ use crate::tensegrity_load::BarMember;
 /// `apply_dirichlet_row_elimination` unconditionally sets its diagonal to `1.0`
 /// and pins its displacement to `0` regardless of what is seeded here. A unit
 /// value keeps the pre-elimination matrix well-conditioned and survives any
-/// sparse-builder zero-pruning. (Verbatim T3b discipline.)
+/// sparse-builder zero-pruning.
 const GROUNDING_DIAGONAL: f64 = 1.0;
+
+/// A single pin-jointed bar or cable member of a load problem, for either
+/// [`membrane_load_analysis`] or [`crate::tensegrity_load_analysis`].
+///
+/// The kernel keeps a general per-member [`BarSection`] so per-member section
+/// marshalling is a clean additive extension; the v1 trampolines broadcast a
+/// single shared `(E, A)` across members.
+pub struct BarMember {
+    /// Global node indices `(start, end)` of the member's two endpoints.
+    pub nodes: (usize, usize),
+    /// Member kind tag. Only [`MemberKind::Cable`] members may be dropped
+    /// (slackened) by the tension-only active set; [`MemberKind::Strut`]
+    /// members carry compression and are never dropped.
+    pub kind: MemberKind,
+    /// Cross-section properties (`E`, `A`) for the elastic/tangent stiffness.
+    pub section: BarSection,
+    /// Pre-existing form-found member force `N` (tension positive, compression
+    /// negative). Seeds the geometric stiffness `K_g` and the slack test.
+    pub prestress: f64,
+}
 
 /// A single flat three-node CST membrane patch in a membrane load problem.
 ///
@@ -96,7 +121,8 @@ pub struct MembranePatch {
     pub prestress: f64,
 }
 
-/// Tuning knobs for [`membrane_load_analysis`].
+/// Tuning knobs for [`membrane_load_analysis`] and, with no patches to drop,
+/// [`crate::tensegrity_load_analysis`].
 #[derive(Debug, Clone)]
 pub struct MembraneLoadOptions {
     /// Hard cap on tension-only active-set passes. Drop-only monotonicity
@@ -126,8 +152,9 @@ impl Default for MembraneLoadOptions {
     }
 }
 
-/// Reason a membrane load solve is infeasible. Surfaced by the trampoline as an
-/// `E_MembraneLoadInfeasible` diagnostic (PRD §11 contract).
+/// Reason a load solve is infeasible. The `solver::membrane_load` trampoline
+/// surfaces it as an `E_MembraneLoadInfeasible` diagnostic (PRD §11 contract), the
+/// `solver::tensegrity_load` one as `E_TensegrityLoadInfeasible`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MembraneLoadError {
     /// Input arrays disagree in length (e.g. `loads.len() != nodes.len()`), or a
@@ -372,7 +399,7 @@ pub fn membrane_load_analysis(
 
     // Final per-patch stresses: slack patches carry nothing — total stress 0, so
     // the reported delta is −σ₀·I (cancelling the prestress) and both principals
-    // are 0 (the 2-D analogue of T3b's slack-cable 0-force / −prestress-delta
+    // are 0 (the 2-D analogue of the slack cable's 0-force / −prestress-delta
     // report). Active patches report the recovered Δσ + principals of
     // σ_total = σ₀·I + Δσ on the converged displacement field (real f64 by
     // construction — the G6 field-population invariant).
@@ -411,7 +438,7 @@ pub fn membrane_load_analysis(
 /// Builds the global tangent stiffness from each active patch's
 /// [`membrane_tangent_stiffness`] and each active bar's [`bar_tangent_stiffness`]
 /// (both `K_t = K_e + K_g`, scattered through the unchanged
-/// [`assemble_global_stiffness`] into ONE system), applies the per-node external
+/// [`assemble_stiffness`] into ONE system), applies the per-node external
 /// loads, pins every `fixed_nodes` support in all three axes via homogeneous
 /// Dirichlet BCs, and solves the reduced system with CG. Returns the per-node
 /// displacement field. The tension-only active set calls it once per pass with
@@ -483,7 +510,7 @@ fn solve_active_pass(
     // ACTIVE bar or patch carries zero incident stiffness this pass — a singular /
     // rigid-body tangent mode. This is the case a mid-solve active-set drop creates
     // (a node connected at problem setup, so it clears the up-front guard, but
-    // disconnected here). Catch it before `assemble_global_stiffness` / `solve_cg`,
+    // disconnected here). Catch it before `assemble_stiffness` / `solve_cg`,
     // whose Jacobi preconditioner asserts on the missing diagonal and would panic.
     for node in 0..n_nodes {
         if !connected[node] && !is_fixed[node] {
@@ -492,12 +519,13 @@ fn solve_active_pass(
     }
 
     // Grounding stabilisers for orphan FIXED nodes — support nodes that no active
-    // bar/patch touches (e.g. a dropped patch's anchors). `apply_dirichlet_row_
-    // elimination` requires a stored diagonal at every constrained DOF, but an
-    // orphan node contributes no stiffness, so the BC pass would otherwise panic on
-    // a missing `K[i][i]`. Each gets a 1-node element seeding a diagonal at its
-    // three DOFs — physically inert (row-elimination overwrites it with 1.0 and
-    // pins the displacement to 0).
+    // bar/patch touches (e.g. a dropped cable's or patch's anchors).
+    // `apply_dirichlet_row_elimination` requires a stored diagonal at every
+    // constrained DOF, but an orphan node contributes no stiffness, so the BC pass
+    // would otherwise panic on a missing `K[i][i]`. Each gets a 1-node element
+    // seeding a diagonal at its three DOFs — physically inert (row-elimination
+    // overwrites it with 1.0 and pins the displacement to 0).
+    // `membrane_load_analysis` range-checked the support indices before the first pass.
     for &node in fixed_nodes {
         if !connected[node] {
             let mut ground = ElementStiffness::zeros(3);
@@ -513,14 +541,11 @@ fn solve_active_pass(
         .iter()
         .zip(k_mats.iter())
         .enumerate()
-        .map(|(id, (conn, kt))| AssemblyElement {
-            id,
-            connectivity: conn.as_slice(),
-            k_e: kt,
-        })
+        .map(|(id, (conn, kt))| AssemblyElement::new(id, conn.as_slice(), kt))
         .collect();
 
-    let mut k_global = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(mut k_global) =
+        assemble_stiffness(n_nodes, &elements, NonZeroUsize::MIN, &mut never_cancel);
 
     // External nodal loads.
     let mut f = vec![0.0_f64; 3 * n_nodes];
@@ -573,7 +598,7 @@ fn patch_stress_delta(
 ///
 /// Gathers the member's two nodal displacements into the local 6-vector and
 /// defers to [`bar_axial_force_delta`]. The total member force is
-/// `prestress + dN`. Ported from T3b's `tensegrity_load` line-member half.
+/// `prestress + dN`.
 fn member_force_delta(nodes: &[[f64; 3]], member: &BarMember, displacements: &[[f64; 3]]) -> f64 {
     let (j, k) = member.nodes;
     let u_local = [
@@ -598,8 +623,7 @@ fn member_force_delta(nodes: &[[f64; 3]], member: &BarMember, displacements: &[[
 ///
 /// the axial projection of the relative tip displacement: a purely transverse
 /// relative displacement and a rigid-body translation both contribute nothing.
-/// The total member force is `N = prestress + dN`. Ported verbatim from T3b
-/// (`tensegrity_load::bar_axial_force_delta`), sharing the `MIN_BAR_LENGTH`
+/// The total member force is `N = prestress + dN`. Shares the `MIN_BAR_LENGTH`
 /// degeneracy-guard convention of `element_stiffness_bar_p1`.
 fn bar_axial_force_delta(
     phys_nodes: &[[f64; 3]; 2],
@@ -837,6 +861,73 @@ mod tests {
         assert_close(p[1], 3.0, 1e-12, "max eig [[1,2],[2,1]]");
     }
 
+    // ---- bar_axial_force_delta ----------------------------------------------
+
+    // (1) x-aligned bar with an axial relative tip displacement: the force
+    //     delta is dN = (EA/L)·du. c = (1,0,0), du = u1 − u0 = (du,0,0), so
+    //     c·du = du and dN = (EA/L)·du.
+    #[test]
+    fn axial_force_delta_x_aligned_axial_disp() {
+        let e = 2.0e11_f64;
+        let a = 1.5e-4_f64;
+        let l = 3.0_f64;
+        let nodes = [[0.0, 0.0, 0.0], [l, 0.0, 0.0]];
+        let section = BarSection { youngs_modulus: e, area: a };
+        let du = 0.01_f64; // node 1 displaced +du along x
+        let u_local = [0.0, 0.0, 0.0, du, 0.0, 0.0];
+        let dn = bar_axial_force_delta(&nodes, &section, &u_local);
+        let expected = e * a / l * du; // (EA/L)·du
+        assert_close(dn, expected, 1e-12, "dN = (EA/L)·du for axial disp");
+    }
+
+    // (2) x-aligned bar with a purely transverse relative displacement: the
+    //     axial projection is zero, so dN = 0 (to first order K_e carries no
+    //     transverse force).
+    #[test]
+    fn axial_force_delta_x_aligned_transverse_disp_is_zero() {
+        let e = 2.0e11_f64;
+        let a = 1.5e-4_f64;
+        let l = 3.0_f64;
+        let nodes = [[0.0, 0.0, 0.0], [l, 0.0, 0.0]];
+        let section = BarSection { youngs_modulus: e, area: a };
+        // node 1 displaced in y and z only — no component along c.
+        let u_local = [0.0, 0.0, 0.0, 0.0, 0.02, -0.03];
+        let dn = bar_axial_force_delta(&nodes, &section, &u_local);
+        assert_close(dn, 0.0, 1e-9, "dN = 0 for purely transverse disp");
+    }
+
+    // (3) oblique 45° bar projects the relative displacement onto the unit
+    //     direction cosine c = (1/√2, 1/√2, 0): an x-only tip displacement du
+    //     contributes c·du = du/√2, so dN = (EA/L)·du/√2. With E=A=1, d=2
+    //     (L=2√2) and du=1 this is exactly 1/4.
+    #[test]
+    fn axial_force_delta_oblique_45deg_projects_onto_cosine() {
+        let d = 2.0_f64;
+        let l = d * 2.0_f64.sqrt();
+        let e = 1.0_f64;
+        let a = 1.0_f64;
+        let nodes = [[0.0, 0.0, 0.0], [d, d, 0.0]];
+        let section = BarSection { youngs_modulus: e, area: a };
+        let u_local = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]; // node 1 disp (1,0,0)
+        let dn = bar_axial_force_delta(&nodes, &section, &u_local);
+        let expected = e * a / l * (1.0 / 2.0_f64.sqrt()); // (EA/L)·(c·du)
+        assert_close(dn, expected, 1e-12, "oblique dN projects onto cosine");
+        assert_close(expected, 0.25, 1e-12, "sanity: expected == 1/4");
+    }
+
+    // (4) rigid-body translation: both nodes displaced by the same vector, so
+    //     the relative displacement u1 − u0 = 0 and dN = 0 regardless of the
+    //     bar orientation. Guards against using absolute (not relative) disp.
+    #[test]
+    fn axial_force_delta_rigid_translation_is_zero() {
+        let nodes = [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]]; // L = 5
+        let section = BarSection { youngs_modulus: 1.0e6, area: 0.01 };
+        let t = [0.07_f64, -0.02, 0.05];
+        let u_local = [t[0], t[1], t[2], t[0], t[1], t[2]];
+        let dn = bar_axial_force_delta(&nodes, &section, &u_local);
+        assert_close(dn, 0.0, 1e-9, "dN = 0 under rigid-body translation");
+    }
+
     // ---- step-5: up-front validation / orphan guards (mirror T3b) ----------
 
     use crate::assembly::BarSection;
@@ -971,6 +1062,62 @@ mod tests {
             "a free node with no incident patch/bar must be SingularSystem (not a panic), \
              got {result:?}",
         );
+    }
+
+    // ---- orphan supports: range-checked once, then grounded ------------------
+
+    #[test]
+    fn a_support_index_out_of_range_is_dimension_mismatch() {
+        let loads = [[0.0; 3]; TRI_NODES.len()];
+        for bad in [TRI_NODES.len(), usize::MAX] {
+            let result = membrane_load_analysis(
+                &TRI_NODES,
+                &[],
+                &[patch(0, 1, 2)],
+                &loads,
+                &[0, 1, bad],
+                &guard_options(64),
+            );
+            assert!(
+                matches!(result, Err(MembraneLoadError::DimensionMismatch)),
+                "support index {bad} must be DimensionMismatch, got {result:?}",
+            );
+        }
+    }
+
+    /// A support that no element touches has no stiffness entry for its
+    /// Dirichlet BCs to overwrite. It is grounded, so it stays at zero under its
+    /// own load and leaves the rest of the solution alone.
+    #[test]
+    fn a_support_no_element_touches_is_grounded_at_zero() {
+        let patches = [patch(0, 1, 2)];
+        let mut nodes = TRI_NODES.to_vec();
+        let mut loads = vec![[0.0; 3], [0.0; 3], [0.3, 0.5, -0.2]];
+        let without_orphan =
+            membrane_load_analysis(&nodes, &[], &patches, &loads, &[0, 1], &guard_options(64))
+                .expect("one patch on two supports is well posed");
+
+        nodes.push([5.0, 5.0, 0.0]);
+        loads.push([7.0, 0.0, 0.0]);
+        let with_orphan = membrane_load_analysis(
+            &nodes,
+            &[],
+            &patches,
+            &loads,
+            &[0, 1, 3],
+            &guard_options(64),
+        )
+        .expect("a support no element touches is grounded");
+
+        assert_eq!(with_orphan.displacements[3], [0.0; 3]);
+        for axis in 0..3 {
+            assert_close(
+                with_orphan.displacements[2][axis],
+                without_orphan.displacements[2][axis],
+                1e-9,
+                &format!("free node displacement, axis {axis}"),
+            );
+        }
     }
 
     // ---- step-11: active-set iteration cap (§11 Q5 defensive guard) ---------

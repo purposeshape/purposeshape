@@ -1,0 +1,43 @@
+// Three load cases on the examples/fea_cantilever_smoke.ri cantilever, for
+// crates/reify-cli/tests/harness_cli_eval/cli_eval_fea_linear_solver.rs. All
+// three have one stiffness matrix; case C asks for the iterative tier.
+// fea_load_case_b_alone.ri solves case B by itself.
+module fea_load_cases_factor_reuse
+
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure FeaLoadCasesFactorReuse {
+    param length : Length = 1000mm
+    param width  : Length = 100mm
+    param height : Length = 100mm
+
+    let mount = FixedSupport(target: face(body, "root"))
+
+    let case_a = LoadCase(
+        name:     "A",
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 1000.0N)],
+        supports: [mount],
+    )
+    let case_b = LoadCase(
+        name:     "B",
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 1700.0N)],
+        supports: [mount],
+    )
+    let case_c = LoadCase(
+        name:     "C",
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 1000.0N)],
+        supports: [mount],
+        options:  some(ElasticOptions(linear_solver: LinearSolver.Iterative)),
+    )
+
+    let results = solve_load_cases(
+        Steel_AISI_1045(), length, width, height, [case_a, case_b, case_c],
+        ElasticOptions()
+    )
+    let peak_b = max(results.cases["B"].displacement)
+
+    let body = box(length, width, height)
+}

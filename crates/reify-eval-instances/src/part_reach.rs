@@ -20,17 +20,23 @@
 //!
 //! What reads an objective directly (specification 1, "Reads directly";
 //! leaf ζ #11842) is composed the same way, one unknown of the part at a
-//! time ([`DirectReach`]): down only by the routes that read an unknown
-//! directly, an argument or a read its braces make of the instance above, not
-//! by another solve's answer. So a solve and the walk never disagree on what
-//! an objective it uses reads directly.
+//! time ([`DirectReach`]), over what the relation lists each unknown and
+//! input to reach directly one level below: every route its value comes
+//! into the instance by without passing through another solve's answer, an
+//! argument by name or by path, its guard, a read its braces make of the
+//! instance above, or whether the instance exists (introduced by #13160). So
+//! a solve and the walk never disagree on what an objective it uses reads
+//! directly.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use reify_core::{PathElement, PathStep};
 use reify_eval_core::Step;
 
-use crate::affect::{Affectors, Input, ObjectiveRelation, Place, ProblemRelation, Reach, Reached};
+use crate::affect::{
+    Affectors, BelowReach, Input, InputAffects, ObjectiveRelation, Place, ProblemRelation, Reach,
+    Reached, UnknownAffects,
+};
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::relation_index::RelationIndex;
 use crate::relation_steps::{holds, step};
@@ -84,21 +90,10 @@ impl PartReach {
     /// Each instance one level below that an affecting unknown's or
     /// input's reach names, once, with what they reach there together.
     fn reached_below(&self, index: &RelationIndex<'_>) -> ReachedBelow {
-        let mut found: ReachedBelow = Vec::new();
-        for reached in self
-            .reaches(index.relation())
-            .flat_map(|reach| &reach.below)
-        {
-            let reach = match &reached.reached {
-                Reached::Whole => PartReach::Whole,
-                Reached::Inputs(inputs) => PartReach::Moving {
-                    unknowns: Vec::new(),
-                    inputs: inputs.clone(),
-                },
-            };
-            absorbed(&mut found, reached.steps.clone(), reach);
-        }
-        found
+        below_of(
+            self.reaches(index.relation())
+                .flat_map(|reach| &reach.below),
+        )
     }
 
     /// The constraints of the instance whose relation is `relation` that
@@ -212,52 +207,21 @@ impl PartReach {
         self.meets(&objective.reads_directly)
     }
 
-    /// Each instance one level below the instance whose relation `index` is
-    /// of that the part reaches directly, with what it reaches there
-    /// directly: as [`PartReach::below`], except that an input of an
-    /// instance below that the relation lists an argument or a braces' read
-    /// for, reading directly none of the part's unknowns that reach it, is
-    /// left out for them, as is an instance so left with nothing. An unknown
-    /// reaching an input only through another solve's answer does not read
-    /// it directly. An input the relation lists no read for (an `auto`
-    /// written as the argument), a reach of the instance whole, and
-    /// whatever the part's inputs reach, whose direct reads the relation
-    /// does not record, count: where it cannot tell, it counts.
-    fn below_directly(&self, index: &RelationIndex<'_>) -> ReachedBelow {
-        let (unknowns, inputs) = match self {
-            PartReach::Whole => return every_below_whole(index.relation()),
-            PartReach::Moving { unknowns, inputs } => (unknowns, inputs),
-        };
-        let mut found: ReachedBelow = Vec::new();
-        for unknown in unknowns {
-            let one = PartReach::of_part(std::slice::from_ref(unknown));
-            for (steps, reach) in one.reached_below(index) {
-                let reach = match reach {
-                    PartReach::Whole => PartReach::Whole,
-                    PartReach::Moving { unknowns, inputs } => {
-                        let inputs: Vec<Input> = inputs
-                            .into_iter()
-                            .filter(|input| index.reads_directly(unknown, &steps, input))
-                            .collect();
-                        if unknowns.is_empty() && inputs.is_empty() {
-                            continue;
-                        }
-                        PartReach::Moving { unknowns, inputs }
-                    }
-                };
-                absorbed(&mut found, steps, reach);
-            }
+    /// Each instance one level below the instance whose relation is
+    /// `relation` that the part reaches directly, with what it reaches there
+    /// directly: every one, whole, for [`PartReach::Whole`]; otherwise what
+    /// the relation lists each unknown and input the part moves to reach
+    /// directly, so not one reached only through another solve's answer.
+    fn below_directly(&self, relation: &ProblemRelation) -> ReachedBelow {
+        if *self == PartReach::Whole {
+            return every_below_whole(relation);
         }
-        if !inputs.is_empty() {
-            let given = PartReach::Moving {
-                unknowns: Vec::new(),
-                inputs: inputs.clone(),
-            };
-            for (steps, reach) in given.reached_below(index) {
-                absorbed(&mut found, steps, reach);
-            }
-        }
-        found
+        let (unknowns, inputs) = self.listed_in(relation);
+        below_of(
+            unknowns
+                .flat_map(|listed| &listed.directly)
+                .chain(inputs.flat_map(|given| &given.directly)),
+        )
     }
 
     /// Whether `affectors` names an unknown or an input the part moves.
@@ -276,18 +240,31 @@ impl PartReach {
 
     /// The reach of each unknown and input of `relation` the part moves.
     fn reaches<'r>(&'r self, relation: &'r ProblemRelation) -> impl Iterator<Item = &'r Reach> {
+        let (unknowns, inputs) = self.listed_in(relation);
+        unknowns
+            .map(|listed| &listed.reach)
+            .chain(inputs.map(|given| &given.reach))
+    }
+
+    /// The unknowns and the inputs `relation` lists that the part moves.
+    fn listed_in<'r>(
+        &'r self,
+        relation: &'r ProblemRelation,
+    ) -> (
+        impl Iterator<Item = &'r UnknownAffects>,
+        impl Iterator<Item = &'r InputAffects>,
+    ) {
         let (unknowns, inputs) = self.moved();
-        let unknowns = relation
-            .unknowns
-            .iter()
-            .filter(move |listed| holds(unknowns, &listed.unknown))
-            .map(|listed| &listed.reach);
-        let inputs = relation
-            .inputs
-            .iter()
-            .filter(move |given| holds(inputs, &given.input))
-            .map(|given| &given.reach);
-        unknowns.chain(inputs)
+        (
+            relation
+                .unknowns
+                .iter()
+                .filter(move |listed| holds(unknowns, &listed.unknown)),
+            relation
+                .inputs
+                .iter()
+                .filter(move |given| holds(inputs, &given.input)),
+        )
     }
 
     /// The unknowns and the inputs the part names: none for
@@ -324,6 +301,23 @@ impl PartReach {
             }
         }
     }
+}
+
+/// Each instance `reached` names, once, with what it says is reached there
+/// together.
+fn below_of<'r>(reached: impl Iterator<Item = &'r BelowReach>) -> ReachedBelow {
+    let mut found: ReachedBelow = Vec::new();
+    for below in reached {
+        let reach = match &below.reached {
+            Reached::Whole => PartReach::Whole,
+            Reached::Inputs(inputs) => PartReach::Moving {
+                unknowns: Vec::new(),
+                inputs: inputs.clone(),
+            },
+        };
+        absorbed(&mut found, below.steps.clone(), reach);
+    }
+    found
 }
 
 /// Adds `reach` of the instance at `steps` to `found`, with what is
@@ -389,14 +383,14 @@ impl DirectReach {
     }
 
     /// What each reaches directly one level below the instance whose
-    /// relation `index` is of.
-    pub(crate) fn below(&self, index: &RelationIndex<'_>) -> DirectBelow {
+    /// relation is `relation`.
+    pub(crate) fn below(&self, relation: &ProblemRelation) -> DirectBelow {
         DirectBelow {
             each: self
                 .each
                 .iter()
                 .map(|(unknown, reach)| {
-                    let below = reach.below_directly(index);
+                    let below = reach.below_directly(relation);
                     (unknown.clone(), reach.clone(), below)
                 })
                 .collect(),

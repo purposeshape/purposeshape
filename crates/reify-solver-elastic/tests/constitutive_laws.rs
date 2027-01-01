@@ -11,6 +11,11 @@
 //!
 //! See PRD `docs/prds/v0_5/anisotropic-heterogeneous-elastostatics.md` §C1/C2.
 
+#[path = "common/material_fixtures.rs"]
+mod material_fixtures;
+
+use material_fixtures::cfrp_orthotropic;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Local test helpers (mirror of constitutive.rs::tests::assert_symmetric_finite)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -82,21 +87,6 @@ fn isotropic_elastic_implements_constitutive_law() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 use reify_solver_elastic::OrthotropicMaterial;
-
-/// CFRP-like constants used across several orthotropic tests.
-fn cfrp_orthotropic() -> OrthotropicMaterial {
-    OrthotropicMaterial {
-        e1: 140e9,
-        e2: 10e9,
-        e3: 10e9,
-        g12: 5e9,
-        g13: 5e9,
-        g23: 3.5e9,
-        nu12: 0.3,
-        nu13: 0.3,
-        nu23: 0.5,
-    }
-}
 
 /// Compute the closed-form orthotropic D given the 9 constants.
 /// Voigt order: [εxx, εyy, εzz, γxy, γyz, γxz]
@@ -312,6 +302,7 @@ fn transverse_iso_d_matrix_local_is_symmetric_finite() {
 // Step 7: rotate_voigt tests
 // ─────────────────────────────────────────────────────────────────────────────
 
+use reify_core::vecmath::normalize3;
 use reify_solver_elastic::rotate_voigt;
 
 /// Build a 3×3 rotation matrix from an axis + angle (Rodrigues).
@@ -324,12 +315,6 @@ fn rotation_from_axis_angle(axis: [f64; 3], angle_rad: f64) -> [[f64; 3]; 3] {
         [t*ux*uy + s*uz, t*uy*uy + c,   t*uy*uz - s*ux],
         [t*ux*uz - s*uy, t*uy*uz + s*ux, t*uz*uz + c   ],
     ]
-}
-
-/// normalize a 3-vector
-fn normalize3(v: [f64; 3]) -> [f64; 3] {
-    let n = (v[0]*v[0] + v[1]*v[1] + v[2]*v[2]).sqrt();
-    [v[0]/n, v[1]/n, v[2]/n]
 }
 
 /// Identity frame: `rotate_voigt` must be bitwise no-op for both isotropic and orthotropic D.
@@ -367,7 +352,7 @@ fn rotate_voigt_identity_frame_is_bitwise_no_op() {
 /// Rotating an isotropic D by any rotation must leave it unchanged (isotropy invariance).
 #[test]
 fn rotate_voigt_preserves_isotropic_d() {
-    let axis = normalize3([1.0, 1.0, 1.0]);
+    let axis = normalize3([1.0, 1.0, 1.0]).expect("non-zero axis");
     let angle = 30.0_f64.to_radians();
     let r = rotation_from_axis_angle(axis, angle);
 
@@ -400,7 +385,7 @@ fn rotate_voigt_preserves_isotropic_d() {
 /// random-ish unit vectors.
 #[test]
 fn rotate_voigt_preserves_spd_for_orthotropic() {
-    let axis = normalize3([1.0, 1.0, 1.0]);
+    let axis = normalize3([1.0, 1.0, 1.0]).expect("non-zero axis");
     let angle = 30.0_f64.to_radians();
     let r = rotation_from_axis_angle(axis, angle);
 
@@ -540,7 +525,7 @@ fn matmul3(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
 /// Rotation: 37° about the non-principal axis (1,2,3)/√14 (no symmetry).
 #[test]
 fn rotate_voigt_round_trip_with_inverse_restores_d_local() {
-    let axis = normalize3([1.0, 2.0, 3.0]); // non-principal: hits no orthotropic symmetry
+    let axis = normalize3([1.0, 2.0, 3.0]).expect("non-zero axis"); // non-principal: hits no orthotropic symmetry
     let angle = 37.0_f64.to_radians();        // non-multiple of 90°
     let r = rotation_from_axis_angle(axis, angle);
     let r_inv = transpose3(r); // orthogonal → inverse = transpose
@@ -690,7 +675,7 @@ fn rotate_voigt_30deg_about_z_matches_lamina_transformation_with_correct_sign() 
 /// rotation is non-trivial.
 #[test]
 fn rotate_voigt_preserves_spd_for_distinct_orthotropic_off_axis() {
-    let axis = normalize3([1.0, 2.0, 3.0]);
+    let axis = normalize3([1.0, 2.0, 3.0]).expect("non-zero axis");
     let angle = 37.0_f64.to_radians();
     let r = rotation_from_axis_angle(axis, angle);
 

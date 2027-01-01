@@ -114,7 +114,11 @@ std::unique_ptr<OpenVdbGridHandle> csg_intersection_ffi(
 /// - `out_indices`: output flat triangle index array `[i0, i1, i2, ...]` (u32), 3 per tri.
 ///
 /// Quads (Vec4I) from `volumeToMesh` are triangulated into two triangles each:
-///   (i, j, k) and (i, k, l) for a quad (i, j, k, l).
+///   (i, k, j) and (i, l, k) for a quad (i, j, k, l).
+///
+/// Every emitted triangle winds outward (counter-clockwise seen from outside).
+/// OpenVDB takes the inside to be the values below `iso_level` for a level set
+/// (GRID_LEVEL_SET), and the values above it for any other grid class.
 ///
 /// Single call: marching cubes runs exactly once (no double execution).
 void volume_to_mesh_ffi(

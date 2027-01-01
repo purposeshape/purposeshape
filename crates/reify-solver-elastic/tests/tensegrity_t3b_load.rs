@@ -22,23 +22,18 @@
 //! stiffness, so the analytic references are method-exact (same basis as T3a's
 //! `tests/bar_axial_deflection.rs`).
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use reify_solver_elastic::assembly::test_support::assert_close;
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, BarMember, BarSection, CgSolverOptions, DirichletBc, MemberKind,
-    SolverMode, TensegrityLoadOptions, apply_dirichlet_row_elimination, apply_point_load,
-    assemble_global_stiffness, bar_tangent_stiffness, solve_cg, tensegrity_load_analysis,
+    AssemblyElement, BarMember, BarSection, CgSolverOptions, DirichletBc, MemberKind, SolverMode,
+    apply_dirichlet_row_elimination, apply_point_load, assemble_stiffness,
+    bar_tangent_stiffness, never_cancel, solve_cg, tensegrity_load_analysis,
 };
 
-/// Tight inner-CG options shared across the goldens.
-fn tight_options() -> TensegrityLoadOptions {
-    TensegrityLoadOptions {
-        cg: CgSolverOptions {
-            tolerance: 1.0e-12,
-            max_iter: 1000,
-        },
-        ..TensegrityLoadOptions::default()
-    }
-}
+mod common;
+use common::tight_options;
 
 /// (1) No-slack prestressed string under a transverse tip load.
 ///
@@ -133,8 +128,9 @@ fn reduced_single_cable_ux1(l: f64, e: f64, a: f64, n0: f64, p: f64) -> f64 {
     let section = BarSection { youngs_modulus: e, area: a };
     let kt = bar_tangent_stiffness(&[nodes[0], nodes[1]], &section, n0);
     let conn = [0usize, 1];
-    let elem = AssemblyElement { id: 0, connectivity: &conn, k_e: &kt };
-    let mut k = assemble_global_stiffness(2, &[elem], AssemblyMode::Deterministic);
+    let elem = AssemblyElement::new(0, &conn, &kt);
+    let ControlFlow::Continue(mut k) =
+        assemble_stiffness(2, &[elem], NonZeroUsize::MIN, &mut never_cancel);
 
     let mut f = vec![0.0_f64; 6];
     apply_point_load(&mut f, 1, [p, 0.0, 0.0]);

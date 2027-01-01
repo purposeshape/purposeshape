@@ -1,8 +1,10 @@
 //! The validated stiffness matrix every tier of the seam solves against.
 
 use std::fmt;
+use std::sync::OnceLock;
 
 use faer::sparse::SparseRowMat;
+use reify_core::ContentHash;
 
 use crate::solver::{norm2_squared, spmv_seq};
 use crate::sparse_util::find_in_row;
@@ -11,6 +13,13 @@ use crate::sparse_util::find_in_row;
 /// passed [`SpdSystem::new`]'s structural checks.
 pub struct SpdSystem {
     k: SparseRowMat<usize, f64>,
+    hashes: OnceLock<SystemHashes>,
+}
+
+#[derive(Clone, Copy)]
+struct SystemHashes {
+    pattern: ContentHash,
+    content: ContentHash,
 }
 
 /// Why a matrix is not a valid [`SpdSystem`].
@@ -67,11 +76,46 @@ impl SpdSystem {
         if let Some(dof) = (0..rows).find(|&i| !positive_diagonal(i)) {
             return Err(SystemInvalid::NonPositiveDiagonal { dof });
         }
-        Ok(Self { k })
+        Ok(Self {
+            k,
+            hashes: OnceLock::new(),
+        })
     }
 
     pub fn n_dofs(&self) -> usize {
         self.k.nrows()
+    }
+
+    /// The identity of this system: two systems of equal hash store the same
+    /// entries with the same value bits, so one factor serves both. It hashes
+    /// the arrays in their in-memory form, so it is never persisted.
+    pub fn content_hash(&self) -> ContentHash {
+        self.hashes().content
+    }
+
+    /// The identity of this system's stored positions, whatever their values:
+    /// one symbolic analysis serves two systems of equal hash. Like
+    /// [`Self::content_hash`], it is never persisted.
+    pub fn pattern_hash(&self) -> ContentHash {
+        self.hashes().pattern
+    }
+
+    /// Both hashes, computed at most once per system.
+    fn hashes(&self) -> SystemHashes {
+        *self.hashes.get_or_init(|| {
+            let k = self.k.as_ref();
+            let row_ptr = k.symbolic().row_ptr();
+            let stored = ..row_ptr[self.n_dofs()];
+            let pattern = ContentHash::combine_all([
+                ContentHash::of(bytemuck::cast_slice(row_ptr)),
+                ContentHash::of(bytemuck::cast_slice(&k.symbolic().col_idx()[stored])),
+            ]);
+            let values = ContentHash::of(bytemuck::cast_slice(&k.val()[stored]));
+            SystemHashes {
+                pattern,
+                content: pattern.combine(values),
+            }
+        })
     }
 
     pub(crate) fn matrix(&self) -> &SparseRowMat<usize, f64> {

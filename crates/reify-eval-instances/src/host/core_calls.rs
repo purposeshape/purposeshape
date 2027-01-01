@@ -23,6 +23,9 @@
 //! - `with_kind`, in tests only: a core built with every kind `new`
 //!   registers, plus one kind a test defines, counted as they are (first
 //!   used by scenario G3, #10652);
+//! - `scheduled`, in tests only: a core built with every kind `new`
+//!   registers, in plain mode, whose schedule chooses the order it takes
+//!   ready work in (contract 10; first used by #13259);
 //! - `debugging`: a core built with every kind `new` registers, in the
 //!   core's debug mode with every claim of determinism re-run (contract 4.4,
 //!   5.6), set through the one builder step `Registered::debugging` (φ,
@@ -36,6 +39,10 @@
 //!   not taken (σ, #10574); every `Disagreed` and `ClaimFailed` the core
 //!   tells meanwhile, while it runs or as the request ends, of this request
 //!   or of any run, is kept as a `CoreReport` (φ, #10665);
+//! - `final_answers`: the final or pending answer at each of several
+//!   paths, in the order asked, all asked in one request, and else as
+//!   `answer` promises (first used by #13259, in tests; `answer` is its
+//!   case of one path);
 //! - `value_at`: the value of a type a reader names at one path, taken
 //!   from a final answer as `answer` takes one; none where the final
 //!   answer is no such value or the answer is pending (first used by β,
@@ -69,6 +76,8 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
+#[cfg(test)]
+use reify_eval_core::Schedule;
 use reify_eval_core::{
     Answer, Budget, Builder, Core, Demand, DuplicateKind, Erased, Event, Failure, Input, InputKey,
     Kind, KindId, Outcome, OutsideEngine, Path, Snapshot,
@@ -311,6 +320,17 @@ impl OnCore {
         Self::built(registered.expect("a test's kind id is distinct from this crate's"))
     }
 
+    /// A core that takes its ready work in the order `schedule` chooses.
+    #[cfg(test)]
+    pub(crate) fn scheduled(schedule: impl Schedule) -> Self {
+        let Registered { builder, kinds } =
+            this_crates_kinds().expect("this crate's kind ids are distinct");
+        Self::built(Registered {
+            builder: builder.schedule(schedule),
+            kinds,
+        })
+    }
+
     fn built(registered: Registered) -> Self {
         Self {
             core: registered.builder.build(),
@@ -428,25 +448,37 @@ impl OnCore {
 
     /// The final or pending answer at `path`, as `answer` promises.
     fn final_answer(&mut self, snapshot: &Snapshot, path: Path) -> Answer<Erased> {
-        let request = self
-            .core
-            .evaluate(snapshot, Demand::of([path.clone()]), Budget::unlimited());
+        let answered = self.final_answers(snapshot, &[path]);
+        let [answer] = <[_; 1]>::try_from(answered).expect("one path is given one answer");
+        answer
+    }
+
+    /// The final or pending answer at each of `paths`, no two alike, asked in
+    /// one request, in their order: the first the core tells there, as
+    /// `answer` promises.
+    ///
+    /// # Panics
+    ///
+    /// If the idle core gave no answer at one of `paths`, naming it.
+    pub(crate) fn final_answers(
+        &mut self,
+        snapshot: &Snapshot,
+        paths: &[Path],
+    ) -> Vec<Answer<Erased>> {
+        let demand = Demand::of(paths.iter().cloned());
+        let request = self.core.evaluate(snapshot, demand, Budget::unlimited());
         let id = request.id();
         self.core.run();
-        let mut answer = None;
+        let mut told = BTreeMap::new();
         for event in self.core.take_events() {
             match event {
                 Event::Answered {
                     request: to,
-                    path: at,
-                    answer: told,
+                    path,
+                    answer,
                     ..
-                } if to == id
-                    && at == path
-                    && answer.is_none()
-                    && !matches!(told, Answer::Intermediate(_)) =>
-                {
-                    answer = Some(told)
+                } if to == id && !matches!(answer, Answer::Intermediate(_)) => {
+                    told.entry(path).or_insert(answer);
                 }
                 other => self.keep_report(other),
             }
@@ -455,7 +487,13 @@ impl OnCore {
         for event in self.core.take_events() {
             self.keep_report(event);
         }
-        answer.unwrap_or_else(|| panic!("the idle core gave no answer at {path:?}"))
+        paths
+            .iter()
+            .map(|path| {
+                told.remove(path)
+                    .unwrap_or_else(|| panic!("the idle core gave no answer at {path:?}"))
+            })
+            .collect()
     }
 
     pub(crate) fn take_reports(&mut self) -> Vec<CoreReport> {

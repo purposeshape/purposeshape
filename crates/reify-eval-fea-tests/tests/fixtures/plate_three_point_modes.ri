@@ -14,7 +14,7 @@
 // that plane, within one element (30 mm) of its `at` in x and y. The three
 // points are not collinear, so together they restrain every rigid-body mode.
 //
-// Modal assembly is always deterministic (AssemblyMode::Deterministic), so
+// Modal assembly is always deterministic (it runs on one thread), so
 // no `deterministic` knob applies, unlike the static coordinate fixtures.
 //
 // Ctor arguments bind by name (task 4522), so a misspelled label silently

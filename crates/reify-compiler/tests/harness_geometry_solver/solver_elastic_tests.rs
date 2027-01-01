@@ -320,7 +320,7 @@ fn convergence_status_enum_has_converged_and_notconverged_payload_variants() {
         not_converged.payload,
         VariantPayload::Named(vec![(
             "reason".to_string(),
-            Type::Enum("BudgetReason".to_string())
+            reify_test_support::enum_type_in("std.solver.elastic", "BudgetReason")
         )]),
         "ConvergenceStatus.NotConverged should carry Named([reason: BudgetReason]), got: {:?}",
         not_converged.payload
@@ -409,7 +409,10 @@ fn elastic_options_struct_has_correct_param_shape() {
     );
 
     let expected: &[(&str, Type)] = &[
-        ("element_order", Type::Enum("ElementOrder".to_string())),
+        (
+            "element_order",
+            reify_test_support::enum_type_in("std.solver.elastic", "ElementOrder"),
+        ),
         (
             "mesh_size",
             Type::Option(Box::new(Type::Scalar {
@@ -427,7 +430,10 @@ fn elastic_options_struct_has_correct_param_shape() {
             })),
         ),
         ("shell_branch_prune_ratio", Type::dimensionless_scalar()),
-        ("shell_force", Type::Enum("ShellForce".to_string())),
+        (
+            "shell_force",
+            reify_test_support::enum_type_in("std.solver.elastic", "ShellForce"),
+        ),
         ("force_tet", Type::Bool),
         ("require_hex_wedge", Type::Bool),
         ("deterministic", Type::Bool),
@@ -441,11 +447,17 @@ fn elastic_options_struct_has_correct_param_shape() {
         ("max_dofs", Type::Int),
         (
             "target_quantity_of_interest",
-            Type::Option(Box::new(Type::Enum("QoIDescriptor".to_string()))),
+            Type::Option(Box::new(reify_test_support::enum_type_in(
+                "std.solver.elastic",
+                "QoIDescriptor",
+            ))),
         ),
         // task 2997: a-posteriori adaptive-refinement opt-in gate (default false).
         ("adaptive", Type::Bool),
-        ("linear_solver", Type::Enum("LinearSolver".to_string())),
+        (
+            "linear_solver",
+            reify_test_support::enum_type_in("std.solver.elastic", "LinearSolver"),
+        ),
     ];
 
     for (member, expected_ty) in expected {
@@ -814,7 +826,10 @@ fn elastic_options_aposteriori_param_defaults_match_spec() {
     );
     assert_eq!(
         target_qoi_default.result_type,
-        Type::Option(Box::new(Type::Enum("QoIDescriptor".to_string()))),
+        Type::Option(Box::new(reify_test_support::enum_type_in(
+            "std.solver.elastic",
+            "QoIDescriptor"
+        ))),
         "target_quantity_of_interest default's result_type should be Option<QoIDescriptor>, \
          got: {:?}",
         target_qoi_default.result_type
@@ -1482,7 +1497,7 @@ fn elastic_result_struct_has_correct_param_shape() {
         ),
         (
             "convergence_status",
-            Type::Enum("ConvergenceStatus".to_string()),
+            reify_test_support::enum_type_in("std.solver.elastic", "ConvergenceStatus"),
         ),
     ];
 
@@ -1560,7 +1575,7 @@ fn elastic_result_aposteriori_field_defaults_match_spec() {
     let convergence_status_default = get_let_expr_in_template(template, "convergence_status");
     assert_eq!(
         convergence_status_default.result_type,
-        Type::Enum("ConvergenceStatus".to_string()),
+        reify_test_support::enum_type_in("std.solver.elastic", "ConvergenceStatus"),
         "convergence_status default's result_type should be Enum(ConvergenceStatus), got: {:?}",
         convergence_status_default.result_type
     );

@@ -5,6 +5,7 @@ mod common;
 
 mod enum_generic_construction_inference_tests;
 mod enum_generic_ir_lowering_tests;
+mod enum_identity_tests;
 mod enum_pattern_field_check_tests;
 mod enum_unknown_type_param_tests;
 mod generic_enum_pattern_binder_tests;

@@ -1,7 +1,8 @@
 //! CLI signals for `ElasticOptions.linear_solver`: which solver an
 //! elastic-static solve ran on, printed as one info line on stderr with the
-//! reason, the iteration count that goes with it, and the warning that a
-//! direct solve left an `ElasticOptions.max_iter` unread.
+//! reason, the iteration count that goes with it, the load case whose factor
+//! it reused, and the warning that a direct solve left an
+//! `ElasticOptions.max_iter` unread.
 
 use std::path::Path;
 use std::process::ExitStatus;
@@ -64,16 +65,23 @@ fn cell<'a>(stdout: &'a str, structure: &str, member: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no `{prefix}` line in\n{stdout}"))
 }
 
-/// The one info line of `stderr` that names the linear solver.
-fn strategy_line(stderr: &str) -> &str {
+/// The info lines of `stderr` that name the linear solver, in order.
+fn strategy_lines(stderr: &str) -> Vec<&str> {
     let lines: Vec<&str> = stderr
         .lines()
         .filter(|line| line.contains("linear solve: "))
         .collect();
-    let [line] = lines.as_slice() else {
+    for line in &lines {
+        assert!(line.starts_with("info: "), "{line}");
+    }
+    lines
+}
+
+/// The one info line of `stderr` that names the linear solver.
+fn strategy_line(stderr: &str) -> &str {
+    let [line] = strategy_lines(stderr)[..] else {
         panic!("expected one strategy line\nstderr: {stderr}");
     };
-    assert!(line.starts_with("info: "), "{line}");
     line
 }
 
@@ -142,4 +150,27 @@ fn an_iterative_request_runs_conjugate_gradients() {
     for needle in ["linear solve: jacobi-pcg", "requested"] {
         assert!(line.contains(needle), "{needle}: {line}");
     }
+}
+
+#[test]
+fn load_cases_on_one_system_share_its_factor_and_change_no_bit() {
+    let (sweep, stderr) = eval_cold("fea_load_cases_factor_reuse.ri");
+    let lines = strategy_lines(&stderr);
+    let [a, b, c] = lines[..] else {
+        panic!("expected one strategy line per case\nstderr: {stderr}");
+    };
+    assert!(a.contains("linear solve: direct"), "{a}");
+    assert!(!a.contains("reused"), "{a}");
+    assert!(b.contains("linear solve: direct"), "{b}");
+    assert!(b.contains("factor reused (case A)"), "{b}");
+    assert!(c.contains("linear solve: jacobi-pcg"), "{c}");
+    assert!(c.contains("requested"), "{c}");
+    assert!(!c.contains("reused"), "{c}");
+
+    // A Real prints in its shortest round-trip form: equal text, equal bits.
+    let (alone, _) = eval_cold("fea_load_case_b_alone.ri");
+    assert_eq!(
+        cell(&sweep, "FeaLoadCasesFactorReuse", "peak_b"),
+        cell(&alone, "FeaLoadCaseBAlone", "peak_b"),
+    );
 }

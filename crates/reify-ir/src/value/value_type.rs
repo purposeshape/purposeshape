@@ -835,7 +835,7 @@ impl Value {
     /// Infer the [`Type`] of a runtime [`Value`].
     ///
     /// Used by test builders to derive a type from a literal value.
-    /// For variants whose type cannot be fully inferred (Tensor, Matrix, Frame, Transform),
+    /// For variants whose type cannot be fully inferred (Tensor, Matrix, Frame, Transform, Enum),
     /// this method panics — use `CompiledExpr::literal(value, type)` directly.
     ///
     /// For empty collections the following defaults apply (matching the compiler):
@@ -942,10 +942,14 @@ impl Value {
                     "infer_type() cannot infer Transform dimensionality. \
                      Use CompiledExpr::literal(value, type) directly."
                 ),
+                Value::Enum { .. } => panic!(
+                    "infer_type() cannot infer Enum's defining module. \
+                     Use CompiledExpr::literal(value, type) directly."
+                ),
                 // try_infer_type() only returns None for the variants above
                 // (List, Set, Map, Option(None), Option(Some(ambiguous_inner)),
                 // Point(empty/ambiguous), Vector(empty/ambiguous),
-                // Range(unbounded/ambiguous), Tensor, Matrix, Frame, Transform);
+                // Range(unbounded/ambiguous), Tensor, Matrix, Frame, Transform, Enum);
                 // all other variants return Some, so this arm is unreachable.
                 _ => unreachable!("try_infer_type returned None for an unexpected variant"),
             },
@@ -961,6 +965,8 @@ impl Value {
     /// - Empty `Point`, `Vector` — quantity type unknown
     /// - Fully-unbounded `Range` (both bounds `None`) — element type unknown
     /// - `Tensor`, `Matrix`, `Frame`, `Transform` — structurally uninferrable
+    /// - `Enum` — a value records its enum by bare name, not which module's
+    ///   enum of that name it is (PRD cross-module-lexical-scoping C-I10)
     ///
     /// Ambiguity propagates recursively through container variants: if a
     /// non-empty `List` contains an element that is itself ambiguous (e.g.,
@@ -977,7 +983,7 @@ impl Value {
             Value::Scalar { dimension, .. } => Some(Type::Scalar {
                 dimension: *dimension,
             }),
-            Value::Enum { type_name, .. } => Some(Type::Enum(type_name.clone())),
+            Value::Enum { .. } => None,
             Value::List(items) => {
                 let first = items.first()?;
                 let elem_ty = first.try_infer_type()?;

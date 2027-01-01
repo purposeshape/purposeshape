@@ -1,12 +1,11 @@
 //! A problem's relation read the other way round: which objective terms an
-//! unknown or an input can affect, which written arguments read an unknown
-//! directly, and what the solves of an instance below are given of what its
-//! braces read. The relation lists, for each term, what can affect it, and
-//! where M unknowns are joined each of those lists names all M; the
-//! composition for a part ([`crate::part_reach`]) asks for one unknown at a
-//! time, and what a group is given ([`crate::before_trial`]) for one instance
-//! below at a time, so searching the lists would walk the whole relation once
-//! for each of the M.
+//! unknown or an input can affect, and what the solves of an instance below
+//! are given of what its braces read. The relation lists, for each term, what
+//! can affect it, and where M unknowns are joined each of those lists names
+//! all M; the composition for a part ([`crate::part_reach`]) asks for one
+//! unknown at a time, and what a group is given ([`crate::before_trial`]) for
+//! one instance below at a time, so searching the lists would walk the whole
+//! relation once for each of the M.
 //!
 //! Borrowed from one relation and built by whoever composes over it, once
 //! for each composition; each part of it is built on its first use, since a
@@ -19,7 +18,7 @@ use std::hash::Hash;
 use reify_core::PathStep;
 use reify_eval_source::WriterRead;
 
-use crate::affect::{Affectors, ArgumentRead, BelowReach, Input, ProblemRelation};
+use crate::affect::{Affectors, BelowReach, Input, ProblemRelation};
 use crate::constraint_name::UnknownName;
 use crate::relation_steps::step;
 
@@ -27,8 +26,6 @@ pub(crate) struct RelationIndex<'r> {
     relation: &'r ProblemRelation,
     /// The terms, each by its objective's position and its own.
     terms: OnceCell<AffectedBy<'r, (usize, usize)>>,
-    /// The unknowns each listed read reads directly.
-    direct: OnceCell<HashMap<&'r ArgumentRead, HashSet<&'r UnknownName>>>,
     /// What the braces of each instance below give a solve of its own, by the
     /// instance's steps.
     given_below: OnceCell<HashMap<&'r [PathStep], HashSet<&'r WriterRead>>>,
@@ -39,7 +36,6 @@ impl<'r> RelationIndex<'r> {
         Self {
             relation,
             terms: OnceCell::new(),
-            direct: OnceCell::new(),
             given_below: OnceCell::new(),
         }
     }
@@ -63,40 +59,6 @@ impl<'r> RelationIndex<'r> {
             )
         });
         terms.any_of(unknowns, inputs)
-    }
-
-    /// Whether `unknown` reads directly the input `input` of the instance
-    /// at `steps` one level below: yes where the relation lists no argument
-    /// or braces' read for it, as it never does for a path handed on, or
-    /// one that names `unknown` among the unknowns it reads directly.
-    pub(crate) fn reads_directly(
-        &self,
-        unknown: &UnknownName,
-        steps: &[PathStep],
-        input: &Input,
-    ) -> bool {
-        let read = match input {
-            Input::Parameter(parameter) => ArgumentRead::Argument {
-                steps: steps.to_vec(),
-                parameter: parameter.clone(),
-            },
-            Input::Writer(read) => ArgumentRead::Writer {
-                steps: steps.to_vec(),
-                read: read.clone(),
-            },
-            Input::Handed(_) => return true,
-        };
-        let direct = self.direct.get_or_init(|| {
-            let mut direct: HashMap<&ArgumentRead, HashSet<&UnknownName>> = HashMap::new();
-            for argument in &self.relation.arguments {
-                step();
-                let own = argument.own.iter().inspect(|_| step());
-                direct.entry(&argument.read).or_default().extend(own);
-            }
-            direct
-        });
-        step();
-        direct.get(&read).is_none_or(|own| own.contains(unknown))
     }
 
     /// Whether what `below` is reached through can bear on more of that
@@ -183,8 +145,7 @@ mod tests {
 
     use super::RelationIndex;
     use crate::affect::{
-        Affectors, ArgumentRead, ArgumentRelation, BelowReach, Input, ObjectiveRelation,
-        ProblemRelation, Reached, TermRelation,
+        Affectors, BelowReach, Input, ObjectiveRelation, ProblemRelation, Reached, TermRelation,
     };
     use crate::constraint_name::UnknownName;
     use crate::step_map;
@@ -247,68 +208,6 @@ mod tests {
             BTreeSet::from([(0, 0), (0, 1), (1, 0), (1, 1)])
         );
         assert_eq!(affected(&["elsewhere"], &["q"]), BTreeSet::new());
-    }
-
-    /// An input of an instance below that the relation lists a read for, an
-    /// argument or what its braces read of their writer, is read directly by
-    /// the unknowns that read names, all of them where it is listed more than
-    /// once, and by no other. Where it lists none, for that input or at that
-    /// instance, and for a path handed on, it cannot tell, so it counts.
-    #[test]
-    fn an_unknown_reads_directly_what_a_listed_read_names_it_in_and_what_is_not_listed() {
-        let at = |member: &str| vec![PathStep::Member(name(member))];
-        let argument = |parameter: &str, own: &[&str]| ArgumentRelation {
-            read: ArgumentRead::Argument {
-                steps: at("b"),
-                parameter: name(parameter),
-            },
-            own: affectors(own, &[]).unknowns,
-            below: Vec::new(),
-        };
-        let relation = ProblemRelation {
-            arguments: vec![
-                argument("len", &["u"]),
-                argument("w", &["u"]),
-                argument("w", &["v"]),
-                ArgumentRelation {
-                    read: ArgumentRead::Writer {
-                        steps: at("b"),
-                        read: WriterRead::own(name("len")),
-                    },
-                    own: affectors(&["v"], &[]).unknowns,
-                    below: Vec::new(),
-                },
-            ],
-            ..ProblemRelation::default()
-        };
-        let index = RelationIndex::of(&relation);
-        let reads = |unknowns: [&str; 3], steps: &[PathStep], input: Input| {
-            unknowns.map(|member| index.reads_directly(&unknown(member), steps, &input))
-        };
-        let each = ["u", "v", "t"];
-        let b = at("b");
-        assert_eq!(reads(each, &b, param("len")), [true, false, false]);
-        assert_eq!(
-            reads(each, &b, writer("len")),
-            [false, true, false],
-            "a name of the writer is not the parameter of that name"
-        );
-        assert_eq!(
-            reads(each, &b, param("w")),
-            [true, true, false],
-            "listed twice, it is read by what either names"
-        );
-        assert_eq!(reads(each, &b, param("t")), [true; 3], "not listed");
-        assert_eq!(
-            reads(each, &at("c"), param("len")),
-            [true; 3],
-            "not listed at `c`"
-        );
-        assert_eq!(
-            reads(each, &b, Input::Handed(handed_path("leaf.t"))),
-            [true; 3],
-            "a path handed on"
-        );
     }
 
     /// An instance below reached whole, or through a parameter or a path

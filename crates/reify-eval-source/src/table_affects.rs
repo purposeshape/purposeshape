@@ -93,8 +93,8 @@ pub struct TableAffects {
     pub braces_guards: Vec<BelowGuards>,
     /// What each argument the table writes, and each read of the instance a
     /// constraint or an objective of the braces it writes makes, reads of
-    /// unknowns (PRD 5.3, for the report of a loop and for what an objective
-    /// reads directly). A definition's table only.
+    /// unknowns (PRD 5.3, for the report of a loop). A definition's table
+    /// only.
     pub arguments: Vec<ArgumentReads>,
     /// Each place where an undetermined verdict's cause can start, with the
     /// sources that can affect it (leaf γ₂ #11837, [`crate::gap_places`]):
@@ -121,6 +121,15 @@ impl TableAffects {
             .iter()
             .find(|held| &held.source == source)
             .map(|held| &held.reach)
+    }
+
+    /// What `source` reaches directly one level below, nothing where the
+    /// table does not hold it.
+    pub fn directly_of(&self, source: &Source) -> &[BelowDirectly] {
+        self.sources
+            .iter()
+            .find(|held| &held.source == source)
+            .map_or(&[], |held| held.directly.as_slice())
     }
 
     /// The sources that can affect the guard numbered `index`.
@@ -585,7 +594,37 @@ pub struct UnknownsRead {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourceAffects {
     pub source: Source,
+    /// What it can affect, by any route.
     pub reach: Reach,
+    /// Each instance one level below the table's instance that it reaches
+    /// directly, each once, in table order: what its value comes into
+    /// without passing through another unknown some solve decides
+    /// (specification 1, "Reads directly"; [`crate::reached_directly`],
+    /// introduced by #13160). A definition's table only.
+    pub directly: Vec<BelowDirectly>,
+}
+
+/// An instance one level below, and how a source reaches it directly.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BelowDirectly {
+    /// The typed steps below the table's instance, as
+    /// [`BelowReach::steps`] names it.
+    pub steps: Vec<PathStep>,
+    pub reached: ReachedDirectly,
+}
+
+/// How a source reaches an instance below directly.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ReachedDirectly {
+    /// It decides whether the instance exists, or what it is given in a way
+    /// the pass cannot tell.
+    Whole,
+    /// Its value comes in by these, never none, each named as a source of
+    /// that instance's tables and in the order of [`Source`]: a parameter
+    /// it is given ([`Source::Member`]), a path handed into it
+    /// ([`Source::Handed`]), or what the braces written for it read of the
+    /// table's instance ([`Source::Writer`]).
+    Inputs(Vec<Source>),
 }
 
 /// Where a value can come into the table's instance that the source does

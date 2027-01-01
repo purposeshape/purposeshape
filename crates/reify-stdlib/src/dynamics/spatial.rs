@@ -221,8 +221,7 @@ impl SpatialTransform6 {
         self.0
     }
 
-    /// Build the spatial transform of a rigid-body pose, per Featherstone
-    /// (2008) *Rigid Body Dynamics Algorithms* Eq. 2.24:
+    /// The raw product `xlt(r)·rot(E)` of a frame's two parts:
     ///
     /// ```text
     /// X(r, E) = [[E,      0 ],
@@ -231,6 +230,9 @@ impl SpatialTransform6 {
     ///
     /// where `E` is the rotation matrix of `f.rotation` and `r̃` is the
     /// skew-symmetric matrix of the translation `r = f.translation`.
+    ///
+    /// This is not the coordinate transform of the pose `f`; for that, use
+    /// [`Self::coordinate_transform_from_pose`].
     pub fn from_frame3(f: &Frame3) -> Self {
         let e = quat_to_rotation_matrix(f.rotation());
         let r_tilde = skew(f.translation());
@@ -249,6 +251,26 @@ impl SpatialTransform6 {
             }
         }
         SpatialTransform6(m)
+    }
+
+    /// The coordinate transform of a pose, `rot(Rᵀ)·xlt(p)`:
+    ///
+    /// ```text
+    /// X = [[ Rᵀ,    0  ],
+    ///      [−Rᵀ·p̃,  Rᵀ ]]
+    /// ```
+    ///
+    /// `pose` is the active pose of a child frame in its parent frame, with
+    /// rotation `R` and origin `p`: what `transform_at` returns and what a
+    /// snapshot's `world_transform` holds. The result maps the parent-frame
+    /// coordinates of a motion vector to child-frame ones (Featherstone (2008)
+    /// *Rigid Body Dynamics Algorithms* Eq. 2.24), which is what
+    /// `RneaLink::parent_to_child` needs.
+    pub fn coordinate_transform_from_pose(pose: &Frame3) -> Self {
+        let [w, x, y, z] = pose.rotation();
+        let unrotate = Frame3::new([w, -x, -y, -z], [0.0; 3]);
+        let shift = Frame3::new([1.0, 0.0, 0.0, 0.0], pose.translation());
+        Self::from_frame3(&unrotate).compose(&Self::from_frame3(&shift))
     }
 
     /// Compose two spatial transforms: `self.compose(&other)` is the 6×6

@@ -375,10 +375,7 @@ pub fn scaled_p2_phys_nodes(s: f64) -> [[f64; 3]; 10] {
 ///
 /// Single source of truth for P1 → P2 mesh promotion shared between
 /// `tests/kg_p2_tet.rs` (kernel-level K_g accuracy tests) and the P2
-/// Euler-column pipeline test in `tests/euler_column_pin_pin.rs`. Both files
-/// compile as separate binaries and cannot share a Rust module; routing
-/// through `test_support.rs` (which is `pub` from `assembly::test_support`)
-/// avoids drift.
+/// Euler-column pipeline test in `tests/euler_column_pin_pin.rs`.
 pub fn promote_tets_to_p2(
     nodes_p1: &[[f64; 3]],
     tets_p1: &[[usize; 4]],
@@ -426,8 +423,8 @@ mod tests {
     use super::*;
     use crate::elements::tet_p2::EDGES as TET_P2_EDGES;
 
-    /// Six-tet long-diagonal decomposition of a unit brick (identical to the
-    /// decomposition used in `tests/kg_p1_tet.rs` and `tests/euler_column_pin_pin.rs`).
+    /// Six-tet long-diagonal decomposition of a unit brick. The test below pins
+    /// the promotion of these tets in this vertex order.
     const TET_DECOMP: [[usize; 4]; 6] = [
         [0, 1, 2, 6],
         [0, 2, 3, 6],
@@ -440,7 +437,7 @@ mod tests {
     #[test]
     fn promote_tets_to_p2_single_brick_yields_shared_midpoints() {
         // Nodes of a unit cube, indexed 0-7 in the same order used by
-        // `TET_DECOMP` (matches `ColumnGrid::build_node_xyz` for a 1×1×1 grid).
+        // `TET_DECOMP`: each z-face counter-clockwise seen from +z, z=0 first.
         let nodes_p1: &[[f64; 3]] = &[
             [0.0, 0.0, 0.0], // 0
             [1.0, 0.0, 0.0], // 1

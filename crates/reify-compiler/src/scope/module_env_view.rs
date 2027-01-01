@@ -61,6 +61,11 @@ pub trait ModuleEnvView {
 pub trait ModuleProvider {
     /// The module at `path`, if the provider holds it.
     fn compiled_module(&self, path: &ModulePath) -> Option<&CompiledModule>;
+
+    /// The enum table the module at `path` was compiled with, which says what
+    /// an enum name means in that module's text. `None` when the provider does
+    /// not hold the module.
+    fn enum_table_of(&self, path: &ModulePath) -> Option<EnumTable<'static>>;
 }
 
 /// The env of a scope that resolves no constructor: it names its module and
@@ -107,11 +112,13 @@ impl ModuleEnvView for EmptyModuleEnv<'_> {
 /// The existing compile builds each scope over one (C-E2): the tables a
 /// position resolves against are the compile's own, the resolution enums and
 /// the in-progress call table, not a function of the position's env. So are
-/// an imported trait default's revealing enum table and a source unit's
-/// text-module tables, each installed with `CompilationScope::with_tables`
-/// over an overlay of the scope's own env (`CompilationScope::tables_overlay`),
-/// and the reduced table of an annotation materialize, whose scope
-/// `annotations::materialize` builds over an overlay of an empty env.
+/// the enum table an imported trait default's code or an imported constraint
+/// definition's predicates read (their own module's, `EnumTable::with_home`)
+/// and a source unit's text-module tables, each installed with
+/// `CompilationScope::with_tables` over an overlay of the scope's own env
+/// (`CompilationScope::tables_overlay`), and the reduced table of an
+/// annotation materialize, whose scope `annotations::materialize` builds over
+/// an overlay of an empty env.
 #[derive(Clone, Copy)]
 pub(crate) struct EnvWithTables<'e> {
     env: &'e dyn ModuleEnvView,
@@ -168,6 +175,10 @@ pub struct NoModules;
 
 impl ModuleProvider for NoModules {
     fn compiled_module(&self, _path: &ModulePath) -> Option<&CompiledModule> {
+        None
+    }
+
+    fn enum_table_of(&self, _path: &ModulePath) -> Option<EnumTable<'static>> {
         None
     }
 }

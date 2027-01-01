@@ -564,7 +564,7 @@ fn fos_location_orientation_callouts_carry_zone_shape() {
             });
         assert_eq!(
             zs.cell_type,
-            Type::Enum("ZoneShape".to_string()),
+            reify_test_support::enum_type_in("std.tolerancing", "ZoneShape"),
             "{}.zone_shape must be Type::Enum(\"ZoneShape\"), got {:?}",
             name,
             zs.cell_type
@@ -731,7 +731,7 @@ structure def S {
     );
     assert_eq!(
         mc_cell.unwrap().cell_type,
-        Type::Enum("MaterialCondition".to_string()),
+        reify_test_support::enum_type_in("std.tolerancing", "MaterialCondition"),
         "mc should have Enum(MaterialCondition) type, got {:?}",
         mc_cell.unwrap().cell_type
     );

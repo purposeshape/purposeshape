@@ -8,6 +8,11 @@
 //! - `SpdSolver` sessions on both tiers: the tier decision, the lazy factor,
 //!   the zero-RHS rule, the true residual on every tier, typed stops instead
 //!   of panics, phases and cooperative cancel, and agreement of the tiers.
+//! - What a caller that keeps sessions reads: a system's content hash, whether
+//!   a session has built its factor, and the bytes it holds.
+//! - `CachedFactor`: a factor carried from one evaluation to the next, which
+//!   part of it serves a later system, and that its answers are a fresh
+//!   session's bits.
 //! - The hooks a detached factorisation worker (ι) relies on: carrying the
 //!   probe to another thread, holding the numeric step at a barrier, and
 //!   panicking in it. Every wait is a blocking handshake with no timeout.
@@ -19,120 +24,42 @@ use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::sync::{Arc, OnceLock};
 
-use faer::linalg::solvers::SolveCore;
 use faer::sparse::linalg::cholesky::{
-    CholeskySymbolicParams, SymbolicCholesky, SymbolicCholeskyRaw, factorize_symbolic_cholesky,
+    CholeskySymbolicParams, SymbolicCholeskyRaw, factorize_symbolic_cholesky,
 };
 use faer::sparse::linalg::{LltError, SupernodalThreshold};
 use faer::sparse::{FaerError, SparseRowMat, Triplet};
-use faer::{Conj, Mat, Par, Side};
+use faer::{Par, Side};
 use reify_solver_elastic::linear_solve::fault_injection::{
     FaultProbe, INJECTED_NUMERIC_PANIC, NumericBarrier, Reservation, ReservationSite,
     SymbolicVariant,
 };
 use reify_solver_elastic::linear_solve::{
-    FactorEstimate, FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind, Solution,
-    SolveControl, SolveEvent, SolveFailure, SolveLimits, SolvePhase, SolvePolicy, SolveStop,
-    SpdSolver, SpdSystem, Strategy, StrategyDecision, StrategyReason,
+    CachedFactor, FactorEstimate, FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind,
+    Solution, SolveControl, SolveEvent, SolveFailure, SolveLimits, SolvePhase, SolvePolicy,
+    SolveStop, SpdSolver, SpdSystem, Strategy, StrategyDecision, StrategyReason,
 };
 use reify_solver_elastic::split_cholesky::SplitCholesky;
 use reify_solver_elastic::{
     AssemblyElement, ElementOrder, ElementStiffness, IsotropicElastic,
-    apply_dirichlet_row_elimination, assemble_stiffness, element_stiffness,
+    apply_dirichlet_row_elimination, assemble_stiffness, element_stiffness, never_cancel,
 };
 
 #[path = "common/fea_harness.rs"]
 mod fea_harness;
-use fea_harness::{box_p1_mesh, dirichlet_fix_face, end_face_nodes};
-
-// ---------------------------------------------------------------------------
-// Fixtures and checks (copied from tests/split_cholesky.rs per the
-// per-test-file helper convention).
-// ---------------------------------------------------------------------------
-
-/// Relative agreement required between `G⁻ᵀG⁻¹R` and faer's `A⁻¹R`.
-const REL_TOL: f64 = 1e-12;
-
-/// `tridiag(−1, 2, −1)`, `n`×`n` — faer factors it SIMPLICIALLY.
-fn tridiagonal(n: usize) -> SparseRowMat<usize, f64> {
-    let mut trips = Vec::with_capacity(3 * n - 2);
-    for i in 0..n {
-        trips.push(Triplet::new(i, i, 2.0));
-        if i > 0 {
-            trips.push(Triplet::new(i, i - 1, -1.0));
-        }
-        if i + 1 < n {
-            trips.push(Triplet::new(i, i + 1, -1.0));
-        }
-    }
-    SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
-}
-
-/// `n = 300`, bandwidth `w = 100`, diagonal `4·w`, off-diagonal `−1/d` at
-/// distance `d ≤ w` — faer factors it SUPERNODALLY.
-fn supernodal_banded() -> SparseRowMat<usize, f64> {
-    let n: usize = 300;
-    let w: usize = 100;
-    let mut trips = Vec::new();
-    for i in 0..n {
-        for j in i.saturating_sub(w)..(i + w + 1).min(n) {
-            let value = if i == j {
-                4.0 * w as f64
-            } else {
-                -1.0 / i.abs_diff(j) as f64
-            };
-            trips.push(Triplet::new(i, j, value));
-        }
-    }
-    SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
-}
-
-/// faer's PUBLIC symbolic Cholesky analysis of `a`, with faer's defaults.
-fn faer_symbolic_cholesky(a: &SparseRowMat<usize, f64>) -> SymbolicCholesky<usize> {
-    let a_csc = a.to_col_major().unwrap();
-    factorize_symbolic_cholesky(
-        a_csc.as_ref().symbolic(),
-        Side::Lower,
-        Default::default(),
-        Default::default(),
-    )
-    .unwrap()
-}
+use fea_harness::{bits, box_p1_mesh, dedup_bcs, dirichlet_fix_face, end_face_nodes};
+#[path = "common/spd_fixtures.rs"]
+mod spd_fixtures;
+use spd_fixtures::{
+    assert_halves_compose_to_the_inverse, faer_symbolic_cholesky, scaled, supernodal_banded,
+    tridiagonal,
+};
 
 fn faer_variant(a: &SparseRowMat<usize, f64>) -> SymbolicVariant {
     match faer_symbolic_cholesky(a).raw() {
         SymbolicCholeskyRaw::Simplicial(_) => SymbolicVariant::Simplicial,
         SymbolicCholeskyRaw::Supernodal(_) => SymbolicVariant::Supernodal,
     }
-}
-
-fn two_column_rhs(n: usize) -> Mat<f64> {
-    Mat::from_fn(n, 2, |i, j| match j {
-        0 => ((i * 7919) % 101) as f64 / 101.0 - 0.5,
-        _ => ((i * 104_729 + 13) % 97) as f64 / 97.0 - 0.5,
-    })
-}
-
-/// `G⁻ᵀ·(G⁻¹·R)` equals faer's own `A⁻¹·R`.
-fn assert_halves_compose_to_the_inverse(
-    g: &SplitCholesky,
-    a: &SparseRowMat<usize, f64>,
-    label: &str,
-) {
-    let r = two_column_rhs(a.nrows());
-    let mut halves = r.clone();
-    g.solve_factor_in_place(halves.as_mut());
-    g.solve_factor_transpose_in_place(halves.as_mut());
-
-    let llt = a.sp_cholesky(Side::Lower).expect("fixture is SPD");
-    let mut composed = r.clone();
-    SolveCore::<f64>::solve_in_place_with_conj(&llt, Conj::No, composed.as_mut());
-
-    let rel = (&halves - &composed).norm_l2() / composed.norm_l2();
-    assert!(
-        rel <= REL_TOL,
-        "{label}: ‖G⁻ᵀG⁻¹R − A⁻¹R‖/‖A⁻¹R‖ = {rel:.3e} > {REL_TOL:.0e}",
-    );
 }
 
 fn assert_out_of_memory(result: Result<SplitCholesky, LltError>) {
@@ -327,22 +254,14 @@ fn build_cantilever() -> (SparseRowMat<usize, f64>, Vec<f64>) {
         .iter()
         .zip(&stiffness)
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement {
-            id,
-            connectivity: conn.as_slice(),
-            k_e,
-        })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn.as_slice(), k_e))
         .collect();
     let ControlFlow::Continue(mut k) =
-        assemble_stiffness(nodes.len(), &elements, NonZeroUsize::MIN, &mut || {
-            ControlFlow::Continue(())
-        })
-    else {
-        unreachable!("a poll that never breaks cannot cancel assembly");
-    };
+        assemble_stiffness(nodes.len(), &elements, NonZeroUsize::MIN, &mut never_cancel);
 
     let tol = 0.5 * L / NX as f64;
-    let clamp = dirichlet_fix_face(&nodes, 0, 0.0, tol);
+    let mut clamp = dirichlet_fix_face(&nodes, 0, 0.0, tol);
+    dedup_bcs(&mut clamp);
     let tip = end_face_nodes(&nodes, L, tol);
     let mut f = vec![0.0; 3 * nodes.len()];
     for &n in &tip {
@@ -431,10 +350,6 @@ fn unit_pair(n: usize, a: usize, b: usize, sign_b: f64) -> Vec<f64> {
     rhs[a] = 1.0;
     rhs[b] = sign_b;
     rhs
-}
-
-fn bits(u: &[f64]) -> Vec<u64> {
-    u.iter().map(|x| x.to_bits()).collect()
 }
 
 /// Runs `body` under a control that records every event and returns
@@ -787,6 +702,456 @@ fn bt5_a_second_rhs_reuses_the_session_factor() {
     assert_eq!(first.report.reuse, FactorReuse::None);
     assert_eq!(second.report.reuse, FactorReuse::SessionFactor);
     assert_eq!(bits(&second.u), bits(&fresh));
+}
+
+// ---------------------------------------------------------------------------
+// Identity of a system, and what a kept session holds.
+// ---------------------------------------------------------------------------
+
+/// `k`'s stored entries, in row-major order.
+fn triplets(k: &SparseRowMat<usize, f64>) -> Vec<Triplet<usize, usize, f64>> {
+    k.triplet_iter()
+        .map(|t| Triplet::new(t.row, t.col, *t.val))
+        .collect()
+}
+
+#[test]
+fn equal_matrices_built_apart_have_equal_content_hashes() {
+    let cantilever = || system(build_cantilever().0);
+    assert_eq!(cantilever().content_hash(), cantilever().content_hash());
+    let line = || system(tridiagonal(80));
+    assert_eq!(line().content_hash(), line().content_hash());
+}
+
+#[test]
+fn one_bit_or_one_stored_zero_changes_the_content_hash() {
+    let n = 80;
+    let k = tridiagonal(n);
+    let original = system(k.clone()).content_hash();
+    let rebuilt = |entries: &[Triplet<usize, usize, f64>]| {
+        system(SparseRowMat::try_new_from_triplets(n, n, entries).unwrap()).content_hash()
+    };
+
+    let mut one_bit = triplets(&k);
+    assert_eq!(rebuilt(&one_bit), original, "premise: the rebuild is exact");
+    let entry = one_bit
+        .iter_mut()
+        .find(|t| (t.row, t.col) == (40, 41))
+        .expect("a stored off-diagonal entry");
+    entry.val = entry.val.next_up();
+    assert_ne!(rebuilt(&one_bit), original, "one value bit");
+
+    let mut stored_zero = triplets(&k);
+    stored_zero.push(Triplet::new(40, 60, 0.0));
+    assert_ne!(rebuilt(&stored_zero), original, "one more stored entry");
+}
+
+#[test]
+fn the_pattern_hash_reads_the_stored_positions_and_no_value() {
+    let n = 80;
+    let k = tridiagonal(n);
+    let original = system(k.clone());
+    let rebuilt = |entries: &[Triplet<usize, usize, f64>]| {
+        system(SparseRowMat::try_new_from_triplets(n, n, entries).unwrap())
+    };
+    let twin = rebuilt(&triplets(&k));
+    assert_eq!(twin.pattern_hash(), original.pattern_hash(), "built apart");
+
+    let mut one_bit = triplets(&k);
+    one_bit[0].val = one_bit[0].val.next_up();
+    let one_bit = rebuilt(&one_bit);
+    assert_eq!(one_bit.pattern_hash(), original.pattern_hash());
+    assert_ne!(one_bit.content_hash(), original.content_hash());
+
+    let mut stored_zero = triplets(&k);
+    stored_zero.push(Triplet::new(40, 60, 0.0));
+    let stored_zero = rebuilt(&stored_zero);
+    assert_ne!(stored_zero.pattern_hash(), original.pattern_hash());
+}
+
+#[test]
+fn has_factor_turns_true_with_the_first_direct_solve_that_factors() {
+    let (system, f) = cantilever();
+    let zero = vec![0.0; f.len()];
+
+    let mut direct = prepared(&system, LinearSolverChoice::Direct);
+    assert!(!direct.has_factor(), "prepare only analyses");
+    solve(&mut direct, &zero, LIMITS, None).expect("zero RHS");
+    assert!(!direct.has_factor(), "a zero RHS never factors");
+    solve(&mut direct, &f, LIMITS, None).expect("Direct solve");
+    assert!(direct.has_factor());
+
+    let mut iterative = prepared(&system, LinearSolverChoice::Iterative);
+    assert!(!iterative.has_factor());
+    solve(&mut iterative, &f, LIMITS, None).expect("Iterative solve");
+    assert!(!iterative.has_factor(), "PCG builds no factor");
+}
+
+#[test]
+fn held_bytes_is_the_matrix_plus_a_direct_tiers_predicted_factor() {
+    let (k, f) = build_cantilever();
+    let nnz = k.compute_nnz() as u64;
+    let system = system(k);
+
+    let iterative = prepared(&system, LinearSolverChoice::Iterative).held_bytes();
+    assert!(
+        iterative >= 8 * nnz,
+        "{iterative} bytes cannot hold {nnz} stored values"
+    );
+
+    let mut direct = prepared(&system, LinearSolverChoice::Direct);
+    let analysed = direct.held_bytes();
+    let factor_bytes = solve(&mut direct, &f, LIMITS, None)
+        .expect("Direct solve")
+        .report
+        .factor
+        .expect("Direct ran the symbolic analysis")
+        .factor_bytes;
+    assert_eq!(analysed, iterative + factor_bytes);
+    assert_eq!(direct.held_bytes(), analysed, "a solve changes nothing");
+
+    let over_budget = SolvePolicy {
+        auto_direct_budget: factor_bytes - 1,
+        ..SolvePolicy::default()
+    };
+    let auto = prepare(&system, LinearSolverChoice::Auto, &over_budget).expect("prepare");
+    assert_eq!(auto.decision().strategy, JACOBI, "premise: over the budget");
+    assert_eq!(
+        auto.held_bytes(),
+        iterative,
+        "the estimate of a factor that is never built is not held"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A factor carried across evaluations.
+// ---------------------------------------------------------------------------
+
+/// The factor a session of `choice` keeps after solving `rhs` on `system`.
+fn cached_factor_of(
+    system: &Arc<SpdSystem>,
+    choice: LinearSolverChoice,
+    rhs: &[f64],
+) -> CachedFactor {
+    let mut solver = prepared(system, choice);
+    solve(&mut solver, rhs, LIMITS, None).unwrap_or_else(|stop| panic!("{choice:?}: {stop}"));
+    solver
+        .into_cached()
+        .unwrap_or_else(|| panic!("{choice:?} solved directly and must keep its factor"))
+}
+
+fn prepare_from(
+    system: &Arc<SpdSystem>,
+    choice: LinearSolverChoice,
+    policy: &SolvePolicy,
+    cached: &CachedFactor,
+) -> Result<SpdSolver, SolveStop> {
+    quiet(|ctl| SpdSolver::prepare_from_cache(Arc::clone(system), choice, policy, cached, ctl))
+}
+
+/// `prepare_from` under the default policy.
+fn prepared_from(
+    system: &Arc<SpdSystem>,
+    choice: LinearSolverChoice,
+    cached: &CachedFactor,
+) -> SpdSolver {
+    prepare_from(system, choice, &SolvePolicy::default(), cached)
+        .unwrap_or_else(|stop| panic!("{choice:?} prepare_from_cache: {stop}"))
+}
+
+/// How many symbolic and numeric calls `probe` has counted.
+fn calls(probe: &FaultProbe) -> (usize, usize) {
+    (probe.symbolic_calls(), probe.numeric_calls())
+}
+
+/// The bits of a session's first solve of `rhs`, with nothing cached.
+fn fresh_bits(system: &Arc<SpdSystem>, choice: LinearSolverChoice, rhs: &[f64]) -> Vec<u64> {
+    let solution = solve(&mut prepared(system, choice), rhs, LIMITS, None);
+    bits(&solution.expect("fresh session").u)
+}
+
+#[test]
+fn a_session_that_factored_keeps_its_factor_and_any_other_keeps_none() {
+    let (system, f) = cantilever();
+    let after = |mut solver: SpdSolver, rhs: &[f64]| {
+        let report = solve(&mut solver, rhs, LIMITS, None).expect("solve").report;
+        (solver.into_cached(), report)
+    };
+    for choice in [LinearSolverChoice::Direct, LinearSolverChoice::Auto] {
+        let (cached, report) = after(prepared(&system, choice), &f);
+        let cached = cached.unwrap_or_else(|| panic!("{choice:?} factored"));
+        assert_eq!(Some(cached.estimate()), report.factor, "{choice:?}");
+    }
+
+    let over_budget = SolvePolicy {
+        auto_direct_budget: 0,
+        ..SolvePolicy::default()
+    };
+    let auto = prepare(&system, LinearSolverChoice::Auto, &over_budget).expect("prepare");
+    assert!(after(auto, &f).0.is_none(), "Auto over its budget");
+    let iterative = prepared(&system, LinearSolverChoice::Iterative);
+    assert!(after(iterative, &f).0.is_none(), "Iterative");
+    let never_factored = prepared(&system, LinearSolverChoice::Direct);
+    let zero = vec![0.0; f.len()];
+    assert!(after(never_factored, &zero).0.is_none(), "zero RHS only");
+}
+
+#[test]
+fn an_equal_system_is_solved_on_the_cached_factor() {
+    let cantilever = || system(build_cantilever().0);
+    let (first, f) = (cantilever(), build_cantilever().1);
+    let g = scattered_rhs(f.len());
+    for choice in [LinearSolverChoice::Direct, LinearSolverChoice::Auto] {
+        let fresh = fresh_bits(&first, choice, &g);
+        let cached = cached_factor_of(&first, choice, &f);
+        let rebuilt = cantilever();
+
+        let probe = FaultProbe::new();
+        let _g = probe.install();
+        let (outcome, events) = recorded(
+            |_| false,
+            |ctl| {
+                let policy = SolvePolicy::default();
+                let mut solver = SpdSolver::prepare_from_cache(
+                    Arc::clone(&rebuilt),
+                    choice,
+                    &policy,
+                    &cached,
+                    ctl,
+                )?;
+                let solution = solver.solve(&g, LIMITS, None, ctl)?;
+                Ok::<_, SolveStop>((solver, solution))
+            },
+        );
+        let (mut solver, solution) = outcome.unwrap_or_else(|stop| panic!("{choice:?}: {stop}"));
+        assert_eq!(
+            events,
+            [
+                SolveEvent::Phase(SolvePhase::Substitute),
+                SolveEvent::Phase(SolvePhase::Verify),
+            ]
+        );
+        assert_eq!(solution.report.reuse, FactorReuse::CachedAcrossEvaluations);
+        assert_eq!(bits(&solution.u), fresh, "{choice:?}");
+
+        let second = solve(&mut solver, &f, LIMITS, None).expect("second RHS");
+        assert_eq!(second.report.reuse, FactorReuse::CachedAcrossEvaluations);
+        assert_eq!(calls(&probe), (0, 0));
+    }
+}
+
+/// `k` as an edit of Young's modulus from 205 to 200 GPa changes it: every
+/// value, and no stored position.
+fn softened(k: &SparseRowMat<usize, f64>) -> Arc<SpdSystem> {
+    system(scaled(k, 200.0 / 205.0))
+}
+
+#[test]
+fn new_values_on_a_cached_pattern_run_only_the_numeric_step() {
+    let choice = LinearSolverChoice::Direct;
+    for (k, variant) in [
+        (tridiagonal(80), SymbolicVariant::Simplicial),
+        (supernodal_banded(), SymbolicVariant::Supernodal),
+    ] {
+        assert_eq!(faer_variant(&k), variant, "premise");
+        let rhs = scattered_rhs(k.nrows());
+        let edited = softened(&k);
+        let fresh = fresh_bits(&edited, choice, &rhs);
+        let cached = cached_factor_of(&system(k), choice, &rhs);
+
+        let probe = FaultProbe::new();
+        let _g = probe.install();
+        let (outcome, events) = recorded(
+            |_| false,
+            |ctl| {
+                let policy = SolvePolicy::default();
+                let system = Arc::clone(&edited);
+                let mut solver =
+                    SpdSolver::prepare_from_cache(system, choice, &policy, &cached, ctl)?;
+                let solution = solver.solve(&rhs, LIMITS, None, ctl)?;
+                Ok::<_, SolveStop>((solver, solution))
+            },
+        );
+        let (mut solver, solution) = outcome.unwrap_or_else(|stop| panic!("{variant:?}: {stop}"));
+        assert_eq!(
+            events,
+            [
+                SolveEvent::Phase(SolvePhase::Factor),
+                SolveEvent::Phase(SolvePhase::Substitute),
+                SolveEvent::Phase(SolvePhase::Verify),
+            ],
+            "{variant:?}"
+        );
+        assert_eq!(
+            solution.report.reuse,
+            FactorReuse::SymbolicAcrossEvaluations
+        );
+        assert_eq!(bits(&solution.u), fresh, "{variant:?}");
+        let second = solve(&mut solver, &rhs, LIMITS, None).expect("second solve");
+        assert_eq!(second.report.reuse, FactorReuse::SessionFactor);
+        assert_eq!(calls(&probe), (0, 1), "{variant:?}");
+
+        let kept = solver.into_cached().expect("the session factored");
+        let again = solve(
+            &mut prepared_from(&edited, choice, &kept),
+            &rhs,
+            LIMITS,
+            None,
+        )
+        .expect("third evaluation");
+        assert_eq!(again.report.reuse, FactorReuse::CachedAcrossEvaluations);
+        assert_eq!(bits(&again.u), fresh, "{variant:?}");
+        assert_eq!(calls(&probe), (0, 1), "{variant:?}: no further factor");
+    }
+}
+
+#[test]
+fn what_a_cached_factor_serves_depends_on_the_system_and_the_choice() {
+    use LinearSolverChoice::{Auto, Direct, Iterative};
+    let n = 80;
+    let rhs = scattered_rhs(n);
+    let line = system(tridiagonal(n));
+    let mut entries = triplets(&tridiagonal(n));
+    entries.push(Triplet::new(40, 60, 0.0));
+    entries.push(Triplet::new(60, 40, 0.0));
+    let other_pattern =
+        system(SparseRowMat::try_new_from_triplets(n, n, &entries).expect("in bounds"));
+
+    let cached = cached_factor_of(&line, Auto, &rhs);
+    for (label, system, choice, reuse, expected_calls) in [
+        (
+            "equal values under another choice",
+            &line,
+            Direct,
+            FactorReuse::SymbolicAcrossEvaluations,
+            (0, 1),
+        ),
+        (
+            "another pattern",
+            &other_pattern,
+            Auto,
+            FactorReuse::None,
+            (1, 1),
+        ),
+        ("iterative", &line, Iterative, FactorReuse::None, (0, 0)),
+    ] {
+        let fresh = fresh_bits(system, choice, &rhs);
+        let probe = FaultProbe::new();
+        let _g = probe.install();
+        let mut solver = prepared_from(system, choice, &cached);
+        let solution =
+            solve(&mut solver, &rhs, LIMITS, None).unwrap_or_else(|stop| panic!("{label}: {stop}"));
+        assert_eq!(solution.report.reuse, reuse, "{label}");
+        assert_eq!(calls(&probe), expected_calls, "{label}");
+        assert_eq!(bits(&solution.u), fresh, "{label}");
+        assert_eq!(
+            solution.report.iterations.is_some(),
+            choice == Iterative,
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn the_policy_still_decides_the_tier_of_a_cached_factor() {
+    let (system, f) = cantilever();
+    let auto = cached_factor_of(&system, LinearSolverChoice::Auto, &f);
+    let direct = cached_factor_of(&system, LinearSolverChoice::Direct, &f);
+    let too_small = auto.estimate().factor_bytes - 1;
+
+    let probe = FaultProbe::new();
+    let _g = probe.install();
+    let over_budget = SolvePolicy {
+        auto_direct_budget: too_small,
+        ..SolvePolicy::default()
+    };
+    let mut solver =
+        prepare_from(&system, LinearSolverChoice::Auto, &over_budget, &auto).expect("prepare");
+    assert_eq!(solver.decision().strategy, JACOBI);
+    let report = solve(&mut solver, &f, LIMITS, None)
+        .expect("PCG converges")
+        .report;
+    assert_eq!(report.reuse, FactorReuse::None);
+
+    let under_ceiling = SolvePolicy {
+        direct_ceiling: too_small,
+        ..SolvePolicy::default()
+    };
+    assert_eq!(
+        prepare_from(&system, LinearSolverChoice::Direct, &under_ceiling, &direct).err(),
+        Some(SolveStop::Failed(SolveFailure::FactorExceedsCeiling {
+            predicted: too_small + 1,
+            ceiling: too_small
+        }))
+    );
+    assert_eq!(calls(&probe), (0, 0));
+    assert!(probe.reservations().is_empty());
+}
+
+#[test]
+fn indefinite_values_on_a_cached_pattern_name_the_same_pivot_as_a_fresh_session() {
+    let choice = LinearSolverChoice::Direct;
+    let indefinite = system(indefinite_block());
+    let mut entries = triplets(&indefinite_block());
+    for t in &mut entries {
+        if [(BT4_A, BT4_B), (BT4_B, BT4_A)].contains(&(t.row, t.col)) {
+            t.val = 0.5;
+        }
+    }
+    let definite = system(SparseRowMat::try_new_from_triplets(BT4_N, BT4_N, &entries).unwrap());
+    assert_eq!(definite.pattern_hash(), indefinite.pattern_hash());
+
+    let rhs = unit_pair(BT4_N, BT4_A, BT4_B, 1.0);
+    let cached = cached_factor_of(&definite, choice, &rhs);
+    let probe = FaultProbe::new();
+    let _g = probe.install();
+    let reused = solve(
+        &mut prepared_from(&indefinite, choice, &cached),
+        &rhs,
+        LIMITS,
+        None,
+    );
+    assert_eq!(calls(&probe), (0, 1));
+    let fresh = solve(&mut prepared(&indefinite, choice), &rhs, LIMITS, None);
+    assert!(
+        matches!(
+            fresh,
+            Err(SolveStop::Failed(SolveFailure::NotPositiveDefinite {
+                site: NpdSite::Pivot { .. }
+            }))
+        ),
+        "{fresh:?}"
+    );
+    assert_eq!(reused.err(), fresh.err());
+}
+
+#[test]
+fn a_zero_rhs_on_a_cached_factor_reuses_nothing_and_keeps_the_factor() {
+    let (system, f) = cantilever();
+    let choice = LinearSolverChoice::Direct;
+    let cached = cached_factor_of(&system, choice, &f);
+    let mut solver = prepared_from(&system, choice, &cached);
+    assert!(solver.has_factor(), "held from the start");
+    let zero = solve(&mut solver, &vec![0.0; f.len()], LIMITS, None).expect("zero RHS");
+    assert_eq!(zero.report.reuse, FactorReuse::None);
+    let kept = solver.into_cached().expect("the session still holds it");
+    assert_eq!(kept.estimate(), cached.estimate());
+}
+
+#[test]
+fn a_cached_factor_is_held_to_the_residual_tolerance() {
+    let (system, f) = cantilever();
+    let choice = LinearSolverChoice::Direct;
+    let mut solver = prepared_from(&system, choice, &cached_factor_of(&system, choice, &f));
+    let limits = SolveLimits {
+        tolerance: 1e-300,
+        ..LIMITS
+    };
+    let stop = solve(&mut solver, &f, limits, None).expect_err("below any residual");
+    assert!(
+        matches!(stop, SolveStop::ResidualAboveTolerance { .. }),
+        "{stop:?}"
+    );
 }
 
 #[test]

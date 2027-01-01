@@ -11,6 +11,9 @@
 //! - `a / a` (same operands, unsupported) → `ArithOperandKind`, message mentions `/`
 //! - `2.0 / a` (`Scalar / Vector`, Div non-commutative) → `ArithOperandKind`
 //!
+//! - a 2×2 `matrix(…)` times a 3-vector → exactly one `ArithOperandKind`, whose
+//!   message states both inner extents
+//!
 //! **Anti-cascade (RED until step-6):**
 //! - `let v = a * a` then `let w = v + 1` → EXACTLY ONE `ArithOperandKind`
 //!   (`v` poisons to `Type::Error`; `v + 1` does not cascade a second diagnostic)
@@ -118,6 +121,27 @@ fn scalar_div_vector_emits_arith_operand_kind() {
     assert!(
         flagged,
         "`2.0 / a` must produce DiagnosticCode::ArithOperandKind; got errors: {errors:?}"
+    );
+}
+
+/// A matrix product whose inner extents disagree is one `ArithOperandKind` that
+/// states both extents, and a binding that reads the refused product adds no
+/// second error.
+#[test]
+fn matrix_product_of_disagreeing_extents_names_them_once() {
+    let errors = compile_vector_expr_errors(
+        r#"let m = matrix([[1.0, 2.0], [3.0, 4.0]])
+    let v = m * vec3(1.0, 1.0, 1.0)
+    let w = v * 2.0"#,
+    );
+    let [error] = errors.as_slice() else {
+        panic!("expected exactly one error, got: {errors:?}");
+    };
+    assert_eq!(error.code, Some(DiagnosticCode::ArithOperandKind));
+    assert!(
+        error.message.contains("2 columns") && error.message.contains("3 rows"),
+        "the message must state both inner extents; got: {}",
+        error.message
     );
 }
 

@@ -1561,7 +1561,7 @@ structure S { let d = Direction.In }"#;
 
     assert_eq!(
         d_expr.result_type,
-        reify_core::Type::Enum("Direction".into())
+        reify_test_support::enum_type_in("test_enum_access", "Direction")
     );
 }
 
@@ -1926,7 +1926,7 @@ enum Direction { In, Out, Bidi }"#;
 
     assert_eq!(
         d_expr.result_type,
-        reify_core::Type::Enum("Direction".into())
+        reify_test_support::enum_type_in("test_enum_fwd", "Direction")
     );
 }
 

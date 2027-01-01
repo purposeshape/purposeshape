@@ -95,7 +95,7 @@ use reify_solver_elastic::{
     element_stress_p1, mark_dorfler, recover_nodal_stress_p1, refine_marked_elements,
     run_adaptive_refinement, tet_mean_edge_lengths, tet_volume_p1,
 };
-use reify_test_support::mesh_fixtures::prismatic_box_mesh;
+use reify_test_support::mesh_fixtures::{open_triangle_mesh, prismatic_box_mesh};
 
 #[path = "common/fea_harness.rs"]
 mod fea_harness;
@@ -380,7 +380,7 @@ type LoadsFn = Box<dyn Fn(&[[f64; 3]]) -> Vec<(usize, f64)>>;
 
 /// Test-local [`AdaptiveProblem`] implementation wiring the real FEA
 /// pipeline into the a-posteriori loop:
-/// [`element_stiffness`] -> [`assemble_global_stiffness`] ->
+/// [`element_stiffness`] -> [`assemble_stiffness`] ->
 /// [`apply_dirichlet_row_elimination`] -> [`solve_cg`] (via
 /// [`solve_p1_pipeline`]) -> [`element_stress_p1`] + [`tet_volume_p1`] ->
 /// [`StressElement`] -> [`compute_zz_indicator`] for
@@ -513,18 +513,8 @@ impl AdaptiveProblem for FeaAdaptiveProblem {
 
 // ─── step-3/4: FeaAdaptiveProblem test fixtures ────────────────────────────
 
-/// Minimal single-triangle placeholder surface. `solve_and_estimate` never
-/// touches `surface` (only `refine` does, starting step-5/6), so a
-/// non-degenerate closed geometry is not required here — mirrors
-/// `dummy_surface` in `tests/adaptive_refinement_tests.rs` /
-/// `tests/volume_refine_tests.rs`.
-fn dummy_surface() -> Mesh {
-    Mesh {
-        vertices: vec![0.0_f32; 9],
-        indices: vec![0, 1, 2],
-        normals: None,
-    }
-}
+// The surface these fixtures hold is never read: their tests call only
+// `solve_and_estimate`, and only `refine` reads it.
 
 /// Cantilever-style box fixture: `[0,2]x[0,1]x[0,1]`, clamped at `x=0`,
 /// distributed shear load at the free end `x=2`. A non-uniform (bending)
@@ -539,7 +529,7 @@ fn cantilever_box_problem() -> FeaAdaptiveProblem {
     FeaAdaptiveProblem::new(
         &nodes,
         &conns,
-        dummy_surface(),
+        open_triangle_mesh(),
         mat,
         MeshingOptions::default(),
         Box::new(move |ns: &[[f64; 3]]| dirichlet_clamp_plane(ns, 0, 0.0, tol_x)),
@@ -565,7 +555,7 @@ fn patch_test_box_problem() -> FeaAdaptiveProblem {
     FeaAdaptiveProblem::new(
         &nodes,
         &conns,
-        dummy_surface(),
+        open_triangle_mesh(),
         mat,
         MeshingOptions::default(),
         Box::new(move |ns: &[[f64; 3]]| {

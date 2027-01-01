@@ -290,7 +290,7 @@ enum Status { Ok, Bad }
         holds.payload,
         VariantPayload::Named(vec![(
             "outcome".to_string(),
-            Type::Enum("Status".to_string())
+            reify_test_support::test_enum_type("Status")
         )]),
         "Holds.outcome should resolve to Type::Enum(Status), not Type::Error"
     );

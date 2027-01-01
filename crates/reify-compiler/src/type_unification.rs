@@ -33,11 +33,22 @@ pub(crate) fn type_mentions_conflicted_param(t: &Type, conflicted: &HashSet<Stri
 /// to `existing` and a later argument requires the incompatible `incoming`.
 /// The call site (expr.rs) consumes this to emit
 /// `DiagnosticCode::FnTypeArgConflict` (task 4231 β, PRD D2 / §4.2).
+///
+/// `unify` returns it boxed: it holds two `Type`s, which is over Clippy's
+/// `result_large_err` limit.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TypeArgConflict {
     pub(crate) param: String,
     pub(crate) existing: Type,
     pub(crate) incoming: Type,
+}
+
+impl TypeArgConflict {
+    /// The existing and the incoming type as a diagnostic about this conflict
+    /// names them (`Type::pair_names`).
+    pub(crate) fn pair_names(&self) -> (String, String) {
+        Type::pair_names(&self.existing, &self.incoming)
+    }
 }
 
 /// Conservative, single-pass structural unification of a generic function's
@@ -79,7 +90,7 @@ pub(crate) fn unify(
     declared: &Type,
     arg: &Type,
     subst: &mut HashMap<String, Type>,
-) -> Result<(), TypeArgConflict> {
+) -> Result<(), Box<TypeArgConflict>> {
     match (declared, arg) {
         // An R1 placeholder is no type parameter of the generic being
         // instantiated, so it binds nothing.
@@ -131,11 +142,11 @@ pub(crate) fn unify(
                 }
                 // Concrete existing absorbs an erased incoming: keep the concrete.
                 (known, Type::TypeParam(_)) if !matches!(known, Type::TypeParam(_)) => Ok(()),
-                _ => Err(TypeArgConflict {
+                _ => Err(Box::new(TypeArgConflict {
                     param: p.clone(),
                     existing: existing.clone(),
                     incoming: arg.clone(),
-                }),
+                })),
             }
         }
 
@@ -282,11 +293,11 @@ pub(crate) fn unify(
                 Ok(())
             }
             Some(existing) if existing == arg => Ok(()),
-            Some(existing) => Err(TypeArgConflict {
+            Some(existing) => Err(Box::new(TypeArgConflict {
                 param: p.clone(),
                 existing: existing.clone(),
                 incoming: arg.clone(),
-            }),
+            })),
         },
 
         // True leaves (no inner `Type` to bind):

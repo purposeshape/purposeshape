@@ -58,8 +58,7 @@ pub struct ProblemRelation {
     pub groups: Vec<UnknownGroup>,
     /// What each argument the instance writes for an instance below, and
     /// each read of it a constraint or an objective of braces it writes
-    /// makes, reads of unknowns (for the report of a loop, PRD 5.8, and for
-    /// what an objective reads directly).
+    /// makes, reads of unknowns (for the report of a loop, PRD 5.8).
     pub arguments: Vec<ArgumentRelation>,
     /// Each place where an undetermined verdict's cause can start, with
     /// what can affect it: the definition table's places, then the
@@ -173,14 +172,24 @@ pub struct UnknownGroup {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnknownAffects {
     pub unknown: UnknownName,
+    /// What it can affect, by any route.
     pub reach: Reach,
+    /// Each instance one level below it reaches directly, in table order:
+    /// what its value comes into without passing through another unknown
+    /// some solve decides (specification 1, "Reads directly"; introduced by
+    /// #13160). A reader composes it down as it composes `reach`.
+    pub directly: Vec<BelowReach>,
 }
 
 /// An input of the instance and what it can affect.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InputAffects {
     pub input: Input,
+    /// What it can affect, by any route.
     pub reach: Reach,
+    /// Each instance one level below it reaches directly, as
+    /// [`UnknownAffects::directly`] says of an unknown.
+    pub directly: Vec<BelowReach>,
     /// Each instance below it reaches, by the steps `reach` names it by,
     /// inside which something that can count reads it, at any depth: a
     /// constraint or a term of an objective. Where the source cannot tell,

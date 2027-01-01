@@ -8,7 +8,7 @@
 //!
 //! Mixed-element (tet + shell) global assembly was added per PRD
 //! `docs/prds/v0_4/structural-analysis-shells.md` task T11; the
-//! `assemble_global_stiffness` entry point is now D-agnostic, deriving each
+//! `assemble_stiffness` entry point is now D-agnostic, deriving each
 //! element's `dofs_per_node` from `k_e.n_dofs / connectivity.len()`.
 
 pub mod bar;
@@ -20,8 +20,7 @@ pub mod wedge;
 
 pub use bar::{BarSection, element_stiffness_bar_p1};
 pub use global::{
-    AssemblyElement, AssemblyMode, OrphanDofsSummary, assemble_global_stiffness,
-    assemble_stiffness, detect_orphan_dofs,
+    AssemblyElement, OrphanDofsSummary, assemble_stiffness, detect_orphan_dofs, never_cancel,
 };
 // Task 4986 (C-3): realized-VolumeMesh -> global stiffness dispatcher (Tet
 // P1/P2, Hex, Wedge). See `volume` module docs.

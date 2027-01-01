@@ -60,7 +60,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '4d9bdf05c2c375c5efba1bbb483e2e68316fd9e7'
+blob = '9f91508ee09d39628695f7f42ec9a254b1b41309'
 what = '''
 `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting
 re-run, then only to a task that waits on that section), `take_in` and

@@ -7,7 +7,7 @@
 //! # Scope: mostly smoke tests, with a few reference-anchored bands
 //!
 //! This file exercises the end-to-end shell assembly pipeline
-//! (`shell_element_stiffness` → `assemble_global_stiffness` →
+//! (`shell_element_stiffness` → `assemble_stiffness` →
 //! `apply_dirichlet_row_elimination` → dense-LU solve) on four canonical
 //! shell-formulation geometries: the pinched cylinder, Scordelis-Lo roof,
 //! hemisphere-with-point-loads, and twisted cantilever beam.
@@ -75,9 +75,17 @@
 //! `docs/prds/v0_4/structural-analysis-shells.md`, task #21
 //! ("Validation & polish").
 
+#[path = "common/fea_harness.rs"]
+mod fea_harness;
+
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
+use fea_harness::dedup_bcs;
+use reify_core::vecmath::normalize3;
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, DirichletBc, ElementStiffness, IsotropicElastic,
-    apply_dirichlet_row_elimination, assemble_global_stiffness, shell_element_stiffness,
+    AssemblyElement, DirichletBc, ElementStiffness, IsotropicElastic,
+    apply_dirichlet_row_elimination, assemble_stiffness, never_cancel, shell_element_stiffness,
     shell_element_stiffness_degenerate, shell_element_stiffness_degenerate_ans,
     shell_element_stiffness_degenerate_ans_bubble, shell_element_stiffness_mitc3_plus,
 };
@@ -91,7 +99,8 @@ use reify_solver_elastic::{
 ///
 /// * `elements` — assembled shell elements (each with connectivity and K_e)
 /// * `n_nodes` — total number of nodes; K_global is `(6·n_nodes)²`
-/// * `dirichlet_bcs` — prescribed DOF values (row-elimination method)
+/// * `dirichlet_bcs` — prescribed DOF values (row-elimination method); a DOF may
+///   appear more than once if every entry agrees (see [`dedup_bcs`])
 /// * `point_loads_per_dof` — `(dof_index, force_value)` pairs accumulated
 ///   into the RHS vector
 ///
@@ -118,7 +127,8 @@ fn solve_shell_system(
     let ndof = 6 * n_nodes;
 
     // Assemble global stiffness matrix (pure-shell: D = 6 DOFs/node).
-    let mut k = assemble_global_stiffness(n_nodes, elements, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(mut k) =
+        assemble_stiffness(n_nodes, elements, NonZeroUsize::MIN, &mut never_cancel);
 
     // Build load vector by accumulating point loads.
     let mut f = vec![0.0_f64; ndof];
@@ -126,30 +136,9 @@ fn solve_shell_system(
         f[dof] += value;
     }
 
-    // Deduplicate BCs: apply_dirichlet_row_elimination panics on duplicate DOF
-    // indices in debug builds. Corner nodes that lie on multiple symmetry planes
-    // may appear in more than one BC group; we sort and dedup, keeping the first
-    // occurrence. All our symmetry BCs are homogeneous (value=0.0), so collapsing
-    // identical entries is safe — but a future test that prescribes a non-zero
-    // displacement at a corner that also lands on a homogeneous symmetry plane
-    // would have one of its values silently dropped here. Debug-assert that any
-    // duplicate DOFs share the same value so the footgun surfaces in test runs.
+    // A corner node on several symmetry planes appears in more than one BC group.
     let mut bcs: Vec<DirichletBc> = dirichlet_bcs.to_vec();
-    bcs.sort_by_key(|bc| bc.dof);
-    if cfg!(debug_assertions) {
-        for window in bcs.windows(2) {
-            if window[0].dof == window[1].dof {
-                assert_eq!(
-                    window[0].value, window[1].value,
-                    "duplicate Dirichlet BC at DOF {} with conflicting values \
-                     ({} vs {}); solve_shell_system would silently drop one of them. \
-                     Supply a single combined entry instead.",
-                    window[0].dof, window[0].value, window[1].value,
-                );
-            }
-        }
-    }
-    bcs.dedup_by_key(|bc| bc.dof);
+    dedup_bcs(&mut bcs);
 
     // Apply Dirichlet BCs via symmetric row elimination.
     apply_dirichlet_row_elimination(&mut k, &mut f, &bcs);
@@ -292,18 +281,12 @@ fn build_shell_stiffnesses_degenerate_ans_bubble(
         .collect()
 }
 
-/// Unit-normalize a 3-vector (directors must be unit-norm for the degenerate
-/// element). Falls back to `+z` for a (near-)zero vector.
-fn normalize3(v: [f64; 3]) -> [f64; 3] {
-    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if n > 1e-30 {
-        [v[0] / n, v[1] / n, v[2] / n]
-    } else {
-        [0.0, 0.0, 1.0]
-    }
+/// `v` scaled to unit length, as the degenerate element needs its directors.
+fn unit_director(v: [f64; 3]) -> [f64; 3] {
+    normalize3(v).expect("a shell director must be non-zero")
 }
 
-/// Build the `AssemblyElement` handle slice for `assemble_global_stiffness`.
+/// Build the `AssemblyElement` handle slice for `assemble_stiffness`.
 ///
 /// `AssemblyElement<'a>` borrows both `connectivity` and `stiffness` — so
 /// both must outlive the returned vec. This helper is intentionally kept
@@ -341,11 +324,7 @@ fn assembly_elements_for<'a>(
         .iter()
         .zip(stiffness.iter())
         .enumerate()
-        .map(|(i, (conn, k_e))| AssemblyElement {
-            id: i,
-            connectivity: conn,
-            k_e,
-        })
+        .map(|(i, (conn, k_e))| AssemblyElement::new(i, conn, k_e))
         .collect()
 }
 
@@ -936,7 +915,7 @@ fn hemisphere_benchmark(n: usize) -> CurvedShellBenchmark {
     // (about 0.30 along the φ=18° cut-out edge).
     let tol = 0.1_f64;
     let bcs = hemisphere_quadrant_symmetry_bcs(&nodes, tol);
-    let directors = nodes.iter().map(|&p| normalize3(p)).collect();
+    let directors = nodes.iter().map(|&p| unit_director(p)).collect();
 
     let response_node = n * (n + 1);
     let p = nodes[response_node];
@@ -982,7 +961,7 @@ fn pinched_cylinder_benchmark(n: usize) -> CurvedShellBenchmark {
     let bcs = pinched_cylinder_octant_symmetry_bcs(&nodes, L, tol);
     let directors = nodes
         .iter()
-        .map(|p| normalize3([p[0], p[1], 0.0]))
+        .map(|p| unit_director([p[0], p[1], 0.0]))
         .collect();
 
     let load_node = n;
@@ -1026,7 +1005,7 @@ fn scordelis_lo_benchmark(n: usize) -> CurvedShellBenchmark {
     let loads = roof_quadrant_gravity_loads(&nodes, &connectivity, 90.0);
     let directors = nodes
         .iter()
-        .map(|p| normalize3([0.0, p[1], p[2]]))
+        .map(|p| unit_director([0.0, p[1], p[2]]))
         .collect();
 
     let free_edge_centre = n * (n + 1) + n;
@@ -1138,7 +1117,7 @@ fn twisted_beam_benchmark(nz: usize, ny: usize) -> CurvedShellBenchmark {
         .map(|p| {
             let alpha = twist_rate * p[2];
             let s = p[0] * alpha.cos() + p[1] * alpha.sin();
-            normalize3([alpha.sin(), -alpha.cos(), s * twist_rate])
+            unit_director([alpha.sin(), -alpha.cos(), s * twist_rate])
         })
         .collect();
 
@@ -1475,9 +1454,9 @@ fn scordelis_lo_roof_degenerate_stack_4x4_within_bathe_lee_2014_band() {
 
     // Analytic per-node outward-radial directors: the roof's cylinder axis is x,
     // so the outward surface normal at (x, y, z) is (0, y, z) normalized.
-    // This mirrors the pinched-cylinder analytic-director stand-in normalize3([x, y, 0])
+    // This mirrors the pinched-cylinder analytic-director stand-in unit_director([x, y, 0])
     // (axis z), axis-swapped for the roof's x-axis.
-    let directors: Vec<[f64; 3]> = nodes.iter().map(|n| normalize3([0.0, n[1], n[2]])).collect();
+    let directors: Vec<[f64; 3]> = nodes.iter().map(|n| unit_director([0.0, n[1], n[2]])).collect();
 
     // Full curved-shell stack: degenerate substrate (4068) + ANS-membrane (4069)
     // + K_NB rotation-bubble (4065).  Yields ratio ~0.7643 (measured), inside
@@ -2222,11 +2201,9 @@ fn pinched_cylinder_octant_symmetry_bcs_pins_rigid_diaphragm_and_mirror_dofs() {
     let tol = 0.01_f64; // well below min spacing (~0.77)
 
     let mut bcs = pinched_cylinder_octant_symmetry_bcs(&nodes, l, tol);
-    // Sort + dedup: nodes on several planes appear in multiple BC groups;
-    // canonical form matches what `solve_shell_system` produces before calling
-    // `apply_dirichlet_row_elimination`.
-    bcs.sort_by_key(|bc| bc.dof);
-    bcs.dedup_by_key(|bc| bc.dof);
+    // Nodes on several planes appear in multiple BC groups; this is the list
+    // `solve_shell_system` hands to `apply_dirichlet_row_elimination`.
+    dedup_bcs(&mut bcs);
 
     // All BCs must be homogeneous.
     for bc in &bcs {
@@ -2309,7 +2286,7 @@ fn degenerate_and_flat_mitc3_plus_pinched_cylinder_honest_report() {
     // Analytic per-node radial directors (the extraction-supplied stand-in): the
     // cylinder axis is z, so the outward surface normal at (x, y, z) is
     // (x/R, y/R, 0). This is the curvature the flat facet cannot see.
-    let directors: Vec<[f64; 3]> = nodes.iter().map(|n| normalize3([n[0], n[1], 0.0])).collect();
+    let directors: Vec<[f64; 3]> = nodes.iter().map(|n| unit_director([n[0], n[1], 0.0])).collect();
 
     // Octant symmetry + rigid-diaphragm BCs (shared with the smoke test).
     let tol = 1.0_f64;
@@ -2405,7 +2382,7 @@ fn degenerate_shell_ans_membrane_pinched_cylinder_moves_toward_reference() {
     // cylinder axis is z, so the outward surface normal at (x, y, z) is
     // (x/R, y/R, 0). Shared verbatim with the non-ANS degenerate benchmark so the
     // ONLY difference between the two solves is the membrane B.
-    let directors: Vec<[f64; 3]> = nodes.iter().map(|n| normalize3([n[0], n[1], 0.0])).collect();
+    let directors: Vec<[f64; 3]> = nodes.iter().map(|n| unit_director([n[0], n[1], 0.0])).collect();
 
     // Octant symmetry + rigid-diaphragm BCs (shared with the smoke test).
     let tol = 1.0_f64;
@@ -2721,7 +2698,7 @@ fn degenerate_shell_ans_bubble_pinched_cylinder_strictly_improves_over_inert_bas
 
     // Analytic per-node radial directors (cylinder axis = z): outward normal at (x,y,z).
     // Identical to the ANS baseline so the ONLY difference between the two solves is K_NB.
-    let directors: Vec<[f64; 3]> = nodes.iter().map(|n| normalize3([n[0], n[1], 0.0])).collect();
+    let directors: Vec<[f64; 3]> = nodes.iter().map(|n| unit_director([n[0], n[1], 0.0])).collect();
 
     // Octant symmetry + rigid-diaphragm BCs (shared with the ANS baseline).
     let tol = 1.0_f64;

@@ -12,10 +12,15 @@ mod load;
 mod offered_checks;
 mod per_kind;
 #[cfg(test)]
+mod rounds_in_every_order;
+#[cfg(test)]
 mod scenario_g2;
 #[cfg(test)]
 mod scenario_g3;
 mod stored_results;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use reify_core::{DefinitionName, InstancePath, PathStep};
 use reify_eval_core::{Input, InputKey, Path, Snapshot, Step};
@@ -46,7 +51,7 @@ use crate::measured::Measured;
 use crate::member_kinds::MemberKinds;
 use crate::planning_layout;
 use crate::solve_failure::{SolveFailure, SolvesOwn};
-use crate::solve_results::{Group, Planning};
+use crate::solve_results::{Group, Planning, SolveReport};
 use crate::step_map;
 use crate::verdict::Verdict;
 use core_calls::OnCore;
@@ -64,6 +69,10 @@ pub struct Loaded {
     /// The inputs it was loaded with beside its program's, which an edit
     /// keeps ([`SnapshotInputs`]).
     extra: load::Inputs,
+    /// The source text of each argument the program writes, by the input
+    /// key of its unit: what the host shows a report with. It is no input of
+    /// `snapshot`, and no node reads it (contract 3.1).
+    argument_texts: BTreeMap<InputKey, Arc<str>>,
 }
 
 /// Inputs a program is loaded with beside its own: a solve's candidates or
@@ -209,6 +218,7 @@ impl Host {
             snapshot: self.on_core.snapshot(inputs.clone().into_iter().collect()),
             inputs,
             extra,
+            argument_texts: load::argument_texts(definitions),
         }
     }
 
@@ -411,25 +421,45 @@ impl Host {
         loaded: &Loaded,
         unknown: &InstancePath,
     ) -> Result<HostAnswer, DemandError> {
-        self.of_group(loaded, unknown, planning_layout::solve_step)
+        Ok(
+            match self.of_group(loaded, unknown, planning_layout::solve_step)? {
+                OfGroup::At(solve) => self.on_core.answer(&loaded.snapshot, solve),
+                OfGroup::NoneThere(answer) => *answer,
+            },
+        )
     }
 
     /// The report node of the group holding the unknown at `unknown` of the
     /// program `loaded` (PRD 5.4, 5.8): the report for a loop where the
     /// group's solve is on a ring (leaf η #11843). It is found as
     /// [`Host::solve`] finds the solve, at the step the planning node lays
-    /// it out at ([`planning_layout::report_step`]).
+    /// it out at ([`planning_layout::report_step`]). The stored report names
+    /// each closing read by what is written there; its source text is
+    /// attached here, as the program `loaded` writes it (contract 5.4).
     // G-allow: the corpus runner compares its `report` rows with it (PRD solve-on-the-core 12.1 rule 9); the session layer (#10551) will show a loop's report by it
     pub fn report(
         &mut self,
         loaded: &Loaded,
         unknown: &InstancePath,
     ) -> Result<HostAnswer, DemandError> {
-        self.of_group(loaded, unknown, planning_layout::report_step)
+        let at = match self.of_group(loaded, unknown, planning_layout::report_step)? {
+            OfGroup::At(report) => report,
+            OfGroup::NoneThere(answer) => return Ok(*answer),
+        };
+        let snapshot = &loaded.snapshot;
+        Ok(
+            match self.on_core.read_at::<SolveReport>(snapshot, at.clone()) {
+                Read::Value(report) => {
+                    HostAnswer::Report(answer::report_answer(&report, &loaded.argument_texts))
+                }
+                _ => self.on_core.answer(snapshot, at),
+            },
+        )
     }
 
-    /// The node at `step_of` the group holding the unknown at `unknown` of
-    /// `loaded`, below its instance's planning node; the planning node's
+    /// The path of the node at `step_of` the group holding the unknown at
+    /// `unknown` of `loaded`, below its instance's planning node. Where
+    /// there is none, what is answered in its place: the planning node's
     /// answer where it is no planning; absent where no group holds the
     /// unknown, or `unknown`'s last step names none.
     fn of_group(
@@ -437,13 +467,13 @@ impl Host {
         loaded: &Loaded,
         unknown: &InstancePath,
         step_of: fn(&Group) -> Step,
-    ) -> Result<HostAnswer, DemandError> {
+    ) -> Result<OfGroup, DemandError> {
         demand::core_path(unknown)?;
         let Some((last, above)) = unknown.steps().split_last() else {
-            return Ok(HostAnswer::Absent);
+            return Ok(OfGroup::absent());
         };
         let Some(step) = planning_layout::unknown_step(last) else {
-            return Ok(HostAnswer::Absent);
+            return Ok(OfGroup::absent());
         };
         let instance = InstancePath::from_steps(unknown.root().clone(), above.to_vec())
             .unwrap_or_else(|error| unreachable!("a prefix of {unknown} is a path: {error:?}"));
@@ -451,7 +481,8 @@ impl Host {
         let snapshot = &loaded.snapshot;
         let Read::Value(planning) = self.on_core.read_at::<Planning>(snapshot, solves.clone())
         else {
-            return Ok(self.on_core.answer(snapshot, solves));
+            let answer = self.on_core.answer(snapshot, solves);
+            return Ok(OfGroup::NoneThere(Box::new(answer)));
         };
         let group = planning.groups.iter().find(|group| {
             group
@@ -460,8 +491,8 @@ impl Host {
                 .any(|listed| planning_layout::decision_step(listed) == step)
         });
         Ok(match group {
-            Some(group) => self.on_core.answer(snapshot, solves.child(step_of(group))),
-            None => HostAnswer::Absent,
+            Some(group) => OfGroup::At(solves.child(step_of(group))),
+            None => OfGroup::absent(),
         })
     }
 
@@ -501,6 +532,21 @@ impl Host {
     }
 }
 
+/// What [`Host::of_group`] finds.
+enum OfGroup {
+    /// The path of the group's node.
+    At(Path),
+    /// No such node, and what is answered in its place.
+    NoneThere(Box<HostAnswer>),
+}
+
+impl OfGroup {
+    /// No such node: the answer is absent.
+    fn absent() -> Self {
+        OfGroup::NoneThere(Box::new(HostAnswer::Absent))
+    }
+}
+
 /// The follower's reads made of the final answer, below the root `root` of
 /// `loaded` (`Host::gap`). It reads at once, so its future never waits.
 struct FinalAnswers<'h> {
@@ -532,7 +578,8 @@ impl FollowerSeam for FinalAnswers<'_> {
 impl Loaded {
     /// The program of `definitions`, loaded as a new snapshot made from
     /// this one, changing only the inputs that differ, and keeping the
-    /// inputs this one was loaded with beside its program's. It belongs to
+    /// inputs this one was loaded with beside its program's. Its arguments'
+    /// texts are the new program's: no input holds one. It belongs to
     /// the host this one belongs to, and this one is unchanged.
     // G-allow: the host's interface; its production caller is the session layer (#10551), and the corpus runner exercises it until then
     pub fn edit(
@@ -548,6 +595,7 @@ impl Loaded {
             snapshot: core_calls::edit(&self.snapshot, load::changes(&self.inputs, &inputs)),
             inputs,
             extra: self.extra.clone(),
+            argument_texts: load::argument_texts(definitions),
         }
     }
 }

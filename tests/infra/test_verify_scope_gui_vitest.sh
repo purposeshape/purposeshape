@@ -57,8 +57,8 @@ make_branch_fixture FIX_B
 # the printer places a field, and a missing field reds it.
 # ---------------------------------------------------------------------------
 
-# The gui block's own inner chain, distinguished from the sidecar block's
-# (which ends `npm run typecheck:test'`). The trailing quote is what pins
+# The gui block's own inner chain. `cd gui && ` tells it apart from the sidecar
+# block's, which starts `cd gui/sidecar && `. The trailing quote is what pins
 # "typecheck ran and nothing followed it".
 _GUI_LANE_WITH_VITEST="cd gui && .*npm ci && npm run typecheck && ../scripts/gui-vitest-run.sh'"
 _GUI_LANE_TSC_ONLY="cd gui && .*npm ci && npm run typecheck'"

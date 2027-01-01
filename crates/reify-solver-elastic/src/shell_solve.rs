@@ -24,7 +24,10 @@
 //! two driver tests. The e2e (`crates/reify-eval-fea-tests/tests/shell_solve_e2e.rs`)
 //! keeps its wider one-order-of-magnitude band.
 
-use crate::assembly::{AssemblyElement, AssemblyMode, ElementStiffness, assemble_global_stiffness};
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
+use crate::assembly::{AssemblyElement, ElementStiffness, assemble_stiffness, never_cancel};
 use crate::boundary::{DirichletBc, apply_dirichlet_row_elimination};
 use crate::constitutive::IsotropicElastic;
 use crate::elements::shell_frame::{ShellFrame, build_shell_frame};
@@ -151,14 +154,11 @@ pub fn solve_flat_plate_shell(
         .iter()
         .zip(stiffness.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement {
-            id,
-            connectivity: conn.as_slice(),
-            k_e,
-        })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn.as_slice(), k_e))
         .collect();
 
-    let mut k = assemble_global_stiffness(n_nodes, &elements, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(mut k) =
+        assemble_stiffness(n_nodes, &elements, NonZeroUsize::MIN, &mut never_cancel);
 
     // ── Boundary conditions ──────────────────────────────────────────────────
     let root_nodes: Vec<usize> = (0..ny1).map(|iy| node(0, iy)).collect();

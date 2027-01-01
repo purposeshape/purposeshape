@@ -18,67 +18,19 @@
 //! not an involution. Otherwise a swap of the forward and inverse arrays
 //! would leave both identities green.
 
+#[path = "common/spd_fixtures.rs"]
+mod spd_fixtures;
+
 use faer::linalg::solvers::SolveCore;
 use faer::sparse::linalg::LltError;
-use faer::sparse::linalg::cholesky::{
-    SymbolicCholesky, SymbolicCholeskyRaw, factorize_symbolic_cholesky,
-};
+use faer::sparse::linalg::cholesky::SymbolicCholeskyRaw;
 use faer::sparse::{SparseRowMat, Triplet};
 use faer::{Conj, Mat, Side};
 use reify_solver_elastic::split_cholesky::SplitCholesky;
-
-/// Relative agreement required between the two sides of every identity here.
-/// Measured 3.8e-16 to 5.8e-16 on both factor arms.
-const REL_TOL: f64 = 1e-12;
-
-/// `tridiag(−1, 2, −1)`, `n`×`n` — small enough that faer factors it
-/// SIMPLICIALLY.
-fn tridiagonal(n: usize) -> SparseRowMat<usize, f64> {
-    let mut trips = Vec::with_capacity(3 * n - 2);
-    for i in 0..n {
-        trips.push(Triplet::new(i, i, 2.0));
-        if i > 0 {
-            trips.push(Triplet::new(i, i - 1, -1.0));
-        }
-        if i + 1 < n {
-            trips.push(Triplet::new(i, i + 1, -1.0));
-        }
-    }
-    SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
-}
-
-/// A banded SPD matrix dense enough per column that faer factors it
-/// SUPERNODALLY: `n = 300`, bandwidth `w = 100`, diagonal `4·w`, and
-/// off-diagonal `−1/d` at distance `d = |i − j| ≤ w` (strictly diagonally
-/// dominant, hence SPD).
-fn supernodal_banded() -> SparseRowMat<usize, f64> {
-    let n: usize = 300;
-    let w: usize = 100;
-    let mut trips = Vec::new();
-    for i in 0..n {
-        for j in i.saturating_sub(w)..(i + w + 1).min(n) {
-            let value = if i == j {
-                4.0 * w as f64
-            } else {
-                -1.0 / i.abs_diff(j) as f64
-            };
-            trips.push(Triplet::new(i, j, value));
-        }
-    }
-    SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
-}
-
-/// faer's PUBLIC symbolic Cholesky analysis of `a`.
-fn faer_symbolic_cholesky(a: &SparseRowMat<usize, f64>) -> SymbolicCholesky<usize> {
-    let a_csc = a.to_col_major().unwrap();
-    factorize_symbolic_cholesky(
-        a_csc.as_ref().symbolic(),
-        Side::Lower,
-        Default::default(),
-        Default::default(),
-    )
-    .unwrap()
-}
+use spd_fixtures::{
+    REL_TOL, assert_halves_compose_to_the_inverse, faer_symbolic_cholesky, relative_difference,
+    supernodal_banded, tridiagonal, two_column_rhs,
+};
 
 /// Whether faer's PUBLIC symbolic analysis picks the supernodal arm for `a`.
 fn faer_factors_supernodally(a: &SparseRowMat<usize, f64>) -> bool {
@@ -105,15 +57,6 @@ fn faer_permutation_is_not_an_involution(a: &SparseRowMat<usize, f64>) -> bool {
     }
 }
 
-/// A deterministic two-column right-hand side with no structure a triangular
-/// solve could accidentally respect.
-fn two_column_rhs(n: usize) -> Mat<f64> {
-    Mat::from_fn(n, 2, |i, j| match j {
-        0 => ((i * 7919) % 101) as f64 / 101.0 - 0.5,
-        _ => ((i * 104_729 + 13) % 97) as f64 / 97.0 - 0.5,
-    })
-}
-
 /// `A·X` for a CSR `A`, column by column, by walking stored entries — an
 /// independent matvec, not faer's.
 fn csr_times(a: &SparseRowMat<usize, f64>, x: &Mat<f64>) -> Mat<f64> {
@@ -127,10 +70,6 @@ fn csr_times(a: &SparseRowMat<usize, f64>, x: &Mat<f64>) -> Mat<f64> {
             .map(|(&col, &value)| value * x[(col, j)])
             .sum()
     })
-}
-
-fn relative_difference(got: &Mat<f64>, want: &Mat<f64>) -> f64 {
-    (got - want).norm_l2() / want.norm_l2()
 }
 
 /// (a) `G⁻¹·A·G⁻ᵀ·X = X`.
@@ -150,27 +89,7 @@ fn assert_symmetric_reduction_is_identity(a: &SparseRowMat<usize, f64>, label: &
     );
 }
 
-/// (b) `G⁻ᵀ·(G⁻¹·R)` equals faer's own `A⁻¹·R`.
-fn assert_halves_compose_to_the_inverse(a: &SparseRowMat<usize, f64>, label: &str) {
-    let g = SplitCholesky::try_new(a).expect("fixture is SPD");
-    let r = two_column_rhs(a.nrows());
-
-    let mut halves = r.clone();
-    g.solve_factor_in_place(halves.as_mut());
-    g.solve_factor_transpose_in_place(halves.as_mut());
-
-    let llt = a.sp_cholesky(Side::Lower).expect("fixture is SPD");
-    let mut composed = r.clone();
-    SolveCore::<f64>::solve_in_place_with_conj(&llt, Conj::No, composed.as_mut());
-
-    let rel = relative_difference(&halves, &composed);
-    assert!(
-        rel <= REL_TOL,
-        "{label}: ‖G⁻ᵀG⁻¹R − A⁻¹R‖/‖A⁻¹R‖ = {rel:.3e} > {REL_TOL:.0e}",
-    );
-}
-
-/// (c) `SplitCholesky`'s composed solve is faer's own `A⁻¹·R`, bit for bit.
+/// (b) `SplitCholesky`'s composed solve is faer's own `A⁻¹·R`, bit for bit.
 fn assert_composed_solve_is_faers_bit_for_bit(a: &SparseRowMat<usize, f64>, label: &str) {
     let g = SplitCholesky::try_new(a).expect("fixture is SPD");
     let r = two_column_rhs(a.nrows());
@@ -236,7 +155,9 @@ fn simplicial_symmetric_reduction_is_the_identity() {
 
 #[test]
 fn simplicial_halves_compose_to_the_inverse() {
-    assert_halves_compose_to_the_inverse(&tridiagonal(80), "simplicial");
+    let a = tridiagonal(80);
+    let g = SplitCholesky::try_new(&a).expect("fixture is SPD");
+    assert_halves_compose_to_the_inverse(&g, &a, "simplicial");
 }
 
 #[test]
@@ -246,7 +167,9 @@ fn supernodal_symmetric_reduction_is_the_identity() {
 
 #[test]
 fn supernodal_halves_compose_to_the_inverse() {
-    assert_halves_compose_to_the_inverse(&supernodal_banded(), "supernodal");
+    let a = supernodal_banded();
+    let g = SplitCholesky::try_new(&a).expect("fixture is SPD");
+    assert_halves_compose_to_the_inverse(&g, &a, "supernodal");
 }
 
 #[test]
@@ -259,7 +182,7 @@ fn supernodal_composed_solve_is_faers_bit_for_bit() {
     assert_composed_solve_is_faers_bit_for_bit(&supernodal_banded(), "supernodal");
 }
 
-/// (d) An indefinite matrix is a NUMERIC failure — the same discrimination
+/// (c) An indefinite matrix is a NUMERIC failure — the same discrimination
 /// `sp_cholesky` makes — never a panic and never a resource error.
 #[test]
 fn indefinite_matrix_is_a_numeric_failure() {
@@ -282,7 +205,7 @@ fn indefinite_matrix_is_a_numeric_failure() {
     }
 }
 
-/// (e) `n()` is the matrix dimension.
+/// (d) `n()` is the matrix dimension.
 #[test]
 fn dimension_is_the_matrix_dimension() {
     assert_eq!(SplitCholesky::try_new(&tridiagonal(80)).unwrap().n(), 80);

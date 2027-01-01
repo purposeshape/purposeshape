@@ -13,6 +13,8 @@ use std::collections::{HashMap, HashSet};
 
 use reify_ast::{FnDef, TraitDecl};
 
+use reify_core::ModulePath;
+
 use crate::annotations::{deprecation_message, emit_deprecation_warning};
 use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
@@ -39,18 +41,16 @@ pub(crate) fn build_trait_registry<'a>(env: &ModuleEnv<'a>) -> HashMap<String, &
     env.trait_registry().clone()
 }
 
-/// For each imported trait, by name, the enums its defining module declares:
-/// the enum names that trait's default code may spell wherever it compiles
-/// (esc-5525-9). A local trait has no entry.
-pub(crate) fn trait_home_enum_names(env: &ModuleEnv<'_>) -> HashMap<String, HashSet<String>> {
+/// Each imported trait's defining module, by the trait's name: the module whose
+/// enums that trait's default code names wherever it compiles (esc-5525-9). A
+/// local trait has no entry.
+pub(crate) fn trait_homes(env: &ModuleEnv<'_>) -> HashMap<String, ModulePath> {
     env.traits()
         .winning_candidates()
         .iter()
         .filter_map(|candidate| {
             let home = candidate.origin.module()?;
-            let module = env.tier().iter().find(|module| &module.path == home)?;
-            let enums = module.enum_defs.iter().map(|e| e.name.clone()).collect();
-            Some((candidate.definition.name.clone(), enums))
+            Some((candidate.definition.name.clone(), home.clone()))
         })
         .collect()
 }

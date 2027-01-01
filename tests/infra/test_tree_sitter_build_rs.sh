@@ -172,13 +172,13 @@ ts_reference_parser() {
 # mk_ts_build_fixture crate under a 300 s bound. CARGO_TARGET_DIR is pinned to
 # <fixture>/target, where ts_fixture_out_dir looks, so an ambient one can neither
 # hide the build nor make fixtures share a target dir. The build also runs with
-# no compiler wrapper: the member tests build.rs, not caching, and an inherited
-# sccache wrapper may name a server outside this checkout's mount namespace (a
-# CANON verify under host cache policy `incremental`) that cannot compile the
-# fixture's path dependency. The wrapper variables are set to the empty string,
-# never unset: cargo reads an empty one as "no wrapper" and lets it override a
-# `build.rustc-wrapper` from any cargo config it reads (the repo's
-# .cargo/config.toml, CARGO_HOME's), which an unset variable would leave in force.
+# no compiler wrapper: the member tests build.rs, not caching, and a caller of the
+# member may export an sccache wrapper whose server is outside this checkout's
+# mount namespace (at CANON) and so cannot compile the fixture's path dependency.
+# The wrapper variables are set to the empty string, never unset: cargo reads an
+# empty one as "no wrapper" and lets it override a `build.rustc-wrapper` from any
+# cargo config it reads (the repo's .cargo/config.toml, CARGO_HOME's), which an
+# unset variable would leave in force.
 ts_fixture_build() {
     timeout 300 env RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= \
         RUSTC_WORKSPACE_WRAPPER= CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
@@ -641,8 +641,8 @@ SH
 }
 
 test_fixture_build_ignores_an_inherited_compiler_wrapper() {
-    # A CANON verify under host cache policy `incremental` inherits
-    # RUSTC_WRAPPER=sccache, whose host-global server cannot cd into
+    # A caller of this member may export RUSTC_WRAPPER=sccache with a server that
+    # cannot see this checkout: one outside CANON's mount namespace cannot cd into
     # /opt/reify-canon/ws/crates/reify-exec-lookup (the fixture's path
     # dependency). A stub `sccache` that always fails stands in for that server;
     # it is named `sccache` so cc-rs's rustc_wrapper_fallback routes the fixture's

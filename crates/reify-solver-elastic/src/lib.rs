@@ -537,10 +537,11 @@ pub mod form_find;
 pub mod form_find_free;
 // Task 3796: Tensegrity T2 — self-stress & prestress-stability analysis kernel.
 pub mod prestress_stability;
-// Task 3798: Tensegrity T3b — load analysis with tension-only active-set.
+// Task 3798: Tensegrity T3b — bar/cable load analysis, a call of membrane_load
+// with no patches.
 pub mod tensegrity_load;
-// Task 4418/η: Tensegrity-membrane — combined membrane + bar/cable load analysis
-// with a tension-only active set (slack cables + slack patches).
+// Task 4418/η: Tensegrity-membrane — the one load-analysis kernel: membrane +
+// bar/cable, with a tension-only active set (slack cables + slack patches).
 pub mod membrane_load;
 pub mod geometric_stiffness;
 pub mod interpolation;
@@ -588,9 +589,9 @@ pub use adaptive::{
 // Task 3000: lazy-refinement timing contract.
 pub use adaptive::{RefineTrigger, should_run_refinement};
 pub use assembly::{
-    AssemblyElement, AssemblyMode, BarSection, ElementOrder, ElementStiffness, OrphanDofsSummary,
-    assemble_global_stiffness, assemble_stiffness, detect_orphan_dofs, element_stiffness,
-    element_stiffness_bar_p1,
+    AssemblyElement, BarSection, ElementOrder, ElementStiffness, OrphanDofsSummary,
+    assemble_stiffness, detect_orphan_dofs, element_stiffness,
+    element_stiffness_bar_p1, never_cancel,
     hex::element_stiffness_hex_p1, wedge::element_stiffness_wedge_p1,
     // Task 3778: foundation β — field-aware assembly entry points.
     element_stiffness_hex_p1_with_field, element_stiffness_p1_with_field,
@@ -716,18 +717,18 @@ pub use geometric_stiffness::{
     MembranePrestress, geometric_element_stiffness_membrane_cst, membrane_tangent_stiffness,
 };
 // Task 3818: P1-tet consistent mass-matrix element kernel; reuses
-// `assemble_global_stiffness` for the global scatter (the assembler treats
+// `assemble_stiffness` for the global scatter (the assembler treats
 // `k_e` opaquely — K vs K_g vs M).
 // PRD: docs/prds/v0_3/modal-analysis.md §10 Phase 1 task δ.
 pub use mass_matrix::consistent_element_mass_tet_p1;
 // Task 4066: P2-tet consistent mass-matrix element kernel (closed-form
 // degree-4-exact barycentric integration). Pairs with the P2 stiffness
 // (`element_stiffness` at `ElementOrder::P2`) for the modal eigenproblem
-// `K φ = λ M φ`; assembled via the same `assemble_global_stiffness` scatter.
+// `K φ = λ M φ`; assembled via the same `assemble_stiffness` scatter.
 pub use p2_tet::consistent_element_mass_tet_p2;
 pub use solver::{
-    CgIterationControl, CgResult, CgSolverOptions, PARALLEL_DOF_THRESHOLD, SolverMode,
-    resolve_execution_modes, solve_cg, solve_cg_warm, solve_cg_with_progress,
+    CgIterationControl, CgResult, CgSolverOptions, SolverMode, solve_cg, solve_cg_warm,
+    solve_cg_with_progress,
 };
 pub use warm_state::{CgWarmState, solve_cg_with_warm_state, solve_cg_with_warm_state_progress};
 // Task 2987: 2D cross-section meshing surface for the hex/wedge swept-body
@@ -857,9 +858,9 @@ pub use group_spec::GroupSpecDefect;
 pub use prestress_stability::{StabilityError, StabilityResult, analyze_prestress_stability};
 /// Task 3798: Tensegrity T3b — load analysis with tension-only active-set (slack
 /// cables). PRD: `docs/prds/v0_6/tensegrity-structures.md` §6 / Tier-3 leaf T3b.
-/// Pure numeric kernel behind the dedicated `solver::tensegrity_load` ComputeNode
-/// target; the Value-cracking trampoline lives in reify-eval's
-/// `compute_targets/tensegrity_load.rs`.
+/// Calls the [`membrane_load_analysis`] kernel with no patches, behind the dedicated
+/// `solver::tensegrity_load` ComputeNode target; the Value-cracking trampoline lives
+/// in reify-eval's `compute_targets/tensegrity_load.rs`.
 ///
 /// API-surface pin (a single taut cable under a unit axial pull):
 ///
@@ -892,8 +893,7 @@ pub use prestress_stability::{StabilityError, StabilityResult, analyze_prestress
 /// assert!(solve.converged);
 /// ```
 pub use tensegrity_load::{
-    BarMember, TensegrityLoadError, TensegrityLoadOptions, TensegrityLoadSolve,
-    tensegrity_load_analysis,
+    TensegrityLoadError, TensegrityLoadOptions, TensegrityLoadSolve, tensegrity_load_analysis,
 };
 // Task 4418/η: Tensegrity-membrane M2 — combined membrane + bar/cable load
 // analysis with a tension-only active set (slack cables + slack patches). PRD:
@@ -902,6 +902,6 @@ pub use tensegrity_load::{
 // Value-cracking trampoline lives in reify-eval's
 // `compute_targets/membrane_load.rs`.
 pub use membrane_load::{
-    MembraneLoadError, MembraneLoadOptions, MembraneLoadSolve, MembranePatch,
+    BarMember, MembraneLoadError, MembraneLoadOptions, MembraneLoadSolve, MembranePatch,
     membrane_load_analysis, membrane_stress_delta,
 };

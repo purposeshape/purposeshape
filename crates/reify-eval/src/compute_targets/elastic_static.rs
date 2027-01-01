@@ -272,6 +272,8 @@ pub(crate) struct CantileverFeaSolve {
     pub max_von_mises: f64,
     /// What solved the system, why, and at what cost.
     pub report: SolveReport,
+    /// The load case whose factor the solve reused.
+    pub factor_from: Option<String>,
     /// True iff the iterative tier started from the prior warm state.
     pub warm_started: bool,
     /// Tet connectivity (length n_tets = nx·ny·nz·6).
@@ -435,7 +437,25 @@ pub fn solve_elastic_static_trampoline(
     prior_warm_state: Option<&OpaqueState>,
     _cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
-    match run_elastic_static(value_inputs, realization_inputs, prior_warm_state) {
+    solve_elastic_static(
+        value_inputs,
+        realization_inputs,
+        prior_warm_state,
+        &SolveEdge::from_dispatch_context(),
+    )
+}
+
+/// [`solve_elastic_static_trampoline`]'s solve, on an `edge` of the caller's
+/// choosing: a load-case sweep passes one that shares its solvers. An adaptive
+/// run's refined meshes are solved on the engine's cancel-only edge instead,
+/// so none of them reaches those solvers.
+pub(super) fn solve_elastic_static(
+    value_inputs: &[Value],
+    realization_inputs: &[RealizationReadHandle],
+    prior_warm_state: Option<&OpaqueState>,
+    edge: &SolveEdge<'_>,
+) -> ComputeOutcome {
+    match run_elastic_static(value_inputs, realization_inputs, prior_warm_state, edge) {
         Ok(outcome) => outcome,
         Err(early) => *early,
     }
@@ -1194,7 +1214,7 @@ fn solve_single_shot(
     grid_override: Option<(usize, usize, usize)>,
     prior_warm_state: Option<&OpaqueState>,
     bcs: &CantileverBcs,
-    edge: &SolveEdge,
+    edge: &SolveEdge<'_>,
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(CantileverFeaSolve, WarmDonation), EarlyOutcome> {
     solve_cantilever_fea(
@@ -1332,10 +1352,10 @@ fn solve_tet_route(
     inputs: &DecodedElasticInputs<'_>,
     provided_mesh: Option<SolverMesh>,
     prior_warm_state: Option<&OpaqueState>,
+    edge: &SolveEdge<'_>,
     mut route_diagnostics: Vec<Diagnostic>,
     structured_detail: Vec<StructuredComputeDetail>,
 ) -> Result<ComputeOutcome, EarlyOutcome> {
-    let edge = SolveEdge::from_dispatch_context();
     // The point-support part of the BCs decides the synthetic grid, ONCE: the
     // cap Warning, the point-support validation and the single-shot solve
     // all read this one `route_mesh` (ζ #8252).
@@ -1365,17 +1385,17 @@ fn solve_tet_route(
         grid_override,
         prior_warm_state,
         &bcs,
-        &edge,
+        edge,
         &mut route_diagnostics,
     )?;
     if edge.is_cancelled() {
         return Err(Box::new(ComputeOutcome::Cancelled));
     }
-    route_diagnostics.push(strategy_info(&fea.report));
+    route_diagnostics.push(strategy_info(&fea.report, fea.factor_from.as_deref()));
     let grid = seed_grid(&fea);
 
     let (aposteriori, refined_solve) =
-        adaptive_refinement(inputs, &bcs, &fea, &grid, &edge, &mut route_diagnostics)?;
+        adaptive_refinement(inputs, &bcs, &fea, &grid, edge, &mut route_diagnostics)?;
     let reported = refined_solve.as_ref().unwrap_or(&fea);
     route_diagnostics.extend(max_iter_not_applicable_warning(
         &inputs.solve,
@@ -1458,7 +1478,7 @@ fn adaptive_refinement(
     bcs: &CantileverBcs,
     fea: &CantileverFeaSolve,
     grid: &GridSpec,
-    edge: &SolveEdge,
+    edge: &SolveEdge<'_>,
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(AposterioriParts, Option<CantileverFeaSolve>), EarlyOutcome> {
     let adaptive_request = inputs.options.map(|options| options.adaptive);
@@ -1798,12 +1818,13 @@ fn reported_error_indicator(
     }
 }
 
-/// [`solve_elastic_static_trampoline`]'s phases, in order: an early outcome
-/// is the `Err`, the solve's own outcome the `Ok`.
+/// [`solve_elastic_static`]'s phases, in order: an early outcome is the
+/// `Err`, the solve's own outcome the `Ok`.
 fn run_elastic_static(
     value_inputs: &[Value],
     realization_inputs: &[RealizationReadHandle],
     prior_warm_state: Option<&OpaqueState>,
+    edge: &SolveEdge<'_>,
 ) -> Result<ComputeOutcome, EarlyOutcome> {
     let (value_inputs, body_path) = normalize_body_overload(value_inputs, realization_inputs)?;
     let (inputs, provided_mesh, mut route_diagnostics) =
@@ -1831,6 +1852,7 @@ fn run_elastic_static(
         &inputs,
         provided_mesh,
         prior_warm_state,
+        edge,
         route_diagnostics,
         structured_detail,
     )
@@ -3146,7 +3168,7 @@ pub(crate) fn solve_cantilever_fea(
     // The warm state an earlier solve donated; `edge` is where this one
     // reports and what may cancel it. Both pass to the linear solve untouched.
     prior: Option<&OpaqueState>,
-    edge: &SolveEdge,
+    edge: &SolveEdge<'_>,
 ) -> Result<(CantileverFeaSolve, WarmDonation), CantileverSolveError> {
     // ── Mesh ──────────────────────────────────────────────────────────────────
     //
@@ -3352,11 +3374,7 @@ pub(crate) fn solve_cantilever_fea(
         .iter()
         .zip(elem_stiffness_mats.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement {
-            id,
-            connectivity: conn.as_slice(),
-            k_e,
-        })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn.as_slice(), k_e))
         .collect();
     let mesh = StaticMesh {
         coords: &coords,
@@ -3517,6 +3535,7 @@ pub(crate) fn solve_cantilever_fea(
             tip_nodes,
             max_von_mises,
             report: solution.report,
+            factor_from: solution.factor_from,
             warm_started: solution.warm_started,
             tet_connectivity,
             nodal_stress,
@@ -3661,7 +3680,8 @@ impl IterateRecord {
     ) -> AdaptiveEstimate {
         let zz = zz_indicator(&solve, material);
         let n_dofs = 3 * solve.coords.len();
-        self.strategy_infos.push(strategy_info(&solve.report));
+        self.strategy_infos
+            .push(strategy_info(&solve.report, solve.factor_from.as_deref()));
         self.last_global_indicator = zz.global_relative_energy_error;
         self.last_n_dofs = n_dofs;
         self.last_iterate = Some(EstimatedSolve {

@@ -33,10 +33,17 @@
 //! in `eigensolve.rs` on the dense-fallback boundary at `effective_max_dim ≥
 //! n` (i.e. `n ≤ 64`).
 
+#[path = "common/fea_harness.rs"]
+mod fea_harness;
+
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use faer::sparse::{SparseRowMat, Triplet};
+use fea_harness::BrickGrid;
 use reify_solver_elastic::{
-    assemble_global_stiffness, element_stiffness, geometric_element_stiffness_tet_p1,
-    solve_eigen_shift_invert, AssemblyElement, AssemblyMode, EigenSolverOptions, ElementOrder,
+    assemble_stiffness, element_stiffness, geometric_element_stiffness_tet_p1, never_cancel,
+    solve_eigen_shift_invert, AssemblyElement, EigenSolverOptions, ElementOrder,
     ElementStiffness, InitialStress3, IsotropicElastic,
 };
 
@@ -82,119 +89,12 @@ fn per_element_k_g_with_zero_stress_is_identically_zero() {
 // (c) Coarse-mesh Euler-column buckling signal
 // ---------------------------------------------------------------------------
 
-/// Brick-grid mesh dimensions for the Euler-column fixture.
-///
-/// `nx=10, ny=1, nz=40` cells over the domain `[0,1]×[0,1]×[0,10]`. The
-/// anisotropic refinement (more cells across the cross-section than along
-/// the axis would normally need) reflects the linear-tet locking story —
-/// see the module docstring.
-struct ColumnGrid {
-    nx: usize,
-    ny: usize,
-    nz: usize,
-    /// Physical dimensions: column = `[0, lx] × [0, ly] × [0, lz]`.
-    lx: f64,
-    ly: f64,
-    lz: f64,
-}
-
-impl ColumnGrid {
-    fn euler_fixture() -> Self {
-        Self {
-            nx: 10,
-            ny: 1,
-            nz: 40,
-            lx: 1.0,
-            ly: 1.0,
-            lz: 10.0,
-        }
-    }
-
-    fn n_nodes(&self) -> usize {
-        (self.nx + 1) * (self.ny + 1) * (self.nz + 1)
-    }
-
-    /// Linearize the `(i, j, k)` grid index to a single node id, row-major
-    /// over `(k, j, i)`. (Ordering is arbitrary; this convention happens to
-    /// keep bottom-face nodes `k=0` consecutive at id `< (nx+1)*(ny+1)`.)
-    fn node_id(&self, i: usize, j: usize, k: usize) -> usize {
-        k * (self.nx + 1) * (self.ny + 1) + j * (self.nx + 1) + i
-    }
-
-    fn node_xyz(&self, i: usize, j: usize, k: usize) -> [f64; 3] {
-        [
-            (i as f64) * (self.lx / self.nx as f64),
-            (j as f64) * (self.ly / self.ny as f64),
-            (k as f64) * (self.lz / self.nz as f64),
-        ]
-    }
-}
-
-/// Six-tet decomposition of a single brick.
-///
-/// Brick corner local-indexing convention (matches a right-handed cube
-/// with the long diagonal running 0→6):
-/// ```text
-///   z=0 face (counter-clockwise from +z): 0=(i,j,k), 1=(i+1,j,k),
-///                                          2=(i+1,j+1,k), 3=(i,j+1,k)
-///   z=+1 face (same cyclic order):         4=(i,j,k+1), 5=(i+1,j,k+1),
-///                                          6=(i+1,j+1,k+1), 7=(i,j+1,k+1)
-/// ```
-/// The 6 tets all share the brick's long diagonal `0–6` so cross-brick faces
-/// triangulate consistently when every brick uses the same split.
-const TET_DECOMPOSITION: [[usize; 4]; 6] = [
-    [0, 1, 2, 6],
-    [0, 2, 3, 6],
-    [0, 3, 7, 6],
-    [0, 7, 4, 6],
-    [0, 4, 5, 6],
-    [0, 5, 1, 6],
-];
-
-/// Build the connectivity of every tetrahedron in the column mesh, in
-/// `(elem_id → [node_id; 4])` order. The handedness of each tet is checked
-/// at K_g-assembly time via the `assemble_global_stiffness` det-J path —
-/// here we simply emit the canonical 6-tet decomposition of each brick.
-fn build_tet_mesh(grid: &ColumnGrid) -> Vec<[usize; 4]> {
-    let mut tets = Vec::with_capacity(grid.nx * grid.ny * grid.nz * 6);
-    for k in 0..grid.nz {
-        for j in 0..grid.ny {
-            for i in 0..grid.nx {
-                let corner = [
-                    grid.node_id(i, j, k),
-                    grid.node_id(i + 1, j, k),
-                    grid.node_id(i + 1, j + 1, k),
-                    grid.node_id(i, j + 1, k),
-                    grid.node_id(i, j, k + 1),
-                    grid.node_id(i + 1, j, k + 1),
-                    grid.node_id(i + 1, j + 1, k + 1),
-                    grid.node_id(i, j + 1, k + 1),
-                ];
-                for split in TET_DECOMPOSITION {
-                    tets.push([
-                        corner[split[0]],
-                        corner[split[1]],
-                        corner[split[2]],
-                        corner[split[3]],
-                    ]);
-                }
-            }
-        }
-    }
-    tets
-}
-
-/// Build the node-coordinate array.
-fn build_node_xyz(grid: &ColumnGrid) -> Vec<[f64; 3]> {
-    let mut nodes = Vec::with_capacity(grid.n_nodes());
-    for k in 0..=grid.nz {
-        for j in 0..=grid.ny {
-            for i in 0..=grid.nx {
-                nodes.push(grid.node_xyz(i, j, k));
-            }
-        }
-    }
-    nodes
+/// The Euler-column grid: `nx=10, ny=1, nz=40` cells over the domain
+/// `[0,1]×[0,1]×[0,10]`. The anisotropic refinement (more cells across the
+/// cross-section than along the axis would normally need) reflects the
+/// linear-tet locking story — see the module docstring.
+fn kg_p1_column_grid() -> BrickGrid {
+    BrickGrid { nx: 10, ny: 1, nz: 40, lx: 1.0, ly: 1.0, lz: 10.0 }
 }
 
 /// Pin-pin BC for the buckling fixture:
@@ -209,7 +109,7 @@ fn build_node_xyz(grid: &ColumnGrid) -> Vec<[f64; 3]> {
 /// Returns `(free_map, n_free)`:
 ///   `free_map[g] = usize::MAX` if global DOF `g` is fixed,
 ///   `free_map[g] = f` for the free-DOF index `f < n_free` otherwise.
-fn build_pin_pin_free_dof_map(grid: &ColumnGrid) -> (Vec<usize>, usize) {
+fn build_pin_pin_free_dof_map(grid: &BrickGrid) -> (Vec<usize>, usize) {
     let n_dofs = 3 * grid.n_nodes();
     let mut fixed = vec![false; n_dofs];
 
@@ -259,13 +159,10 @@ where
         .iter()
         .zip(elements_k.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement {
-            id,
-            connectivity: conn,
-            k_e,
-        })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn, k_e))
         .collect();
-    let full = assemble_global_stiffness(n_nodes, &assembly_elems, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(full) =
+        assemble_stiffness(n_nodes, &assembly_elems, NonZeroUsize::MIN, &mut never_cancel);
 
     // Walk full's CSR storage and emit free-DOF triplets.
     let sym = full.symbolic();
@@ -294,10 +191,8 @@ where
 #[test]
 fn euler_column_pin_pin_within_ten_percent() {
     // ---- 1. Mesh + nodes ----------------------------------------------------
-    let grid = ColumnGrid::euler_fixture();
-    let tets = build_tet_mesh(&grid);
-    let nodes = build_node_xyz(&grid);
-    assert_eq!(nodes.len(), grid.n_nodes());
+    let grid = kg_p1_column_grid();
+    let (nodes, tets) = grid.p1_mesh();
 
     // ---- 2. Material --------------------------------------------------------
     // E = 1, ν = 0 makes the analytical Euler formula clean: P_cr = π²·E·I/L².

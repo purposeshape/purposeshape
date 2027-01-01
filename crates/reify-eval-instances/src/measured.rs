@@ -13,6 +13,7 @@
 //! verdict's state on the same sides. How `or` or an implication folds
 //! into a cost is each consumer's choice, so the tree keeps them.
 
+use reify_core::Type;
 use reify_eval_core::Hash128;
 use reify_eval_source::{Comparing, MeasureShape};
 use reify_expr::EvalContext;
@@ -60,7 +61,7 @@ impl Comparison {
             BinOp::Sub,
             literal(&self.left),
             literal(&self.right),
-            self.left.infer_type(),
+            side_type(&self.left),
         );
         reify_expr::eval_expr(&subtraction, &EvalContext::new(&ValueMap::new(), &[]))
     }
@@ -75,10 +76,18 @@ impl Comparison {
     }
 }
 
-/// `value` as an expression of the type it infers, which subtraction
-/// never reads: a side of a numeric comparison is a number or undefined.
+/// `value` as an expression of its [`side_type`].
 fn literal(value: &Value) -> CompiledExpr {
-    CompiledExpr::literal(value.clone(), value.infer_type())
+    CompiledExpr::literal(value.clone(), side_type(value))
+}
+
+/// The type of a comparison's side in its [`Comparison::difference`], which
+/// subtraction never reads: the type `value` infers, and `Real` for a value
+/// that infers none (an `==` may compare enum values).
+fn side_type(value: &Value) -> Type {
+    value
+        .try_infer_type()
+        .unwrap_or_else(Type::dimensionless_scalar)
 }
 
 /// One part of a measure tree as its content hashes it: a tag, and for a
@@ -396,5 +405,17 @@ mod tests {
         );
         assert_eq!(difference(Value::Undef, Value::Int(1)), Value::Undef);
         assert_eq!(difference(Value::Int(1), Value::Undef), Value::Undef);
+    }
+
+    /// An `==` of two enum values is a comparison too, and neither side's
+    /// type can be inferred from the value.
+    #[test]
+    fn a_difference_of_enum_values_is_undefined() {
+        let compared = comparison(
+            Comparing::Eq,
+            Value::enum_unit("Mode", "A"),
+            Value::enum_unit("Mode", "B"),
+        );
+        assert_eq!(compared.difference(), Value::Undef);
     }
 }

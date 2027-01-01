@@ -323,7 +323,7 @@ verify_admission_order: arrival
 # which verify.sh, its exec shim, runs: a single
 # `cargo nextest run --workspace` pass (OCCT crates folded into the pool via
 # the nextest occt test-group max-threads=4; task 4451), the release-sensitive
-# crate nextest pass, the sccache/jobserver/OCCT LD_LIBRARY_PATH env, the
+# crate nextest pass, the jobserver/OCCT LD_LIBRARY_PATH env, the
 # per-invocation timeout budgets, the tree-sitter generate prereq, and the
 # npm/infra steps. `verify.sh --print-plan` emits the exact ordered command
 # list it will run; the infra drift tests assert against that oracle.
@@ -411,8 +411,10 @@ concurrent_verify: false
 sequential_lint_first: true
 
 # Env injected into verify subprocesses (merged on top of os.environ).
-# sccache caches rustc output across worktrees; CARGO_INCREMENTAL=0 is required
-# because incremental and sccache are mutually exclusive.
+# CARGO_INCREMENTAL governs real-path builds only: scripts/canon_run.py sets a CANON
+# build's compiler cache and incremental setting from the host policy. No RUSTC_WRAPPER
+# here: verify removes one, so a real-path build uses no sccache
+# (docs/notes/host-sccache-retirement.md).
 verify_env:
   REIFY_RUN_ALL_EXCLUDE_HOST_INFRA: "1"
   # Setting this decides nothing by itself: verify role-scopes its EFFECT through each role's
@@ -458,7 +460,6 @@ verify_env:
   # main-tip sweep as the backstop. Leo ruled that sweep off on 2026-11-29 (esc-10458-1
   # ruling 4), and dark-factory 12492 removed it on 2026-12-26.
   REIFY_RELEASE_DELTA_SKIP: "1"
-  RUSTC_WRAPPER: sccache
   CARGO_INCREMENTAL: "0"
   # Toolchain-cache UNIFICATION with the sandboxed agents (task 5836). MUST stay
   # byte-identical to the role_env_overrides `&sandbox_cache_env` CARGO_HOME below
@@ -1125,8 +1126,8 @@ verify_cache:
 # RELOADABLE_FIELDS -- takes effect at the next orchestrator restart.
 max_pre_merge_retries: 1
 #
-# No `sccache:` shared-backend block: each verify host's own sccache.service serves a
-# local-disk cache, reached through verify_env's RUSTC_WRAPPER. The shared Redis
+# No `sccache:` shared-backend block: a CANON build reaches its store through
+# scripts/canon_cache.py, and a real-path build uses no sccache. The shared Redis
 # backend was retired (dark_factory verify-speed ruling R2, 2026-09-11); its container
 # was removed 2026-11-01 after sitting empty, since the running servers never used it.
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1375,9 +1376,7 @@ sandbox:
 #   in compute_write_set(), so a sandboxed role cannot write it today
 #   regardless — pinning it back at ~/.cache/sccache would name an
 #   UNGRANTED path and be strictly worse than letting it follow the
-#   redirect. (sccache is a client/server daemon; storage lives with the
-#   already-running server, which this yaml points at a redis backend via
-#   sccache.backend_env.)
+#   redirect.
 #   PER-ROLE EFFECT OF THIS PAIR (task 5909, count updated by 6275; the
 #   anchor now feeds SEVEN roles, not the three it fed when these two keys
 #   were written): both keys ride the shared `&sandbox_cache_env` anchor, so
@@ -1674,6 +1673,23 @@ merge_deep:
   chain_cap: 6
   # Leo's ruling 4C (dark_factory esc-3190-1 follow-up, 2026-10-30): deep chain tips run on the laptop only; a local reify tip's median is 5729 s warm / 8504 s cold vs 1592 s on the laptop.
   chain_tip_hosts: remote_only
+
+# Culprit scan of a red batch: Leo's ruling of 2026-12-31 on dark_factory gate 11058
+# ("11058 phase 2"; dark-factory plans/merge-batches-phase2-decision-2026-12-31.md):
+# make reify's failed batches scannable before its merge load is raised.
+# scan: auto — a red batch is scanned for its culprit while one scanned tree costs at
+# most 0.4 of a verify on the lane's own rows; if it costs more the lane switches
+# scanning off and files one escalation.
+# scan_member_command — required by dark_factory task 15765 to re-run one failed
+# run-all member; without it a red naming only members takes the fallback. A scanned
+# tree has no target/ and this command builds nothing first. A member that provisions
+# reify-audit through reify_audit_guard then builds it cold inside scan_tree_budget_secs
+# (whether it fits is unmeasured). Cases that need the reify CLI skip, which run_all.sh
+# records as PASS, so the scan drops such a red as not reproduced.
+# Rollback: remove this block or set scan: off. Green tier: reload_config.
+merge_evidence:
+  scan: auto
+  scan_member_command: 'REIFY_RUN_ALL_MEMBER_SUBSET={member} bash tests/infra/run_all.sh'
 
 # Narrow merge gate (dark_factory:11763): reify's adoption record is docs/notes/narrow-merge-gate.md.
 narrow_merge_gate:

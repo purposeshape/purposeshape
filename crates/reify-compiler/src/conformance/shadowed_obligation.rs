@@ -127,20 +127,19 @@ impl<'a> ObligationProvenance<'a> {
 mod tests {
     use std::collections::HashSet;
 
-    use reify_core::ModulePath;
+    use reify_core::{DefRef, ModulePath};
 
     use super::*;
     use crate::compile_builder::module_env::{ModuleEnv, OwnDefinitions};
     use crate::type_resolution::{EnumShadow, ResolutionCtx};
 
     fn shadowing(names: &[&str]) -> EnumShadow {
-        EnumShadow::new(
-            names
-                .iter()
-                .map(|n| (*n).to_string())
-                .collect::<HashSet<_>>(),
-            HashSet::new(),
-        )
+        let test = ModulePath::single("test");
+        let enums = names
+            .iter()
+            .map(|n| ((*n).to_string(), DefRef::new(test.clone(), *n)))
+            .collect();
+        EnumShadow::new(enums, HashSet::new())
     }
 
     fn structure_ref(name: &str) -> Type {
@@ -181,7 +180,7 @@ mod tests {
         );
         for not_a_collision in [
             structure_ref("M"),
-            Type::Enum("N".to_string()),
+            reify_test_support::test_enum_type("N"),
             Type::Applied {
                 name: "N".to_string(),
                 args: vec![Type::length()],

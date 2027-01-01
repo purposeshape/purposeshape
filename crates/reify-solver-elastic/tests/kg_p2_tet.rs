@@ -19,15 +19,22 @@
 //! - `euler_column_pin_pin_p2_within_five_percent` — 2×2×32 P2 mesh, 1×1×40
 //!   column (L/r≈138.6), uniform σ₀ = uniaxial_z(-1.0), direct assemble +
 //!   eigensolve (no stress recovery / no MPC), asserts λ_min > 0 and relative
-//!   error < 5% against analytical pin-pin P_cr = π²·E·I/L². Measured: 3.70%.
+//!   error < 5% against analytical pin-pin P_cr = π²·E·I/L². Measured: 0.154%.
+
+#[path = "common/fea_harness.rs"]
+mod fea_harness;
+
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 
 use faer::sparse::{SparseRowMat, Triplet};
+use fea_harness::BrickGrid;
 use reify_solver_elastic::{
     ElementOrder, ElementStiffness, InitialStress3, IsotropicElastic,
     assembly::test_support::{promote_tets_to_p2, scaled_p2_phys_nodes},
-    assemble_global_stiffness, element_stiffness,
-    geometric_element_stiffness_tet_p2,
-    solve_eigen_shift_invert, AssemblyElement, AssemblyMode, EigenSolverOptions,
+    assemble_stiffness, element_stiffness,
+    geometric_element_stiffness_tet_p2, never_cancel,
+    solve_eigen_shift_invert, AssemblyElement, EigenSolverOptions,
 };
 
 // ---------------------------------------------------------------------------
@@ -36,10 +43,6 @@ use reify_solver_elastic::{
 
 fn unit_p2_phys() -> [[f64; 3]; 10] {
     scaled_p2_phys_nodes(1.0)
-}
-
-fn read(k: &ElementStiffness, i: usize, j: usize) -> f64 {
-    k.data[i * k.n_dofs + j]
 }
 
 // ---------------------------------------------------------------------------
@@ -69,8 +72,8 @@ fn kg_p2_is_symmetric_under_uniaxial_stress() {
     let k_g = geometric_element_stiffness_tet_p2(&phys, &InitialStress3::uniaxial_z(-2.5));
     for i in 0..30 {
         for j in 0..30 {
-            let lhs = read(&k_g, i, j);
-            let rhs = read(&k_g, j, i);
+            let lhs = k_g.get(i, j);
+            let rhs = k_g.get(j, i);
             let scale = lhs.abs().max(rhs.abs()).max(1.0);
             assert!(
                 (lhs - rhs).abs() < 1e-12 * scale,
@@ -110,7 +113,7 @@ fn kg_p2_translation_is_in_kernel() {
         let mut ku = [0.0_f64; 30];
         for (i, ku_i) in ku.iter_mut().enumerate() {
             for (j, &u_j) in u.iter().enumerate() {
-                *ku_i += read(&k_g, i, j) * u_j;
+                *ku_i += k_g.get(i, j) * u_j;
             }
         }
         let linf = ku.iter().fold(0.0_f64, |acc, x| acc.max(x.abs()));
@@ -125,112 +128,36 @@ fn kg_p2_translation_is_in_kernel() {
 // Kernel-level P2 Euler-column accuracy test (steps 3–4)
 // ---------------------------------------------------------------------------
 
-/// Brick-grid mesh for the kernel-level P2 Euler-column fixture.
+/// CI-practical P2 mesh — nx=ny=2, nz=32 bricks over a 1×1×40 column.
 ///
-/// `nx` × `ny` bricks across the cross-section, `nz` bricks along the
-/// column axis. Physical dimensions: `[0, lx] × [0, ly] × [0, lz]`.
-struct P2ColumnGrid {
-    nx: usize,
-    ny: usize,
-    nz: usize,
-    lx: f64,
-    ly: f64,
-    lz: f64,
-}
-
-impl P2ColumnGrid {
-    /// CI-practical P2 mesh — nx=ny=2, nz=32 bricks over a 1×1×40 column.
-    ///
-    /// # Tuning history (release mode, ν=0, E=1)
-    ///
-    /// **Key insight (step-4):** the relative error vs the Euler-Bernoulli beam
-    /// formula P_cr = π²EI/L² is NOT a discretisation error — it is the exact
-    /// 3D-solid vs Euler-beam correction, which scales as O(r/L):
-    ///
-    /// | Geometry | L/r  | nx×ny×nz | err vs EB | note |
-    /// |----------|------|----------|-----------|------|
-    /// | lz=10    | 34.6 | 2×2×16   | 17.2%     | too stocky; 3D≠beam by O(r/L) |
-    /// | lz=20    | 69.3 | 2×2×32   |  8.0%     | still above 5% |
-    /// | lz=40    |138.6 | 2×2×32   |  3.7%     | **5% bound passes** |
-    /// | lz=80    |277.1 | 2×2×64   |  1.8%     | overkill |
-    ///
-    /// lz=10 was the RED-step placeholder; the error there is constant across
-    /// ALL mesh refinements (nz=8→48, nx=ny=1→8) because it is a physical
-    /// O(r/L) 3D correction, not a discretisation error.
-    ///
-    /// lz=40 (L/r≈138.6) matches the production column slenderness
-    /// (20×20×800 mm Steel AISI 1045) and is the basis of the P2 fixed-guided
-    /// pipeline acceptance test in `euler_column_pin_pin.rs`.
-    ///
-    /// P_cr = π²×1×(1/12)/40² = π²/19200 ≈ 5.14e-4.
-    ///
-    /// P2 nodes: ~1750; free DOFs: ~5000. Release wall time: < 0.5 s.
-    fn fine() -> Self {
-        Self { nx: 2, ny: 2, nz: 32, lx: 1.0, ly: 1.0, lz: 40.0 }
-    }
-
-    fn n_nodes(&self) -> usize {
-        (self.nx + 1) * (self.ny + 1) * (self.nz + 1)
-    }
-
-    fn node_id(&self, i: usize, j: usize, k: usize) -> usize {
-        k * (self.nx + 1) * (self.ny + 1) + j * (self.nx + 1) + i
-    }
-
-    fn node_xyz(&self, i: usize, j: usize, k: usize) -> [f64; 3] {
-        [
-            (i as f64) * (self.lx / self.nx as f64),
-            (j as f64) * (self.ly / self.ny as f64),
-            (k as f64) * (self.lz / self.nz as f64),
-        ]
-    }
-}
-
-/// Six-tet long-diagonal brick decomposition (verbatim from `kg_p1_tet.rs`).
-const TET_DECOMP: [[usize; 4]; 6] = [
-    [0, 1, 2, 6],
-    [0, 2, 3, 6],
-    [0, 3, 7, 6],
-    [0, 7, 4, 6],
-    [0, 4, 5, 6],
-    [0, 5, 1, 6],
-];
-
-fn build_p1_mesh(grid: &P2ColumnGrid) -> (Vec<[f64; 3]>, Vec<[usize; 4]>) {
-    let mut nodes = Vec::with_capacity(grid.n_nodes());
-    for k in 0..=grid.nz {
-        for j in 0..=grid.ny {
-            for i in 0..=grid.nx {
-                nodes.push(grid.node_xyz(i, j, k));
-            }
-        }
-    }
-    let mut tets = Vec::with_capacity(grid.nx * grid.ny * grid.nz * 6);
-    for k in 0..grid.nz {
-        for j in 0..grid.ny {
-            for i in 0..grid.nx {
-                let corner = [
-                    grid.node_id(i,     j,     k),
-                    grid.node_id(i + 1, j,     k),
-                    grid.node_id(i + 1, j + 1, k),
-                    grid.node_id(i,     j + 1, k),
-                    grid.node_id(i,     j,     k + 1),
-                    grid.node_id(i + 1, j,     k + 1),
-                    grid.node_id(i + 1, j + 1, k + 1),
-                    grid.node_id(i,     j + 1, k + 1),
-                ];
-                for split in TET_DECOMP {
-                    tets.push([
-                        corner[split[0]],
-                        corner[split[1]],
-                        corner[split[2]],
-                        corner[split[3]],
-                    ]);
-                }
-            }
-        }
-    }
-    (nodes, tets)
+/// # Error against the Euler-Bernoulli formula (release mode, ν=0, E=1)
+///
+/// λ_min falls short of P_cr = π²EI/L² by the 3D-solid vs Euler-beam
+/// correction, which scales as O((r/L)²), about 3.3·(r/L)² here:
+///
+/// | Geometry | L/r   | nx×ny×nz | err vs EB | note                      |
+/// |----------|-------|----------|-----------|---------------------------|
+/// | lz=10    |  34.6 | 2×2×16   | 2.663%    | `p2_slenderness_probe`    |
+/// | lz=20    |  69.3 | 2×2×32   | 0.683%    | `p2_slenderness_probe`    |
+/// | lz=40    | 138.6 | 2×2×32   | 0.154%    | **this grid**             |
+/// | lz=40    | 138.6 | 2×2×64   | 0.172%    | `p2_slenderness_probe`    |
+/// | lz=80    | 277.1 | 2×2×128  | 0.043%    | `p2_slenderness_probe`    |
+///
+/// It is not a discretisation error, because refining the mesh does not shrink
+/// it. At lz=10 it goes from 2.38% to 2.69% as nz goes from 8 to 48
+/// (`p2_convergence_probe`), and from 2.42% to 2.68% as nx=ny goes from 1 to 8
+/// (`p2_cross_section_convergence_probe`).
+///
+/// Every length above meets the 5% bound. lz=40 (L/r≈138.6) is used because it
+/// matches the production column slenderness (20×20×800 mm Steel AISI 1045) and
+/// is the basis of the P2 fixed-guided pipeline acceptance test in
+/// `euler_column_pin_pin.rs`.
+///
+/// P_cr = π²×1×(1/12)/40² = π²/19200 ≈ 5.14e-4.
+///
+/// P2 nodes: 1625; free DOFs: 4774. Release wall time: < 0.5 s.
+fn kg_p2_column_grid() -> BrickGrid {
+    BrickGrid { nx: 2, ny: 2, nz: 32, lx: 1.0, ly: 1.0, lz: 40.0 }
 }
 
 /// Build the pin-pin free-DOF map for the P2 column.
@@ -242,7 +169,7 @@ fn build_p1_mesh(grid: &P2ColumnGrid) -> (Vec<[f64; 3]>, Vec<[usize; 4]>) {
 /// Returns `(free_map, n_free)` where `free_map[g] = f < n_free` for free
 /// DOFs and `usize::MAX` for fixed DOFs.
 fn build_pin_pin_free_dof_map_p2(
-    grid: &P2ColumnGrid,
+    grid: &BrickGrid,
     nodes_p2: &[[f64; 3]],
 ) -> (Vec<usize>, usize) {
     let n_dofs = 3 * nodes_p2.len();
@@ -294,9 +221,10 @@ where
         .iter()
         .zip(elements_k.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement { id, connectivity: conn, k_e })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn, k_e))
         .collect();
-    let full = assemble_global_stiffness(n_nodes_p2, &assembly_elems, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(full) =
+        assemble_stiffness(n_nodes_p2, &assembly_elems, NonZeroUsize::MIN, &mut never_cancel);
 
     let sym = full.symbolic();
     let n_rows = full.nrows();
@@ -327,15 +255,12 @@ where
 /// the free-DOF subspace, eigensolves with shift-invert Lanczos, and asserts the
 /// smallest |λ| is positive and within 5% of the analytical pin-pin P_cr.
 ///
-/// **Mesh parameters** (see [`P2ColumnGrid::fine`]): nx=ny=2, nz=32, 1×1×40 column
+/// **Mesh parameters** (see [`kg_p2_column_grid`]): nx=ny=2, nz=32, 1×1×40 column
 /// (L/r ≈ 138.6, matching the production steel-column slenderness). Measured
-/// relative error: **3.70%** (release mode, < 0.5 s wall time).
+/// relative error: **0.154%** (release mode, < 0.5 s wall time). That is the
+/// 3D-solid vs beam-theory correction, O((r/L)²), not a discretisation error;
+/// [`kg_p2_column_grid`] tabulates it by column length and mesh.
 ///
-/// **Why lz=40 and not lz=10?** The relative error vs the Euler-Bernoulli beam
-/// formula P_cr = π²EI/L² is dominated by the 3D-solid vs beam-theory
-/// correction, which scales as O(r/L). At lz=10 (L/r=34.6) this correction
-/// is ~17% and is independent of mesh density — it is NOT a discretisation
-/// error. At lz=40 (L/r=138.6) the correction drops to 3.7% (< 5%).
 /// De-risks the 5% numeric bound before the full pipeline test (stress recovery + MPC).
 ///
 /// Gated release-only: Lanczos on this mesh is fast in release (< 0.5 s) but
@@ -347,8 +272,8 @@ where
 #[test]
 fn euler_column_pin_pin_p2_within_five_percent() {
     // ---- 1. Build P1 mesh and promote to P2 ---------------------------------
-    let grid = P2ColumnGrid::fine(); // nx=ny=2, nz=32, lz=40 — see doc-comment for tuning history
-    let (nodes_p1, tets_p1) = build_p1_mesh(&grid);
+    let grid = kg_p2_column_grid(); // nx=ny=2, nz=32, lz=40 — see its doc for the measured errors
+    let (nodes_p1, tets_p1) = grid.p1_mesh();
     let (nodes_p2, tets_p2) = promote_tets_to_p2(&nodes_p1, &tets_p1);
 
     // ---- 2. Material (ν=0 for clean Euler formula, matching P1 kernel test) -
@@ -455,9 +380,9 @@ fn p2_convergence_probe() {
     };
 
     for &nz in &[8usize, 16, 32, 48] {
-        let grid = P2ColumnGrid { nx: 2, ny: 2, nz, lx: 1.0, ly: 1.0, lz: 10.0 };
+        let grid = BrickGrid { nx: 2, ny: 2, nz, lx: 1.0, ly: 1.0, lz: 10.0 };
 
-        let (nodes_p1, tets_p1) = build_p1_mesh(&grid);
+        let (nodes_p1, tets_p1) = grid.p1_mesh();
         let (nodes_p2, tets_p2) = promote_tets_to_p2(&nodes_p1, &tets_p1);
 
         let (free_map, n_free) = build_pin_pin_free_dof_map_p2(&grid, &nodes_p2);
@@ -511,9 +436,9 @@ fn p2_convergence_probe() {
 
 /// Cross-section convergence probe for P2 column (nx varies, nz=16 fixed).
 ///
-/// Since the nz probe showed constant 17% error regardless of axial refinement,
-/// the error must come from cross-section (nx, ny) resolution.
-/// This probe tests nx=ny in {1, 2, 3, 4, 6, 8} to establish the convergence rate.
+/// `p2_convergence_probe` refines the column along its axis; this one refines
+/// the cross-section, nx=ny in {1, 2, 3, 4, 6, 8}. In both, the error against
+/// the Euler-Bernoulli P_cr settles near 2.7% instead of vanishing.
 #[ignore = "probe: not part of regular CI; run manually to characterize convergence"]
 #[test]
 fn p2_cross_section_convergence_probe() {
@@ -527,8 +452,8 @@ fn p2_cross_section_convergence_probe() {
     let p_cr = PI.powi(2) * material.youngs_modulus * (lx * ly.powi(3) / 12.0).min(ly * lx.powi(3) / 12.0) / (lz * lz);
 
     for nxy in [1usize, 2, 3, 4, 6, 8] {
-        let grid = P2ColumnGrid { nx: nxy, ny: nxy, nz: 16, lx, ly, lz };
-        let (nodes_p1, tets_p1) = build_p1_mesh(&grid);
+        let grid = BrickGrid { nx: nxy, ny: nxy, nz: 16, lx, ly, lz };
+        let (nodes_p1, tets_p1) = grid.p1_mesh();
         let (nodes_p2, tets_p2) = promote_tets_to_p2(&nodes_p1, &tets_p1);
         let (free_map, n_free) = build_pin_pin_free_dof_map_p2(&grid, &nodes_p2);
         let phys = |tet: &[usize; 10]| -> [[f64; 3]; 10] {
@@ -555,8 +480,8 @@ fn p2_cross_section_convergence_probe() {
 
 /// Slenderness probe: test L=10,20,40,80 with same cross-section (1x1).
 ///
-/// Checks whether the 17% error is a 3D-vs-beam correction that vanishes
-/// as L/r increases. If error drops with L, use a longer column.
+/// The error against the Euler-Bernoulli P_cr falls about fourfold per doubling
+/// of L, as a 3D-vs-beam correction of O((r/L)²) does.
 #[ignore = "probe: slenderness dependence"]
 #[test]
 fn p2_slenderness_probe() {
@@ -569,8 +494,8 @@ fn p2_slenderness_probe() {
         let i_min = (lx * ly.powi(3) / 12.0).min(ly * lx.powi(3) / 12.0);
         let p_cr = PI.powi(2) * material.youngs_modulus * i_min / (lz * lz);
         let r = (i_min / (lx * ly)).sqrt();
-        let grid = P2ColumnGrid { nx: 2, ny: 2, nz, lx, ly, lz };
-        let (nodes_p1, tets_p1) = build_p1_mesh(&grid);
+        let grid = BrickGrid { nx: 2, ny: 2, nz, lx, ly, lz };
+        let (nodes_p1, tets_p1) = grid.p1_mesh();
         let (nodes_p2, tets_p2) = promote_tets_to_p2(&nodes_p1, &tets_p1);
         let (free_map, n_free) = build_pin_pin_free_dof_map_p2(&grid, &nodes_p2);
         let phys = |tet: &[usize; 10]| -> [[f64; 3]; 10] {

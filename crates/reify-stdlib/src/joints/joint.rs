@@ -10,7 +10,7 @@ use std::ops::Range;
 use reify_core::DimensionVector;
 use reify_ir::{JointKind, UnitVec3, Value, decode_direction, quaternion_is_finite};
 
-use crate::dynamics::spatial::SpatialVector6;
+use crate::dynamics::spatial::{SpatialTransform6, SpatialVector6, cross_m};
 use crate::geometry::compose_transforms;
 use crate::helpers::{mint_registry_free_instance, trig_input};
 use crate::loop_closure::length_component;
@@ -60,6 +60,14 @@ pub(crate) enum Joint {
         range_angle: Range<f64>,
         origin: Option<Value>,
     },
+}
+
+/// A joint's motion subspace S in the joint's moving frame, at one motion.
+pub(crate) struct MovingSubspace {
+    /// One `[ω; v]` column per motion DOF, in the joint's motion-value order.
+    pub(crate) columns: Vec<SpatialVector6>,
+    /// The rate of change of each column in the moving frame.
+    pub(crate) rates: Vec<SpatialVector6>,
 }
 
 /// The Map key of a joint's kind tag.
@@ -366,7 +374,7 @@ impl Joint {
         }
     }
 
-    fn origin(&self) -> Option<&Value> {
+    pub(crate) fn origin(&self) -> Option<&Value> {
         match self {
             Joint::Prismatic { origin, .. }
             | Joint::Revolute { origin, .. }
@@ -597,8 +605,12 @@ impl Joint {
     }
 
     /// The motion-subspace matrix S (Featherstone 2008 §5.1): one `[ω; v]`
-    /// column per motion DOF, in the joint's motion-value order. A coupling's
-    /// motion is derived from its parent, so it has no subspace of its own.
+    /// column per motion DOF, in the joint's motion-value order. Each column is
+    /// given in the frame it is fixed in: a planar joint's two translations run
+    /// along the axes of its base, and every other column is constant in the
+    /// moving frame ([`Joint::moving_subspace`] gives them all there). A
+    /// coupling's motion is derived from its parent, so it has no subspace of its
+    /// own.
     pub(crate) fn motion_subspace(&self) -> Result<Vec<SpatialVector6>, JointError> {
         let angular = |a: [f64; 3]| SpatialVector6::from_angular_linear(a, [0.0; 3]);
         let linear = |l: [f64; 3]| SpatialVector6::from_angular_linear([0.0; 3], l);
@@ -629,6 +641,30 @@ impl Joint {
                 angular([0.0, 0.0, 1.0]),
             ],
         })
+    }
+
+    /// The motion subspace in the joint's moving frame. `base_to_moving` is the
+    /// coordinate transform from the frame the motion starts from (the joint's
+    /// `origin`) to the moving frame, and `q_dot` holds one velocity per motion
+    /// DOF.
+    pub(crate) fn moving_subspace(
+        &self,
+        base_to_moving: &SpatialTransform6,
+        q_dot: &[f64],
+    ) -> Result<MovingSubspace, JointError> {
+        let mut columns = self.motion_subspace()?;
+        let mut rates = vec![SpatialVector6::zero(); columns.len()];
+        if let Joint::Planar { .. } = self {
+            // Seen from the moving frame, the base turns the other way and takes
+            // the two translation axes with it.
+            let mut base_turn = SpatialVector6::zero();
+            base_turn.axpy(-q_dot[2], &columns[2]);
+            for (column, rate) in columns.iter_mut().zip(&mut rates).take(2) {
+                *column = base_to_moving.apply(column);
+                *rate = cross_m(&base_turn, column);
+            }
+        }
+        Ok(MovingSubspace { columns, rates })
     }
 
     /// The joint's local analytic Jacobian columns (dpose/dq). They equal the

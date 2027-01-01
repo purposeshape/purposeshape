@@ -8,9 +8,9 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
-use reify_core::Type;
 use reify_core::overload::{type_carries_dim_param, type_carries_type_param};
 use reify_core::ty::{SelectorKind, TypeDiscriminants};
+use reify_core::{DefRef, ModulePath, Type};
 use strum::IntoEnumIterator;
 
 fn t(name: &str) -> Type {
@@ -80,7 +80,7 @@ fn trait_object(name: &str) -> Type {
 }
 
 fn enumeration(name: &str) -> Type {
-    Type::Enum(name.to_string())
+    Type::Enum(DefRef::new(ModulePath::single("test"), name))
 }
 
 #[test]

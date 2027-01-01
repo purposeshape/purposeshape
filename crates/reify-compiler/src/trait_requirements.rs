@@ -188,11 +188,12 @@ pub(crate) fn collect_all_requirements(
                     trait_name,
                     span,
                     |name, existing, existing_trait, new, new_trait| {
+                        let (existing, new) = Type::pair_names(existing, new);
                         (
                             format!(
-                                "conflicting trait requirements for '{}': \
-                                 trait '{}' requires {}, trait '{}' requires {}",
-                                name, existing_trait, existing, new_trait, new
+                                "conflicting trait requirements for '{name}': \
+                                 trait '{existing_trait}' requires {existing}, \
+                                 trait '{new_trait}' requires {new}"
                             ),
                             DiagnosticCode::ConflictingTraitRequirements,
                         )
@@ -472,11 +473,11 @@ pub(crate) fn collect_all_requirements(
                 if existing_type != &default_type && !structure_members.contains_key(name.as_str())
                 {
                     // Same (name, kind) + different type + not overridden → conflict
+                    let (existing, new) = Type::pair_names(existing_type, &default_type);
                     diagnostics.push(
                         Diagnostic::error(format!(
-                            "conflicting trait defaults for '{}': \
-                             trait '{}' has {}, trait '{}' has {}",
-                            name, existing_trait, existing_type, trait_name, default_type
+                            "conflicting trait defaults for '{name}': \
+                             trait '{existing_trait}' has {existing}, trait '{trait_name}' has {new}"
                         ))
                         .with_code(DiagnosticCode::ConflictingTraitDefaults)
                         .with_label(DiagnosticLabel::new(

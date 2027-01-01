@@ -21,7 +21,7 @@ use reify_eval_instances::{
     SettledBy, Side, SolveFailure, StoppedBy, SummaryAnswer, Totals, TrialStateAnswer,
     TrialVerdictAnswer, Writer,
 };
-use reify_eval_source::Sense;
+use reify_eval_source::{DefinitionList, Member, Sense, UnitId};
 use reify_ir::Value;
 
 use crate::compile_step::entry_file;
@@ -30,7 +30,7 @@ use crate::debug_mode::assert_quiet;
 use crate::decision_nodes::decision_node;
 use crate::evaluate_step::entry_kinds;
 use crate::ordered_answers::{candidates, mm};
-use crate::scenario_builders::{compiled, in_entry, path};
+use crate::scenario_builders::{BEAM, compiled, in_entry, path};
 use crate::solving::{Solving, load, solve_host, solve_kinds};
 
 fn member(name: &str) -> PathStep {
@@ -580,11 +580,6 @@ fn scenario_k3() {
     }
 }
 
-/// The definition of `solve-nesting/loop-between-solves-is-cycle`'s
-/// beams, whose `k` is decided from the `len` it is given.
-const BEAM: &str = "structure def Beam { param len : Length   param k : Length = auto   \
-                    constraint k == 100mm - len / 2 }\n";
-
 /// On `BEAM` and `model`, loaded at `root`, whose subs `a` and `b` are
 /// each given the other's `k`: each of the two solves answers "cycle", and
 /// the report at each names the ring of two, with `reads` the reads that
@@ -642,6 +637,112 @@ fn a_ring_half_in_braces_and_half_in_call_form_gives_one_report() {
         "Mix",
         &["len = self.b.k", "len: self.a.k"],
     );
+}
+
+/// Three beams, two of them written with one text: each report names that
+/// text once. The two arguments are two units, which a stored report names
+/// apart, so it is where the report is shown that the text is told to be
+/// one.
+#[test]
+fn two_arguments_written_alike_are_named_by_their_one_text_once() {
+    let source = format!(
+        "{BEAM}structure def Asm {{ sub a = Beam(len: self.b.k)   sub c = Beam(len: self.b.k)   \
+         sub b = Beam(len: self.a.k + self.c.k) }}\n"
+    );
+    let unknowns = ["Asm.a.k", "Asm.b.k", "Asm.c.k"];
+    let reports = asked_in_both_orders(
+        &source,
+        "Asm",
+        &solve_kinds(),
+        &Solving::listing_any(None),
+        &unknowns,
+        Host::report,
+    );
+    for (at, answer) in unknowns.iter().zip(&reports) {
+        let report = for_loop(answer)
+            .unwrap_or_else(|| panic!("{at}'s report node reports a loop, not {answer:?}"));
+        let named = |text: &str| {
+            report
+                .closing_reads
+                .iter()
+                .filter(|read| read.as_deref() == Some(text))
+                .count()
+        };
+        assert_eq!(named("len: self.b.k"), 1, "{at}: {report:?}");
+        assert_eq!(named("len: self.a.k + self.c.k"), 1, "{at}: {report:?}");
+        assert_eq!(report.closing_reads.len(), 2, "{at}: {report:?}");
+    }
+}
+
+/// The unit of the first argument of the sub `sub` of the entry definition
+/// `definition`.
+fn first_argument_unit(definitions: &DefinitionList, definition: &str, sub: &str) -> UnitId {
+    table_member(definitions, definition, sub).arguments[0]
+        .unit
+        .unwrap_or_else(|| panic!("the argument of `{definition}.{sub}` has a unit"))
+}
+
+/// The member `named` of the entry definition `definition`'s table.
+fn table_member<'d>(definitions: &'d DefinitionList, definition: &str, named: &str) -> &'d Member {
+    definitions
+        .get(&in_entry(definition))
+        .unwrap_or_else(|| panic!("the source defines `{definition}`"))
+        .members
+        .iter()
+        .find(|member| {
+            member
+                .name
+                .as_ref()
+                .is_some_and(|name| name.as_str() == named)
+        })
+        .unwrap_or_else(|| panic!("`{definition}` declares `{named}`"))
+}
+
+/// A problem lists the children two definitions write: `Mix`'s own, and the
+/// connector `Asm` writes in the braces of its sub `m`. An argument's unit
+/// is numbered among its own definition's, so the connector's and one of
+/// `Mix`'s are written alike with one number. The report finds the solve's
+/// own instance among those children by what was written for it, so that
+/// must say whose units it names.
+#[test]
+fn a_connector_written_in_braces_is_not_taken_for_a_sub_whose_unit_has_its_number() {
+    let source = format!(
+        "trait Shaft {{ param d : Length }}\n{BEAM}\
+         structure def Mix {{ sub a = Beam(len: self.b.k)   sub b = Beam(len: self.a.k)   \
+         port p : out Shaft {{ param d : Length = 1mm }}   \
+         port q : in Shaft {{ param d : Length = 1mm }} }}\n\
+         structure def Asm {{ sub m : Mix {{ connect p -> q : Beam {{ len = 1mm }} }} }}\n"
+    );
+    let definitions = compiled(&source);
+    let connector = table_member(&definitions, "Asm", "m")
+        .braces
+        .as_ref()
+        .and_then(|braces| {
+            braces
+                .iter()
+                .find_map(|member| member.connection.as_ref()?.connector.as_ref())
+        })
+        .and_then(|connector| connector.arguments[0].unit)
+        .expect("the connector's argument has a unit");
+    assert!(
+        ["a", "b"]
+            .map(|sub| first_argument_unit(&definitions, "Mix", sub))
+            .contains(&connector),
+        "the premise: the connector's argument is numbered as one of `Mix`'s: {connector:?}"
+    );
+
+    let unknowns = ["Asm.m.a.k", "Asm.m.b.k"];
+    let reports = asked_in_both_orders(
+        &source,
+        "Asm",
+        &solve_kinds(),
+        &Solving::listing_any(None),
+        &unknowns,
+        Host::report,
+    );
+    for (at, answer) in unknowns.iter().zip(&reports) {
+        assert_reports_ring_of_two(at, answer, "k", &["len: self.b.k", "len: self.a.k"]);
+    }
 }
 
 /// A sub given its own result is a ring of one solve: the report names

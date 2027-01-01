@@ -1010,11 +1010,10 @@ PYEOF
         # all -- it holds registry/ plus cargo's lock files, nothing else -- so
         # `cargo nextest` under it resolves ONLY because ~/.cargo/bin is on PATH
         # and cargo's subcommand lookup falls through from $CARGO_HOME/bin to
-        # PATH. (RUSTC_WRAPPER=sccache in verify_env resolves the same way.) If
-        # PATH ever loses ~/.cargo/bin, verify breaks confusingly at nextest
-        # rather than here, at the seam that caused it. Driven off the value
-        # PARSED from the yaml, never a second hardcoded copy, so the probe
-        # cannot silently test a path the config no longer names.
+        # PATH. If PATH ever loses ~/.cargo/bin, verify breaks confusingly at
+        # nextest rather than here, at the seam that caused it. Driven off the
+        # value PARSED from the yaml, never a second hardcoded copy, so the
+        # probe cannot silently test a path the config no longer names.
         _VERIFY_CARGO_HOME="$(_seam_check top_key_print verify_env CARGO_HOME || true)"
 
         if [ -z "$_VERIFY_CARGO_HOME" ]; then

@@ -512,6 +512,7 @@ pub(crate) fn build_rnea_links_for_sample(
             parent: if i == 0 { None } else { Some(i - 1) },
             parent_to_child: l.parent_to_child,
             subspace: l.subspace.clone(),
+            subspace_rate: vec![SpatialVector6::zero(); n_dof],
             mass: l.mass,
             com: l.com,
             inertia_about_com: l.inertia_about_com,

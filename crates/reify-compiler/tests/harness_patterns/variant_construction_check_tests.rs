@@ -12,7 +12,6 @@
 //! (reify-core/src/diagnostics.rs).
 
 use crate::common::compile_with_stdlib_helper;
-use reify_core::ty::Type;
 use reify_core::{DiagnosticCode, Severity};
 use reify_ir::{CompiledExpr, CompiledExprKind, Value, VariantPayload};
 use reify_test_support::{error_codes, get_let_expr_in};
@@ -202,7 +201,7 @@ fn valid_rect_construction_builds_enum_value() {
     let expr = get_let_expr_in(&module, "Widget", "outline");
     assert_eq!(
         expr.result_type,
-        Type::Enum("Shape".to_string()),
+        reify_test_support::test_enum_type("Shape"),
         "outline default should be typed Type::Enum(\"Shape\")"
     );
     match &expr.kind {
@@ -240,7 +239,10 @@ fn valid_circle_construction_builds_enum_value() {
     );
 
     let expr = get_let_expr_in(&module, "Widget", "outline");
-    assert_eq!(expr.result_type, Type::Enum("Shape".to_string()));
+    assert_eq!(
+        expr.result_type,
+        reify_test_support::test_enum_type("Shape")
+    );
     match &expr.kind {
         CompiledExprKind::Literal(Value::Enum {
             type_name,
@@ -300,7 +302,10 @@ fn clean_variant_ctor_payload(
         error_codes(&module)
     );
     let expr = get_let_expr_in(&module, "Widget", "outline");
-    assert_eq!(expr.result_type, Type::Enum("Shape".to_string()));
+    assert_eq!(
+        expr.result_type,
+        reify_test_support::test_enum_type("Shape")
+    );
     match &expr.kind {
         CompiledExprKind::VariantCtor {
             type_name,
@@ -371,7 +376,10 @@ fn non_literal_payload_still_type_checked() {
         error_codes(&module)
     );
     let expr = get_let_expr_in(&module, "Widget", "outline");
-    assert_eq!(expr.result_type, Type::Enum("Shape".to_string()));
+    assert_eq!(
+        expr.result_type,
+        reify_test_support::test_enum_type("Shape")
+    );
     assert!(
         matches!(expr.kind, CompiledExprKind::Literal(Value::Undef)),
         "a failed check yields the Undef placeholder, got {:?}",
@@ -398,7 +406,10 @@ fn bare_unit_variant_builds_empty_payload_enum_value() {
     );
 
     let expr = get_let_expr_in(&module, "Widget", "outline");
-    assert_eq!(expr.result_type, Type::Enum("Shape".to_string()));
+    assert_eq!(
+        expr.result_type,
+        reify_test_support::test_enum_type("Shape")
+    );
     match &expr.kind {
         CompiledExprKind::Literal(Value::Enum {
             type_name,

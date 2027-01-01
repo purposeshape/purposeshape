@@ -2,10 +2,11 @@
 //!
 //! Per PRD `docs/prds/v0_3/structural-analysis-fea.md` task #14, the
 //! Jacobi-CG warm state is "just `u_0` — preconditioner is trivial to
-//! recompute" (full direct-solve symbolic-factorization caching is
-//! explicitly out of scope for v0.3). This module owns the engine-
-//! integration surface (`OpaqueState` conversion) so the pure-numerics
-//! `solver.rs` stays free of `reify-types` dependency surface.
+//! recompute". The factor a direct solve keeps is
+//! [`crate::linear_solve::CachedFactor`] (PRD
+//! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C14). This module
+//! owns the engine-integration surface (`OpaqueState` conversion) so the
+//! pure-numerics `solver.rs` stays free of `reify-types` dependency surface.
 
 use std::sync::Arc;
 

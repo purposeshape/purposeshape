@@ -3,16 +3,14 @@
 //!
 //! Drives `examples/dynamics/pendulum_idyn.ri` through the full
 //! parse → `bootstrap_parse_and_compile_with_stdlib` → `Engine::build` pipeline and
-//! asserts the actuator torque holding a static single pendulum is
-//! `m·g·L·sin(30°) = 1·9.81·0.1·0.5 = 0.4905 N·m` within 1 µN·m.
+//! asserts the actuator torque holding a static single pendulum at θ = −30° is
+//! `m·g·L·sin(−30°) = 1·9.81·0.1·(−0.5) = −0.4905 N·m` within 1 µN·m.
 //!
-//! This is the task's sole stated user-observable signal. The numeric target
-//! is the same one validated at the pure-Rust core by
-//! `reify-stdlib/src/dynamics/rnea.rs::single_pendulum_static_gravity_torque`
-//! (mass=1, com=[0,0,−0.1], inertia=0, revolute +y, θ=−30° ⇒ 0.4905, <1e-6);
-//! here it is reproduced through the entire `.ri` surface
-//! (MassProperties-valued body solid → mechanism/body/revolute → snapshot/bind
-//! → `inverse_dynamics_at_snapshot`).
+//! This is the task's sole stated user-observable signal, through the entire
+//! `.ri` surface (MassProperties-valued body solid → mechanism/body/revolute →
+//! snapshot/bind → `inverse_dynamics_at_snapshot`). The mirror case, +30°, is
+//! checked at the pure-Rust core by
+//! `reify-stdlib/src/dynamics/rnea.rs::single_pendulum_static_gravity_torque`.
 //!
 //! Kernel-INDEPENDENT: `inverse_dynamics` derives mass from the body's
 //! MassProperties solid and needs no `GeometryKernel`, so a `MockGeometryKernel`
@@ -62,9 +60,9 @@ fn field<'a>(v: &'a Value, type_name: &str, member: &str) -> &'a Value {
 
 /// `inverse_dynamics_at_snapshot` on the static single pendulum yields a
 /// length-1 `List<JointForce>` whose revolute `ScalarTorque` magnitude equals
-/// the gravity-holding torque `m·g·L·sin(30°) = 0.4905 N·m` within 1 µN·m.
+/// the gravity-holding torque `m·g·L·sin(−30°) = −0.4905 N·m` within 1 µN·m.
 #[test]
-fn pendulum_idyn_static_gravity_torque_is_0_4905() {
+fn pendulum_idyn_static_gravity_torque_matches_closed_form() {
     let source = std::fs::read_to_string(example_path())
         .expect("examples/dynamics/pendulum_idyn.ri should exist (authored by step-12)");
 
@@ -99,7 +97,7 @@ fn pendulum_idyn_static_gravity_torque_is_0_4905() {
     let value = field(&forces[0], "JointForce", "value");
     let torque = num(field(value, "ScalarTorque", "magnitude"));
 
-    let expected = 0.4905_f64; // m·g·L·sin(30°) = 1·9.81·0.1·0.5
+    let expected = -0.4905_f64; // m·g·L·sin(−30°) = 1·9.81·0.1·(−0.5)
     assert!(
         (torque - expected).abs() < 1e-6,
         "expected {expected} N·m holding the static pendulum, got {torque}"

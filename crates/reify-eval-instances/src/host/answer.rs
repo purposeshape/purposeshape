@@ -2,10 +2,11 @@
 //! engine type leaks into these.
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use reify_core::{DefinitionName, PathKey, PathName, PathStep};
-use reify_eval_core::{Erased, Value};
+use reify_eval_core::{Erased, InputKey, Value};
 use reify_eval_source::{Argument, MemberTable, Sense};
 use reify_expr::kleene::KBool;
 
@@ -33,7 +34,7 @@ use crate::problem::{
 use crate::rank_record::{PartRanks, RankRecord};
 use crate::solve_failure::SolveFailure;
 use crate::solve_reason::{Reason, StoppedBy};
-use crate::solve_results::{Planning, SolveReport, SolveResult};
+use crate::solve_results::{Planning, ReadSource, SolveReport, SolveResult};
 use crate::step_map;
 use crate::summary_result::{Group, SummaryResult};
 use crate::tolerance_class::ToleranceClass;
@@ -488,7 +489,8 @@ pub enum AnswerFailure {
     Fault(String),
 }
 
-/// The answer a value gives.
+/// The answer a value gives. A report node's is [`report_answer`]'s, since
+/// showing it takes the program's argument texts.
 pub(crate) fn of_value(value: &Erased) -> HostAnswer {
     let any: &dyn Any = value;
     if any.is::<PresentInstance>()
@@ -551,14 +553,6 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
                 .collect(),
             parts: result.parts.iter().map(part_ranks_answer).collect(),
         })
-    } else if let Some(report) = any.downcast_ref::<SolveReport>() {
-        HostAnswer::Report(ReportAnswer {
-            for_loop: report.for_loop.as_ref().map(|report| LoopReportAnswer {
-                solves: report.solves.clone(),
-                closing_reads: report.closing_reads.clone(),
-                auto_at: report.auto_at.clone(),
-            }),
-        })
     } else {
         HostAnswer::Internal(<Erased as Value>::type_name(value))
     }
@@ -600,6 +594,38 @@ pub(crate) fn measure_answer(measured: &Measured) -> MeasureAnswer {
                 KBool::Undef => ImpliedState::Undetermined,
             },
         },
+    }
+}
+
+/// The answer a report gives: each closing read by its source text, which
+/// `texts` holds for an argument by the input key of its unit, and a read
+/// of the writer by its path. A read whose source is not named, or whose
+/// argument has no text in `texts`, is shown as having none. Each text is
+/// shown once, where it is first: two arguments written alike are two
+/// sources, which the report names apart.
+pub(crate) fn report_answer(
+    report: &SolveReport,
+    texts: &BTreeMap<InputKey, Arc<str>>,
+) -> ReportAnswer {
+    let shown = |source: &ReadSource| match source {
+        ReadSource::Argument(unit) => texts.get(unit).map(|text| text.to_string()),
+        ReadSource::Writer(read) => Some(read.text()),
+    };
+    ReportAnswer {
+        for_loop: report.for_loop.as_ref().map(|report| {
+            let mut closing_reads = Vec::new();
+            for source in &report.closing_reads {
+                let text = source.as_ref().and_then(shown);
+                if !closing_reads.contains(&text) {
+                    closing_reads.push(text);
+                }
+            }
+            LoopReportAnswer {
+                solves: report.solves.clone(),
+                closing_reads,
+                auto_at: report.auto_at.clone(),
+            }
+        }),
     }
 }
 
@@ -851,17 +877,18 @@ fn typed_guard(guard: &GuardAt) -> Vec<PathStep> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use reify_core::{PathName, PathStep};
-    use reify_eval_core::Erased;
-    use reify_eval_source::Sense;
+    use reify_eval_core::{Erased, InputKey};
+    use reify_eval_source::{Sense, WriterRead};
     use reify_ir::Value;
 
     use super::{
         BestPointAnswer, DecisionAnswer, GroupAnswer, HostAnswer, InnerReasonAnswer,
         LoopReportAnswer, PartRanksAnswer, PlanningAnswer, ReasonAnswer, ReportAnswer, SolveAnswer,
-        TrialStateAnswer, TrialVerdictAnswer, of_value,
+        TrialStateAnswer, TrialVerdictAnswer, of_value, report_answer,
     };
     use crate::cause::Class;
     use crate::constraint_name::{ConstraintName, GuardName, Located, PlaceName, UnknownName};
@@ -869,7 +896,7 @@ mod tests {
     use crate::objective_line::{ObjectiveLine, Writer};
     use crate::rank_record::{PartRanks, RankDid, RankRecord};
     use crate::solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
-    use crate::solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};
+    use crate::solve_results::{Group, LoopReport, Planning, ReadSource, SolveReport, SolveResult};
     use crate::step_map;
     use crate::trial_verdict::{BestPoint, TrialState, TrialVerdict};
 
@@ -1255,28 +1282,104 @@ mod tests {
         );
     }
 
+    /// The key of the unit called `unit` in a test.
+    fn unit(unit: &str) -> InputKey {
+        InputKey::named(unit)
+    }
+
+    /// The texts of two arguments written alike and of one written in a
+    /// call.
+    fn texts() -> BTreeMap<InputKey, Arc<str>> {
+        [
+            ("a.len", "len = self.b.k"),
+            ("b.len", "len: self.a.k"),
+            ("c.len", "len = self.b.k"),
+        ]
+        .map(|(key, text)| (unit(key), Arc::from(text)))
+        .into()
+    }
+
+    /// The closing reads a report whose loop names `sources` is answered
+    /// with, given [`texts`].
+    fn shown(sources: Vec<Option<ReadSource>>) -> Vec<Option<String>> {
+        let report = SolveReport {
+            for_loop: Some(LoopReport {
+                solves: Vec::new(),
+                closing_reads: sources,
+                auto_at: Vec::new(),
+            }),
+        };
+        report_answer(&report, &texts())
+            .for_loop
+            .expect("the report names a loop")
+            .closing_reads
+    }
+
+    fn argument(key: &str) -> Option<ReadSource> {
+        Some(ReadSource::Argument(unit(key)))
+    }
+
     #[test]
-    fn a_report_is_answered_with_its_loop() {
+    fn a_report_is_answered_with_its_loop_and_each_read_s_text() {
         let report = SolveReport {
             for_loop: Some(LoopReport {
                 solves: vec![typed(&["a"]), typed(&["b"])],
-                closing_reads: vec![Some("len = self.b.k".to_string())],
+                closing_reads: vec![
+                    argument("a.len"),
+                    argument("b.len"),
+                    Some(ReadSource::Writer(WriterRead::own(name("span")))),
+                ],
                 auto_at: vec![typed(&["a", "k"]), typed(&["b", "k"])],
             }),
         };
         assert_eq!(
-            of_value(&report as &Erased),
-            HostAnswer::Report(ReportAnswer {
+            report_answer(&report, &texts()),
+            ReportAnswer {
                 for_loop: Some(LoopReportAnswer {
                     solves: vec![typed(&["a"]), typed(&["b"])],
-                    closing_reads: vec![Some("len = self.b.k".to_string())],
+                    closing_reads: vec![
+                        Some("len = self.b.k".to_string()),
+                        Some("len: self.a.k".to_string()),
+                        Some("span".to_string()),
+                    ],
                     auto_at: vec![typed(&["a", "k"]), typed(&["b", "k"])],
                 }),
-            })
+            }
         );
         assert_eq!(
-            of_value(&SolveReport { for_loop: None } as &Erased),
-            HostAnswer::Report(ReportAnswer { for_loop: None })
+            report_answer(&SolveReport { for_loop: None }, &texts()),
+            ReportAnswer { for_loop: None }
+        );
+    }
+
+    /// Two arguments written alike are two units, which the stored report
+    /// names apart; their one text is shown once, where the first is.
+    #[test]
+    fn a_text_two_reads_share_is_shown_once() {
+        assert_eq!(
+            shown(vec![
+                argument("a.len"),
+                argument("b.len"),
+                argument("c.len")
+            ]),
+            [
+                Some("len = self.b.k".to_string()),
+                Some("len: self.a.k".to_string()),
+            ]
+        );
+    }
+
+    /// A read that names no source, and one whose unit has no recorded
+    /// text, are shown as having none, never by a stand-in.
+    #[test]
+    fn a_read_with_no_text_is_shown_as_having_none() {
+        assert_eq!(
+            shown(vec![argument("a.len"), None]),
+            [Some("len = self.b.k".to_string()), None]
+        );
+        assert_eq!(
+            shown(vec![argument("nowhere"), argument("a.len")]),
+            [None, Some("len = self.b.k".to_string())]
         );
     }
 }

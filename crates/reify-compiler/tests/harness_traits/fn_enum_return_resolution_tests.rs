@@ -115,7 +115,7 @@ fn t() -> Option<Color> { true }
         .unwrap_or_else(|| panic!("function 't' not found"));
     assert_eq!(
         t_fn.return_type,
-        Type::Option(Box::new(Type::Enum("Color".to_string()))),
+        Type::Option(Box::new(reify_test_support::test_enum_type("Color"))),
         "t's return type should resolve to Option<Enum(Color)>, got {:?}",
         t_fn.return_type
     );

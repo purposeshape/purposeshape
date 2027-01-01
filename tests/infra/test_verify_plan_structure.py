@@ -78,8 +78,15 @@ AMBIENT_LOADER_PATH = "/nonexistent/verify-plan-structure/ambient-loader-path"
 ORPHAN_AUDIT_VAR = "REIFY_REQUIRE_ORPHAN_AUDIT"
 # {name: (the hostile ambient value, the value verify exports over it for every role)}
 FORCED_EXPORTS = {"CARGO_INCREMENTAL": ("1", "0"), ORPHAN_AUDIT_VAR: ("0", "1")}
-HOSTILE_AMBIENT = {name: hostile for name, (hostile, _) in FORCED_EXPORTS.items()}
-STUB_ENV_NAMES = ("LD_LIBRARY_PATH", "DF_VERIFY_ROLE", "REIFY_NEXTEST_CLI_TEST_THREADS", *FORCED_EXPORTS)
+# Ambient names verify removes for every role, so no step's build goes through a compiler wrapper.
+DROPPED_WRAPPERS = ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER")
+HOSTILE_AMBIENT = {
+    **{name: hostile for name, (hostile, _) in FORCED_EXPORTS.items()},
+    **dict.fromkeys(DROPPED_WRAPPERS, "/nonexistent/verify-plan-structure/rustc-wrapper"),
+}
+STUB_ENV_NAMES = (
+    "LD_LIBRARY_PATH", "DF_VERIFY_ROLE", "REIFY_NEXTEST_CLI_TEST_THREADS", *FORCED_EXPORTS, *DROPPED_WRAPPERS,
+)
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 OTHER_BOOT = "00000000-0000-0000-0000-000000000000"
 JOBSERVER_VAR = "CARGO_MAKEFLAGS"
@@ -305,15 +312,19 @@ class TestSelectiveInfraSteps(unittest.TestCase):
                 self.assertTrue(step["render"].startswith(LD_SCRUB), step["render"])
 
 
-def gui_project(records: list[dict]) -> dict:
-    """The plan's one gui node project: the NodeProject command whose dir is gui."""
+def node_project(records: list[dict], directory: str) -> dict:
+    """The plan's one node project in `directory`: the NodeProject command whose dir it is."""
     (project,) = [
         node
         for step in plan_steps(records)
         for node in command_nodes(step["command"])
-        if node["type"] == "NodeProject" and node["dir"] == "gui"
+        if node["type"] == "NodeProject" and node["dir"] == directory
     ]
     return project
+
+
+def gui_project(records: list[dict]) -> dict:
+    return node_project(records, "gui")
 
 
 def gui_run(records: list[dict]) -> str:
@@ -344,7 +355,8 @@ def eligible_retry(scratch: Path) -> dict[str, str]:
 
 class TestGuiVitestArm(unittest.TestCase):
     """The gui project runs vitest through scripts/gui-vitest-run.sh alone, inside its 15-minute
-    wall; REIFY_GUI_RETRY_SPECS narrows that runner, or is rejected loudly (PRD D9).
+    wall; REIFY_GUI_RETRY_SPECS narrows that runner, or is rejected loudly (PRD D9). The sidecar
+    project runs its own suite, which those gui-relative specs never narrow.
 
     The 15 minutes are kept on purpose: the measured basis is docs/notes/verify-pipeline-knobs.md,
     "GUI worker-RPC starvation marker & bounded retry"."""
@@ -371,13 +383,13 @@ class TestGuiVitestArm(unittest.TestCase):
     def test_the_full_suite_arm_runs_the_runner(self):
         records = self.records("full")
         self.assertEqual(gui_run(records), GUI_FULL_SUITE)
-        npm_tests = [
-            text
-            for step in plan_steps(records)
-            for node in command_nodes(step["command"]) if node["type"] == "NodeProject"
-            for text in node["commands"] if text.startswith("npm test")
-        ]
-        self.assertEqual(npm_tests, [], "a node project runs vitest around the runner")
+        npm_tests = [text for text in gui_project(records)["commands"] if text.startswith("npm test")]
+        self.assertEqual(npm_tests, [], "the gui project runs vitest around the runner")
+
+    def test_the_sidecar_suite_runs_in_full_whatever_the_gui_specs(self):
+        for name in self.plans:
+            with self.subTest(name):
+                self.assertEqual(node_project(self.records(name), "gui/sidecar")["commands"][-1], "npm test")
 
     def test_the_gui_block_keeps_its_fifteen_minute_wall(self):
         self.assertEqual(gui_project(self.records("full"))["minutes"], 15)
@@ -903,6 +915,14 @@ class TestStepEnvironment(unittest.TestCase):
 
     def test_cargo_steps_run_with_the_orphan_audit_required(self):
         self.assert_cargo_steps_see_the_forced_export(ORPHAN_AUDIT_VAR)
+
+    def test_cargo_steps_run_without_a_compiler_wrapper(self):
+        for side, run in self.runs.items():
+            for name in DROPPED_WRAPPERS:
+                with self.subTest(side=side, name=name):
+                    seen = stub_values(run, name, {"cargo"})
+                    self.assertTrue(seen, "non-vacuity: a cargo step ran")
+                    self.assertEqual(set(seen), {None}, f"the ambient {name} does not reach a cargo step")
 
     def test_the_test_region_holds_its_slot_through_the_semaphore_lib(self):
         for side, run in self.runs.items():

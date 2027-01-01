@@ -187,7 +187,8 @@ impl OpenVdbKernel {
     ///
     /// # Returns
     ///
-    /// - `Ok(Mesh)` with `normals: None` (marching cubes does not produce normals).
+    /// - `Ok(Mesh)` whose triangles wind outward, with `normals: None` (marching
+    ///   cubes does not produce normals).
     /// - `Err(GeometryError::OperationFailed(_))` if `opts.iso_level` is not
     ///   finite (NaN / Inf).
     /// - `Err(GeometryError::OperationFailed(_))` if `handle` is a live mesh

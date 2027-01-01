@@ -257,7 +257,7 @@ mod tests {
             D::Int => NonDatum(Type::Int),
             D::String => NonDatum(Type::String),
             D::Scalar => NonDatum(Type::length()),
-            D::Enum => NonDatum(Type::Enum("E".to_string())),
+            D::Enum => NonDatum(reify_test_support::test_enum_type("E")),
             D::List => NonDatum(Type::List(Box::new(Type::Axis))),
             D::Set => NonDatum(Type::Set(Box::new(Type::Axis))),
             D::Map => NonDatum(Type::Map(Box::new(Type::String), Box::new(Type::Axis))),

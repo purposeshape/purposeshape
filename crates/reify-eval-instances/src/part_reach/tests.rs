@@ -38,10 +38,15 @@ fn name(text: &str) -> PathName {
     PathName::new(text).expect("an identifier")
 }
 
-/// The relation the host answers with the problem at `path`, the root
-/// `root` loaded with no solve kind.
+/// The relation the host answers with the problem at `path` of [`MODELS`].
 fn relation(root: &str, path: &str) -> ProblemRelation {
-    let definitions = compiled(MODELS);
+    relation_in(MODELS, root, path)
+}
+
+/// The relation the host answers with the problem at `path`, the root
+/// `root` of `source` loaded with no solve kind.
+fn relation_in(source: &str, root: &str, path: &str) -> ProblemRelation {
+    let definitions = compiled(source);
     let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
@@ -241,22 +246,9 @@ const OBJECTIVES: &str = "structure def BeamL { param len : Length   constraint 
      structure def AsmW { sub a : BeamW { len = auto   w = 4mm } }\n";
 
 /// The relation the host answers with the problem at `path` of
-/// `OBJECTIVES`, the root `root` loaded with no solve kind.
+/// [`OBJECTIVES`].
 fn objectives_relation(root: &str, path: &str) -> ProblemRelation {
-    let mut host = Host::debugging();
-    let loaded = host.load(
-        &compiled(OBJECTIVES),
-        &MemberKinds::built(),
-        &[in_entry(root)],
-        &Settings::default(),
-    );
-    let at: InstancePath = path
-        .parse()
-        .unwrap_or_else(|error| panic!("{path} is a path: {error}"));
-    match host.answer(&loaded, &at) {
-        Ok(HostAnswer::Problem(answer)) => answer.relation,
-        other => panic!("the host answers a problem at {path}: {other:?}"),
-    }
+    relation_in(OBJECTIVES, root, path)
 }
 
 /// A part reaching an instance through an argument reads directly an
@@ -372,6 +364,124 @@ fn an_unknown_held_deeper_counts_for_where_it_cannot_tell_it_counts() {
     );
 }
 
+/// `Beam`, which decides its own `k` from its `len`; objectives that read
+/// what they are given, one and two subs down; and an objective that reads
+/// both it is given (introduced by #13160).
+const BELOW_A_SOLVE: &str = "structure def Beam { param len : Length   \
+     param k : Length = auto   constraint k >= 0mm   constraint k <= len   minimize k }\n\
+     structure def Flat { param t : Length = 5mm   minimize min(t, 5mm) }\n\
+     structure def Mid { sub leaf : Flat }\n\
+     structure def Plain { param t : Length = 1mm }\n\
+     structure def Both { param s : Length = 1mm   param t : Length = 1mm   minimize s + t }\n";
+
+/// Of the unknowns `part` of `Top`, in [`BELOW_A_SOLVE`] and `written`,
+/// those the first objective of the instance `below` names, one sub at a
+/// time from `Top`, is read directly by; asserts that the part uses that
+/// objective there, so that what is not read directly is used and read only
+/// through another solve's answer.
+fn read_directly_below(written: &str, part: &[&str], below: &[&str]) -> Vec<UnknownName> {
+    let source = format!("{BELOW_A_SOLVE}{written}\n");
+    let at = |depth: usize| {
+        let instance = [&["Top"], &below[..depth]].concat().join(".");
+        relation_in(&source, "Top", &format!("{instance}/problem"))
+    };
+    let part: Vec<UnknownName> = part.iter().map(|text| unknown(text)).collect();
+    let mut reach = PartReach::of_part(&part);
+    let mut direct = DirectReach::of_part(&part);
+    for (depth, sub) in below.iter().enumerate() {
+        let steps = [PathStep::Member(name(sub))];
+        let relation = at(depth);
+        let found = reach.below(&RelationIndex::of(&relation));
+        reach = reach_at(&reach, &found, &steps)
+            .unwrap_or_else(|| panic!("the part reaches `{sub}` in {written}: {found:#?}"));
+        direct = direct.below(&relation).at(&steps);
+    }
+    let relation = at(below.len());
+    assert_eq!(
+        reach.uses(&RelationIndex::of(&relation)).first(),
+        Some(&(0, 0)),
+        "the part uses the objective of {below:?} in {written}"
+    );
+    direct.read_directly_by(&relation.objectives[0])
+}
+
+/// An objective any number of levels below is read directly only by what
+/// reaches it past no solve: by name and by path, through an input of the
+/// instance between, and by a name its braces read. Each pair is one
+/// objective given the unknown itself and given what a solve decides from
+/// it.
+#[test]
+fn an_objective_below_is_read_directly_only_by_what_reaches_it_past_no_solve() {
+    let u = "let u : Length = auto";
+    let inner = |rest: &str| {
+        format!(
+            "structure def Inner {{ param v : Length = 20mm   sub a : Beam {{ len = self.v }}   \
+             {rest} }}\nstructure def Top {{ {u}   sub o : Inner {{ v = self.u }} }}"
+        )
+    };
+    let beside = |rest: &str| {
+        format!("structure def Top {{ {u}   sub a : Beam {{ len = self.u }}   {rest} }}")
+    };
+    let braces = |read: &str| {
+        format!(
+            "let w = self.a.k   sub p : Plain {{ constraint t >= self.{read} - 200mm   \
+             minimize min(self.{read}, 5mm) }}"
+        )
+    };
+    for (directly, through_a_solve, below) in [
+        (
+            inner("sub p : Flat { t = self.v }"),
+            inner("sub p : Flat { t = self.a.k }"),
+            &["o", "p"][..],
+        ),
+        (
+            beside("sub m : Mid { leaf.t = self.u }"),
+            beside("sub m : Mid { leaf.t = self.a.k }"),
+            &["m", "leaf"],
+        ),
+        (
+            inner("sub m : Mid { leaf.t = self.v }"),
+            inner("sub m : Mid { leaf.t = self.a.k }"),
+            &["o", "m", "leaf"],
+        ),
+        (inner(&braces("v")), inner(&braces("w")), &["o", "p"]),
+    ] {
+        assert_eq!(
+            read_directly_below(&directly, &["u"], below),
+            [unknown("u")],
+            "{directly}"
+        );
+        assert_eq!(
+            read_directly_below(&through_a_solve, &["u"], below),
+            [],
+            "{through_a_solve}"
+        );
+    }
+}
+
+/// Two unknowns of one part stay apart where they reach one instance by
+/// different inputs: of an objective that reads both inputs, only the one
+/// whose value comes in past no solve reads it directly, whichever is
+/// listed first.
+#[test]
+fn each_unknown_of_a_part_reads_directly_by_its_own_route() {
+    let written = "structure def Top { let u : Length = auto   let b : Length = auto   \
+                   sub a : Beam { len = self.b }   sub p : Both { s = self.u   t = self.a.k } }";
+    for part in [["u", "b"], ["b", "u"]] {
+        assert_eq!(
+            read_directly_below(written, &part, &["p"]),
+            [unknown("u")],
+            "{part:?}"
+        );
+    }
+    let both = written.replace("self.a.k", "self.a.k + self.b");
+    assert_eq!(
+        read_directly_below(&both, &["u", "b"], &["p"]),
+        [unknown("u"), unknown("b")],
+        "by any one direct route, whatever other it has"
+    );
+}
+
 /// The steps `compose` takes over the relation of `shape` with `m` unknowns
 /// in its chain, given that relation and the chain's group.
 fn steps_of(shape: Wide, m: usize, compose: fn(&ProblemRelation, &[UnknownName])) -> u64 {
@@ -381,7 +491,7 @@ fn steps_of(shape: Wide, m: usize, compose: fn(&ProblemRelation, &[UnknownName])
 }
 
 fn each_unknown_below(relation: &ProblemRelation, group: &[UnknownName]) {
-    DirectReach::of_part(group).below(&RelationIndex::of(relation));
+    DirectReach::of_part(group).below(relation);
 }
 
 fn the_part_below(relation: &ProblemRelation, group: &[UnknownName]) {

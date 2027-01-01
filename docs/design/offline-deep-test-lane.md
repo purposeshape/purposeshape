@@ -179,7 +179,8 @@ tracking head:
   trigger; sccache already shares dependency rlibs cross-worktree, so the first cold bootstrap is
   cheap-ish and one-time (irrelevant for a background lane). *Correction, 2026-11-18:* only about two
   thirds of dependency rlibs hit at a new worktree path; see
-  `docs/notes/sccache-key-path-sensitivity.md`.
+  `docs/notes/sccache-key-path-sensitivity.md`. *2026-12-31:* since #13263 the lane builds uncached at its
+  real path and relies on its own `target/` staying warm (`docs/notes/host-sccache-retirement.md`).
 - **Disk is the only real cost — bound it by scope.** The lane runs *only* the `heavy` filterset, so
   its build is the **dependency cone of `reify-solver-elastic` + `reify-eval`**, not the full
   workspace (no clippy-all-targets, no gui-check, no ~745-bin sweep). That `target/` is a *fraction*

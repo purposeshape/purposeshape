@@ -7,7 +7,7 @@ import {
   NON_GUI_TEST_DIRECTORIES,
   SHARED_MODULES_PROJECT,
 } from './vitest-project-partition';
-import { verifyLanePool } from './vitest-verify-lane';
+import { STARVATION_TIMEOUTS, verifyLanePool } from './vitest-verify-lane';
 
 // Fork cap and teardownTimeout under verify (FM2, task 4856): see vitest-verify-lane.ts.
 const verifyLane = verifyLanePool(process.env.DF_VERIFY_ROLE);
@@ -40,16 +40,7 @@ const freshModulesProject: TestProjectInlineConfiguration = {
 export default defineConfig({
   plugins: [solidPlugin()],
   test: {
-    // Raised from vitest defaults (5 000 ms / 10 000 ms) to absorb the
-    // cargo-concurrency scheduling jitter that starves the Node event loop
-    // when cross-worktree cargo workers saturate the 32-token jobserver
-    // (esc-2915-17 / esc-3061-3, task 3185). These values replace the
-    // per-test overrides that were previously scattered across test files.
-    // hookTimeout raised from 30 000 to 90 000 to cover the viewport/index
-    // cold-import (~2.3 s normally, but can balloon to >30 s under heavy
-    // cross-worktree cargo load; esc-3061-3 class of jitter).
-    testTimeout: 15_000,
-    hookTimeout: 90_000,
+    ...STARVATION_TIMEOUTS,
     // ADDITIONAL to 'default', so human-readable output is unchanged. Registered
     // unconditionally rather than only under verify (vitest-verify-lane.ts): it
     // is inert unless the worker->host RPC starvation signature matches, and a

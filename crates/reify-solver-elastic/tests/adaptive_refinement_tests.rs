@@ -8,13 +8,14 @@
 //! control be exercised deterministically (the task's "stub indicator +
 //! refiner" strategy).
 
-use reify_ir::{ElementOrderTag, Mesh, VolumeConnectivity, VolumeMesh};
+use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
 use reify_kernel_gmsh::MeshingOptions;
 use reify_solver_elastic::volume_refine::RefineError;
 use reify_solver_elastic::{
     AdaptiveEstimate, AdaptiveProblem, BudgetReason, ConvergenceStatus, DORFLER_THETA,
     RefinementBudget, mark_dorfler, refine_marked_elements, run_adaptive_refinement,
 };
+use reify_test_support::mesh_fixtures::open_triangle_mesh;
 
 // ---------------------------------------------------------------------------
 // Configurable AdaptiveProblem stub
@@ -420,21 +421,14 @@ fn two_tet_bipyramid() -> VolumeMesh {
     }
 }
 
-/// Minimal placeholder surface. Never inspected: the length guard returns
-/// before any gmsh work touches the surface.
-fn dummy_surface() -> Mesh {
-    Mesh {
-        vertices: vec![0.0_f32; 9],
-        indices: vec![0, 1, 2],
-        normals: None,
-    }
-}
+// The surface the two tests below pass is never read: the guard under test
+// returns before any gmsh work.
 
 /// `current_sizes` of the wrong length must trip `SizeHintsLengthMismatch`
 /// before any gmsh remesh is attempted (so the test is build-agnostic).
 #[test]
 fn refine_marked_elements_rejects_wrong_length_current_sizes() {
-    let surface = dummy_surface();
+    let surface = open_triangle_mesh();
     let vm = two_tet_bipyramid(); // 2 elements
     let marked = [0usize]; // Dörfler-marked tet A
     let current_sizes = vec![1.0_f64]; // len 1 ≠ 2 elements ⇒ mismatch
@@ -457,7 +451,7 @@ fn refine_marked_elements_rejects_wrong_length_current_sizes() {
 /// `current_sizes[idx]` indexing inside `dorfler_size_hints` (also build-agnostic).
 #[test]
 fn refine_marked_elements_rejects_out_of_range_marked_index() {
-    let surface = dummy_surface();
+    let surface = open_triangle_mesh();
     let vm = two_tet_bipyramid(); // 2 elements
     let marked = [2usize]; // index 2 >= 2 elements ⇒ out of range
     let current_sizes = vec![1.0_f64, 1.0]; // correct length (2)

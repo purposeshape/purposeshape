@@ -24,6 +24,9 @@ The Reify standard library (`std.*`) provides domain-specific functionality.
 `sin`, `cos`, `tan` (take `Angle`)
 `asin`, `acos`, `atan`, `atan2` (return `Angle`)
 `dot`, `cross`, `normalize`, `magnitude`, `determinant`, `inverse`, `dir` (three dimensionless components, or a `Vector3<Dimensionless>`, to a unit `Direction`), `vector` (a `Direction` back to `Vector3<Dimensionless>`)
+`matrix`, `transpose`, `outer`
+
+**Matrix products** are written with `*`: `A * v` (matrix × vector, a vector) and `A * B` (matrix × matrix). Build an operand with `matrix([[1.0, 2.0], [3.0, 4.0]])`. Quantities multiply, and the left operand's column count must equal the right operand's row count (for a vector, its component count). `v * A` is not defined; write `transpose(A) * v`.
 
 ## Key Geometry Operations
 

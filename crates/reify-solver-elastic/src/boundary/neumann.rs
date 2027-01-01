@@ -19,7 +19,7 @@
 //!
 //! The DOF ordering is `f[3 * node_idx + axis]` for `axis ∈ {0, 1, 2}` —
 //! matching the `3 * conn[a] + α` mapping used by
-//! [`crate::assembly::assemble_global_stiffness`].
+//! [`crate::assembly::assemble_stiffness`].
 
 use crate::assembly::ElementOrder;
 use crate::elements::ReferenceElement;

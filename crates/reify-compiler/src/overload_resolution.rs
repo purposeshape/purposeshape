@@ -141,17 +141,67 @@ pub(crate) fn resolve_function_overload<'a>(
     }
 }
 
-/// Format a function signature for error messages: `name(T1, T2) -> Ret`.
-pub(crate) fn format_fn_signature(f: &CompiledFunction) -> String {
+/// Format a function signature for error messages: `name(T1, T2) -> Ret`, each
+/// type as `spell` writes it.
+fn format_fn_signature(f: &CompiledFunction, spell: fn(&Type) -> String) -> String {
+    let params: Vec<String> = f.params.iter().map(|(_, ty)| spell(ty)).collect();
     format!(
         "{}({}) -> {}",
         f.name,
-        f.params
-            .iter()
-            .map(|(_, t)| format!("{}", t))
-            .collect::<Vec<_>>()
-            .join(", "),
-        f.return_type
+        params.join(", "),
+        spell(&f.return_type)
+    )
+}
+
+/// A call of `name` with arguments of `arg_types`, and its `candidates`'
+/// signatures, as one diagnostic shows them. Two of the types may be two
+/// modules' same-named enums, so all of them are spelled together
+/// ([`Type::spelling_among`]).
+fn format_call_and_signatures(
+    name: &str,
+    arg_types: &[Type],
+    candidates: &[&CompiledFunction],
+) -> (String, String) {
+    let signature_types = candidates.iter().flat_map(|f| {
+        let params = f.params.iter().map(|(_, ty)| ty);
+        params.chain(std::iter::once(&f.return_type))
+    });
+    let named: Vec<&Type> = arg_types.iter().chain(signature_types).collect();
+    let spell = Type::spelling_among(&named);
+    let args: Vec<String> = arg_types.iter().map(spell).collect();
+    let signatures: Vec<String> = candidates
+        .iter()
+        .map(|f| format_fn_signature(f, spell))
+        .collect();
+    (
+        format!("{name}({})", args.join(", ")),
+        signatures.join(", "),
+    )
+}
+
+/// The message of the Error for a call of `name` with arguments of `arg_types`
+/// that none of `candidates` takes.
+pub(crate) fn no_matching_overload_message(
+    name: &str,
+    arg_types: &[Type],
+    candidates: &[&CompiledFunction],
+) -> String {
+    let (call, signatures) = format_call_and_signatures(name, arg_types, candidates);
+    format!("no matching overload for {call}, candidates: {signatures}")
+}
+
+/// The message of the Error for a call of `name` with arguments of `arg_types`
+/// that every one of `candidates` takes; `kind` is `function` or `static-fn`.
+pub(crate) fn ambiguous_call_message(
+    kind: &str,
+    name: &str,
+    arg_types: &[Type],
+    candidates: &[&CompiledFunction],
+) -> String {
+    let (call, signatures) = format_call_and_signatures(name, arg_types, candidates);
+    format!(
+        "ambiguous {kind} call: {} candidates match {call}: {signatures}",
+        candidates.len()
     )
 }
 

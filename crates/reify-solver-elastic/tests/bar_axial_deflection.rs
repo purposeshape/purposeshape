@@ -5,7 +5,7 @@
 //!
 //! A single bar element from `(0,0,0)` to `(L,0,0)` with `BarSection{E,A}` and
 //! pre-stress `N` (tension). Tangent stiffness assembled via
-//! `bar_tangent_stiffness` → `assemble_global_stiffness`. Node 0 is fully fixed
+//! `bar_tangent_stiffness` → `assemble_stiffness`. Node 0 is fully fixed
 //! (3 Dirichlet BCs, homogeneous). A load is applied at node 1.
 //!
 //! # Analytic solutions
@@ -21,10 +21,13 @@
 //! (method-bound: one-element bar is nodally exact for K_e; the prestressed-string
 //! stiffness `K_g = (N/L)·T` is also exact for a single linear bar).
 
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
+
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, BarSection, CgSolverOptions, DirichletBc, SolverMode,
-    apply_dirichlet_row_elimination, apply_point_load, assemble_global_stiffness,
-    bar_tangent_stiffness, solve_cg,
+    AssemblyElement, BarSection, CgSolverOptions, DirichletBc, SolverMode,
+    apply_dirichlet_row_elimination, apply_point_load, assemble_stiffness, bar_tangent_stiffness,
+    never_cancel, solve_cg,
 };
 use reify_solver_elastic::assembly::test_support::assert_close;
 
@@ -43,8 +46,9 @@ fn solve_single_bar(force: [f64; 3]) -> Vec<f64> {
     let kt = bar_tangent_stiffness(&nodes, &section, N_PRESTRESS);
 
     // Wrap in AssemblyElement and build the 6×6 global stiffness
-    let elem = AssemblyElement { id: 0, connectivity: &[0, 1], k_e: &kt };
-    let mut k_global = assemble_global_stiffness(2, &[elem], AssemblyMode::Deterministic);
+    let elem = AssemblyElement::new(0, &[0, 1], &kt);
+    let ControlFlow::Continue(mut k_global) =
+        assemble_stiffness(2, &[elem], NonZeroUsize::MIN, &mut never_cancel);
     let mut f = vec![0.0_f64; 6];
 
     // Apply tip load at node 1

@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use reify_core::{
-    ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan, Type,
+    ContentHash, DefRef, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan,
+    Type,
 };
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 
@@ -33,8 +34,9 @@ use crate::units::{
 /// type-directed ones (a `match` on a value of that type) read the whole table through
 /// [`Self::all_including_hidden`]. There is no `Deref` to a slice, so every read names
 /// which of the two it means. The hide set travels with the table it filters, so every
-/// reader that receives the table also receives the hide set; an imported trait's default
-/// code compiles against a [`Self::revealing`] copy (esc-5525-9).
+/// reader that receives the table also receives the hide set; text of another module that
+/// compiles here (an imported trait's default code, an imported constraint definition's
+/// predicates) compiles against a [`Self::with_home`] copy (esc-5525-9, esc-11339-2).
 ///
 /// `pub` because the scope-side seam `ModuleEnvView::enum_table` returns one and is
 /// implemented outside this crate; only [`Self::all_nameable_borrowed`] and
@@ -44,12 +46,14 @@ use crate::units::{
 pub struct EnumTable<'a> {
     defs: EnumDefs<'a>,
     hidden: HashSet<String>,
+    /// The enums whose names another module's enums took in [`Self::with_home`]:
+    /// no name reaches them, and [`Self::definition`] still does.
+    outranked: Vec<reify_ir::EnumDef>,
 }
 
 /// An [`EnumTable`]'s enums: owned by a module's compile, or borrowed from the
 /// caller of a seam that compiles one expression after it, so that seam copies
-/// nothing. Cloning either is cheap, so a [`EnumTable::revealing`] copy shares
-/// them.
+/// nothing. Cloning either is cheap.
 #[derive(Debug, Clone)]
 enum EnumDefs<'a> {
     Owned(Arc<[reify_ir::EnumDef]>),
@@ -68,6 +72,7 @@ impl EnumTable<'static> {
         EnumTable {
             defs: EnumDefs::Owned(defs.into()),
             hidden,
+            outranked: Vec::new(),
         }
     }
 
@@ -89,6 +94,7 @@ impl<'a> EnumTable<'a> {
         EnumTable {
             defs: EnumDefs::Borrowed(defs),
             hidden: HashSet::new(),
+            outranked: Vec::new(),
         }
     }
 
@@ -110,21 +116,75 @@ impl<'a> EnumTable<'a> {
         }
     }
 
-    /// The same table with `names` no longer hidden. A new value: `self` is unchanged.
-    pub(crate) fn revealing(&self, names: &HashSet<String>) -> EnumTable<'a> {
-        EnumTable {
-            defs: self.defs.clone(),
-            hidden: self.hidden.difference(names).cloned().collect(),
+    /// The enum `def` names, when this table holds it; an enum of another module
+    /// with that bare name is not it.
+    pub(crate) fn definition(&self, def: &DefRef) -> Option<&reify_ir::EnumDef> {
+        self.all_including_hidden()
+            .iter()
+            .chain(&self.outranked)
+            .find(|e| e.is(def))
+    }
+
+    /// The name a diagnostic here gives the enum `def`: bare, or with its module
+    /// where that bare name means another enum here (PRD
+    /// cross-module-lexical-scoping C-I6).
+    pub(crate) fn diagnostic_name(&self, def: &DefRef) -> String {
+        let bound = self
+            .nameable()
+            .find(|e| e.name == def.name)
+            .map_or_else(|| def.clone(), |e| e.def_ref());
+        DefRef::pair_names(def, &bound).0
+    }
+
+    /// The enum a brace-form head `variant { .. }` builds where no annotation
+    /// decides: the first nameable one that declares the variant. The one home
+    /// of that rule, which [`Self::with_home`] must ask rather than restate.
+    pub(crate) fn declaring(&self, variant: &str) -> Option<&reify_ir::EnumDef> {
+        self.nameable().find(|e| e.contains_variant(variant))
+    }
+
+    /// The table that text written in another module compiles against here:
+    /// every enum name `home`, that module's own table, binds means `home`'s
+    /// enum, and every variant one of `home`'s enums declares is built as
+    /// `home` builds it ([`Self::declaring`]; PRD
+    /// cross-module-lexical-scoping C-R4). Any other name keeps this table's
+    /// meaning. `None` when all of those already mean that here. A new value:
+    /// `self` is unchanged.
+    pub(crate) fn with_home(&self, home: &EnumTable<'_>) -> Option<EnumTable<'static>> {
+        let same = |here: Option<&reify_ir::EnumDef>, there: Option<&reify_ir::EnumDef>| {
+            here.zip(there).is_some_and(|(h, t)| h.is(&t.def_ref()))
+        };
+        let means_the_same_here = |e: &reify_ir::EnumDef| {
+            same(self.nameable().find(|h| h.name == e.name), Some(e))
+                && e.variants
+                    .iter()
+                    .all(|v| same(self.declaring(&v.name), home.declaring(&v.name)))
+        };
+        if home.nameable().all(means_the_same_here) {
+            return None;
         }
+        let mut defs: Vec<reify_ir::EnumDef> = home.nameable().cloned().collect();
+        let homes: HashSet<String> = defs.iter().map(|e| e.name.clone()).collect();
+        let (outranked, kept): (Vec<_>, Vec<_>) = self
+            .all_including_hidden()
+            .iter()
+            .cloned()
+            .partition(|e| homes.contains(&e.name));
+        defs.extend(kept);
+        Some(EnumTable {
+            defs: EnumDefs::Owned(defs.into()),
+            hidden: self.hidden.difference(&homes).cloned().collect(),
+            outranked,
+        })
     }
 }
 
 /// The enums a bare type name falls back to when it names no builtin, alias,
 /// structure or trait (task 2998): each [`EnumTable::nameable`] enum's name,
-/// mapped to its declared type params so a bare GENERIC name is held to
-/// R2(b)/R3 by [`resolve_argless_enum_annotation`].
+/// mapped to its definition and its declared type params, so a bare GENERIC
+/// name is held to R2(b)/R3 by [`resolve_argless_enum_annotation`].
 #[derive(Debug, Clone, Default)]
-pub(crate) struct EnumFallback(HashMap<String, Vec<reify_ir::TypeParam>>);
+pub(crate) struct EnumFallback(HashMap<String, (DefRef, Vec<reify_ir::TypeParam>)>);
 
 impl EnumFallback {
     /// The fallback over `table`'s nameable enums; a later same-named enum
@@ -133,7 +193,7 @@ impl EnumFallback {
         EnumFallback(
             table
                 .nameable()
-                .map(|e| (e.name.clone(), e.type_params.clone()))
+                .map(|e| (e.name.clone(), (e.def_ref(), e.type_params.clone())))
                 .collect(),
         )
     }
@@ -168,14 +228,15 @@ impl EnumFallback {
 /// bare-generic-enum arity rule to such a default instead (#5994).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EnumShadow {
-    names: HashSet<String>,
+    enums: HashMap<String, DefRef>,
     generic: HashSet<String>,
 }
 
 impl EnumShadow {
-    /// The shadow of `names`, of which the `generic` names are generic enums.
-    pub(crate) fn new(names: HashSet<String>, generic: HashSet<String>) -> Self {
-        EnumShadow { names, generic }
+    /// The shadow of `enums`, each name with the enum it means, of which the
+    /// `generic` names are generic enums.
+    pub(crate) fn new(enums: HashMap<String, DefRef>, generic: HashSet<String>) -> Self {
+        EnumShadow { enums, generic }
     }
 }
 
@@ -369,6 +430,19 @@ impl<'a> ResolutionCtx<'a> {
         self.with_type_params(type_params, &NO_NAMES)
     }
 
+    /// This context reading `entry`'s body: its alias names resolve in the
+    /// entry's body registry, and its enum names mean what they mean in the
+    /// module that wrote the body (PRD cross-module-lexical-scoping C-E10).
+    fn reading_body_of(&self, entry: &'a TypeAliasEntry) -> Self {
+        let ctx = self.with_aliases(entry.body_registry(self.aliases));
+        match entry.body_enums.as_deref() {
+            Some(enums) => ctx
+                .with_enum_fallback(&enums.fallback)
+                .with_enum_shadow(&enums.shadow),
+            None => ctx,
+        }
+    }
+
     /// This context with its alias names resolved in `aliases` instead.
     pub(crate) fn with_aliases<'b>(&self, aliases: &'b TypeAliasRegistry) -> ResolutionCtx<'b>
     where
@@ -408,7 +482,7 @@ impl<'a> ResolutionCtx<'a> {
     /// resolver override and conformance's shadowed-obligation check both ask
     /// through here, so both see the same set.
     pub(crate) fn is_shadowing_enum_name(&self, name: &str) -> bool {
-        self.shadow.names.contains(name)
+        self.shadow.enums.contains_key(name)
     }
 
     /// A frame for resolving `entry`'s body under this context, or `None` when
@@ -586,9 +660,9 @@ fn resolve_fallback_bare_enum(
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) -> Option<Type> {
-    let type_params = rctx.enum_fallback?.0.get(name)?;
+    let (def, type_params) = rctx.enum_fallback?.0.get(name)?;
     Some(resolve_argless_enum_annotation(
-        name,
+        def,
         type_params,
         diagnostics,
         span,
@@ -758,6 +832,18 @@ fn body_read_at_use_site(
     !type_params.is_empty() || resolved_type.is_none()
 }
 
+/// What a bare enum name means in one module's text: the enums it falls back
+/// to, and those that shadow a same-named structure.
+#[derive(Debug)]
+pub(crate) struct BodyEnums {
+    pub(crate) fallback: EnumFallback,
+    pub(crate) shadow: EnumShadow,
+}
+
+/// The [`BodyEnums`] of the module at a path, when its environment is known.
+pub(crate) type EnumsOfModule<'r> =
+    dyn Fn(&reify_core::ModulePath) -> Option<Arc<BodyEnums>> + 'r;
+
 /// Internal type alias entry — stored in the registry during compilation.
 ///
 /// For non-parameterized aliases, `resolved_type` holds the fully-resolved `Type`.
@@ -776,6 +862,10 @@ pub(crate) struct TypeAliasEntry {
     /// The defining module's alias bindings for `type_expr`, captured when the
     /// alias was exported (task 10297). See [`Self::body_registry`].
     pub(crate) body_scope: Option<Arc<TypeAliasRegistry>>,
+    /// What an enum name in `type_expr` means where it was written, for an
+    /// alias seeded from another module whose body names an enum of it. `None`
+    /// leaves it to the use site.
+    pub(crate) body_enums: Option<Arc<BodyEnums>>,
     pub(crate) is_pub: bool,
     pub(crate) span: SourceSpan,
     pub(crate) content_hash: ContentHash,
@@ -851,12 +941,20 @@ impl TypeAliasEntry {
     /// case: an already-resolved non-parametric alias still skips the deep
     /// clone, because it resolves via `resolved_type` and no path reads its
     /// body. Only the parametric and the still-unresolved entries pay for it.
-    pub(crate) fn from_compiled_for_prelude(cta: &CompiledTypeAlias) -> TypeAliasEntry {
+    ///
+    /// `enums_of` answers what an enum name means in a module's own text; the
+    /// entry of an alias whose body is read at a use site keeps the answer for
+    /// the alias's module, and so does each member of its body scope.
+    pub(crate) fn from_compiled_for_prelude(
+        cta: &CompiledTypeAlias,
+        enums_of: &EnumsOfModule<'_>,
+    ) -> TypeAliasEntry {
+        let body_read = body_read_at_use_site(&cta.type_params, cta.resolved_type.as_ref());
         TypeAliasEntry {
             name: cta.name.clone(),
             resolved_type: cta.resolved_type.clone(),
             type_params: cta.type_params.clone(),
-            type_expr: if body_read_at_use_site(&cta.type_params, cta.resolved_type.as_ref()) {
+            type_expr: if body_read {
                 cta.type_expr.clone()
             } else {
                 None
@@ -864,7 +962,16 @@ impl TypeAliasEntry {
             body_scope: cta
                 .body_scope
                 .as_deref()
-                .map(|scope| Arc::new(TypeAliasRegistry::from_scope(scope))),
+                .map(|scope| Arc::new(TypeAliasRegistry::from_scope(scope, enums_of))),
+            body_enums: cta
+                .type_expr
+                .as_ref()
+                .filter(|_| body_read)
+                .and_then(|body| {
+                    let names = collect_type_expr_names(body);
+                    enums_of(&cta.module)
+                        .filter(|enums| names.iter().any(|n| enums.fallback.0.contains_key(n)))
+                }),
             is_pub: cta.is_pub,
             span: cta.span,
             content_hash: cta.content_hash,
@@ -1049,10 +1156,13 @@ impl TypeAliasRegistry {
     }
 
     /// A body scope's registry: every member registered as a plain entry.
-    fn from_scope(scope: &[CompiledTypeAlias]) -> TypeAliasRegistry {
+    fn from_scope(
+        scope: &[CompiledTypeAlias],
+        enums_of: &EnumsOfModule<'_>,
+    ) -> TypeAliasRegistry {
         let mut registry = TypeAliasRegistry::new();
         for member in scope {
-            let _ = registry.register(TypeAliasEntry::from_compiled_for_prelude(member));
+            let _ = registry.register(TypeAliasEntry::from_compiled_for_prelude(member, enums_of));
         }
         registry
     }
@@ -2067,37 +2177,36 @@ pub(crate) fn resolve_qualified_assoc_type(
 ///
 /// This function performs an O(N) scan over `enum_defs` on every call.
 /// In tight loops iterating over many type expressions (e.g. `check_trait_conformance`'s
-/// `structure_members` filter_map), callers should instead build a `HashSet<&str>` once
-/// before the loop and use `set.contains(name).then(|| Type::Enum(name.to_string()))`
+/// `structure_members` filter_map), callers should instead build a map from each name
+/// to its `EnumDef` once before the loop and take `Type::Enum(enum_def.def_ref())` from it
 /// directly — the same lookup but O(1) per call.  This helper remains the right choice
 /// at callsites that resolve a single name.
 pub(crate) fn resolve_enum_type(name: &str, enum_defs: &EnumTable) -> Option<Type> {
-    if enum_defs.nameable().any(|e| e.name == name) {
-        Some(Type::Enum(name.to_string()))
-    } else {
-        None
-    }
+    enum_defs
+        .nameable()
+        .find(|e| e.name == name)
+        .map(|e| Type::Enum(e.def_ref()))
 }
 
-/// The enum `name` under the binding `sigma`: the plain `Type::Enum` when the
+/// The enum `def` under the binding `sigma`: the plain `Type::Enum` when the
 /// enum declares no type parameters, its `Type::Applied` otherwise.
-fn enum_type(name: &str, sigma: &Sigma) -> Type {
+fn enum_type(def: &DefRef, sigma: &Sigma) -> Type {
     if sigma.args().is_empty() {
-        Type::Enum(name.to_string())
+        Type::Enum(def.clone())
     } else {
         Type::Applied {
-            name: name.to_string(),
+            name: def.name.clone(),
             args: sigma.args().to_vec(),
         }
     }
 }
 
-/// The enum `name` with `args` bound against its declared `type_params` by
+/// The enum `def` with `args` bound against its declared `type_params` by
 /// `type_args::bind_type_args` (task 9358 α₁): [`enum_type`] of the binding
 /// (padded with the trailing defaults), or the one coded arity error pushed and
 /// `Type::Error`, never an erased `Type::Enum`.
 fn bind_enum_annotation(
-    name: &str,
+    def: &DefRef,
     type_params: &[reify_ir::TypeParam],
     args: Vec<Type>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -2105,10 +2214,10 @@ fn bind_enum_annotation(
 ) -> Type {
     let ctor = TypeCtor {
         kind: TypeCtorKind::Enum,
-        name,
+        name: &def.name,
     };
     match bind_type_args(TypeArity::Declared(type_params), args, ctor, span) {
-        Ok(sigma) => enum_type(name, &sigma),
+        Ok(sigma) => enum_type(def, &sigma),
         Err(diagnostic) => {
             diagnostics.push(diagnostic);
             Type::Error
@@ -2118,20 +2227,20 @@ fn bind_enum_annotation(
 
 /// Resolve an enum annotation written with no type arguments.
 ///
-/// A non-generic enum is `Type::Enum(name)`. A generic enum is filled from its
+/// A non-generic enum is `Type::Enum(def)`. A generic enum is filled from its
 /// declared defaults when every type parameter has one, and is otherwise the
 /// coded arity error and `Type::Error` (docs/prds/v0_6/generic-enum-type-arg-retention.md
 /// §6 R2(b), R3). The one binder decides both (task 9358 α₁).
 pub(crate) fn resolve_argless_enum_annotation(
-    name: &str,
+    def: &DefRef,
     type_params: &[reify_ir::TypeParam],
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) -> Type {
-    bind_enum_annotation(name, type_params, Vec::new(), diagnostics, span)
+    bind_enum_annotation(def, type_params, Vec::new(), diagnostics, span)
 }
 
-/// Resolve the enum annotation `name<type_args>` against the enum's declared
+/// Resolve the enum annotation `def<type_args>` against the enum's declared
 /// `type_params`, for a caller that found the enum itself (the conformance
 /// checker, whose enum read includes hidden enums).
 ///
@@ -2140,7 +2249,7 @@ pub(crate) fn resolve_argless_enum_annotation(
 /// bound by [`bind_enum_annotation`]: the padded enum type, or the coded arity
 /// error and `Type::Error`. No arguments is [`resolve_argless_enum_annotation`].
 pub(crate) fn resolve_enum_type_with_args(
-    name: &str,
+    def: &DefRef,
     type_params: &[reify_ir::TypeParam],
     type_args: &[reify_ast::TypeExpr],
     rctx: &ResolutionCtx,
@@ -2152,7 +2261,7 @@ pub(crate) fn resolve_enum_type_with_args(
         .iter()
         .map(|arg_expr| resolve_type_expr(arg_expr, &arg_ctx, diagnostics).unwrap_or(Type::Error))
         .collect();
-    bind_enum_annotation(name, type_params, args, diagnostics, span)
+    bind_enum_annotation(def, type_params, args, diagnostics, span)
 }
 
 /// Controls whether [`resolve_type_alias_expr`] propagates inner-arg
@@ -2520,15 +2629,20 @@ fn combine_dimensions(
     }
 }
 
-/// Whether `name<type_args>` is a bare name in the module's enum shadow set:
-/// the membership half of step 4 of [`resolve_entity_name_with_shadowing`],
-/// whose doc says why each conjunct exists.
-fn names_shadowing_enum(
+/// The enum `name<type_args>` means when it is a bare name in the module's enum
+/// shadow: the membership half of step 4 of
+/// [`resolve_entity_name_with_shadowing`], whose doc says why each conjunct
+/// exists.
+fn bare_shadowing_enum<'a>(
     name: &str,
     type_args: &[reify_ast::TypeExpr],
-    rctx: &ResolutionCtx,
-) -> bool {
-    type_args.is_empty() && rctx.is_shadowing_enum_name(name)
+    rctx: &ResolutionCtx<'a>,
+) -> Option<&'a DefRef> {
+    if type_args.is_empty() {
+        rctx.shadow.enums.get(name)
+    } else {
+        None
+    }
 }
 
 /// Resolve a type NAME against all four entity namespaces, applying the
@@ -2746,8 +2860,14 @@ fn resolve_entity_name_with_shadowing(
             .iter()
             .map(|arg_expr| resolve_type_expr(arg_expr, rctx, diagnostics).unwrap_or(Type::Error))
             .collect();
-        let params = ctor_type_params(entry, rctx);
-        return Some(bind_enum_annotation(name, &params, args, diagnostics, span));
+        let params = ctor_type_params(&entry.type_params, rctx);
+        return Some(bind_enum_annotation(
+            &entry.def,
+            &params,
+            args,
+            diagnostics,
+            span,
+        ));
     }
 
     // Step 3a — a bare name given type arguments (task 9358 α₁, #7337, R9): a
@@ -2800,10 +2920,12 @@ fn resolve_entity_name_with_shadowing(
         _ => resolve_type_with_aliases(name, rctx),
     };
     if let Some(ty) = simple {
-        if matches!(ty, Type::StructureRef(_)) && names_shadowing_enum(name, type_args, rctx) {
+        if matches!(ty, Type::StructureRef(_))
+            && let Some(shadowing) = bare_shadowing_enum(name, type_args, rctx)
+        {
             return Some(
                 resolve_fallback_bare_enum(name, rctx, diagnostics, span)
-                    .unwrap_or_else(|| Type::Enum(name.to_string())),
+                    .unwrap_or_else(|| Type::Enum(shadowing.clone())),
             );
         }
         return Some(ty);
@@ -3075,6 +3197,7 @@ pub(crate) fn resolve_type_expr(
     //     scope its defining module captured on export, not in the caller's
     //     registry (#10354). Otherwise an importer's own alias named like one
     //     the body mentions, or like the entity it names, captures it. Its
+    //     ENUM names mean the defining module's enums (`body_enums`); its other
     //     ENTITY names still resolve here, at the use site. Pinned by
     //     `tests/harness_result_annotation/user_module_alias_import_tests.rs`.
     if type_args.is_empty()
@@ -3088,8 +3211,8 @@ pub(crate) fn resolve_type_expr(
         // The alias's own declaration scope — a top-level decl has neither a
         // type nor a dimension parameter in scope (see the third bullet above).
         let body_ctx = rctx
+            .reading_body_of(alias_entry)
             .entering(&frame)
-            .with_aliases(alias_entry.body_registry(rctx.aliases))
             .without_params();
         if let Some(ty) = resolve_type_expr(body, &body_ctx, &mut tmp_diags) {
             // Success: surface any diagnostics the body legitimately produced
@@ -3346,7 +3469,7 @@ pub(crate) fn resolve_parameterized_alias<'a>(
         return None;
     };
     let body_ctx = rctx
-        .with_aliases(alias_entry.body_registry(rctx.aliases()))
+        .reading_body_of(alias_entry)
         .with_bound(&sigma, use_span)
         .entering(&frame);
     resolve_type_expr(body, &body_ctx, diagnostics)
@@ -4140,6 +4263,7 @@ pub(crate) fn resolve_alias_dfs(
             type_params,
             type_expr: Some(decl.type_expr.clone()),
             body_scope: None,
+            body_enums: None,
             is_pub: decl.is_pub,
             span: decl.span,
             content_hash: decl.content_hash,
@@ -4186,6 +4310,7 @@ pub(crate) fn resolve_alias_dfs(
         type_params,
         type_expr: Some(decl.type_expr.clone()),
         body_scope: None,
+        body_enums: None,
         is_pub: decl.is_pub,
         span: decl.span,
         content_hash: decl.content_hash,
@@ -4217,10 +4342,11 @@ fn non_builtin_default(
     }
     let is_sibling = is_earlier_sibling || own_or_later.iter().any(|p| p.name == name);
     let is_generic_shadowing_enum = rctx.shadow.generic.contains(name);
-    if !is_sibling && !is_generic_shadowing_enum && names_shadowing_enum(name, type_args, rctx) {
-        Type::Enum(name.to_string())
-    } else {
-        Type::StructureRef(name.to_string())
+    match bare_shadowing_enum(name, type_args, rctx) {
+        Some(shadowing) if !is_sibling && !is_generic_shadowing_enum => {
+            Type::Enum(shadowing.clone())
+        }
+        _ => Type::StructureRef(name.to_string()),
     }
 }
 
@@ -5041,7 +5167,7 @@ mod tests {
         }]);
         assert_eq!(
             resolve_enum_type("Direction", &enum_defs),
-            Some(Type::Enum("Direction".to_string())),
+            Some(reify_test_support::test_enum_type("Direction")),
         );
     }
 
@@ -5299,6 +5425,7 @@ mod tests {
             type_params: vec![],
             type_expr: None,
             body_scope: None,
+            body_enums: None,
             is_pub: true,
             span: reify_core::SourceSpan::new(0, 0),
             content_hash: reify_core::ContentHash::of_str(name),
@@ -6251,7 +6378,7 @@ mod tests {
         ];
         let mut diagnostics = Vec::new();
         let ty = resolve_argless_enum_annotation(
-            "E",
+            &DefRef::new(reify_core::ModulePath::single("test"), "E"),
             &type_params,
             &mut diagnostics,
             reify_core::SourceSpan::new(0, 0),
@@ -6807,7 +6934,7 @@ mod tests {
     // non-`StructureRef` result. The shadow reaches the resolver as the
     // context's [`EnumShadow`] (#8643).
 
-    /// Build a `HashSet<String>` from string literals — used for the shadow set,
+    /// Build a `HashSet<String>` from string literals — used for the
     /// `structure_names`, `trait_names`, and `type_param_names` fixtures below.
     fn name_set(names: &[&str]) -> HashSet<String> {
         names.iter().map(|n| (*n).to_string()).collect()
@@ -6850,9 +6977,18 @@ mod tests {
         )
     }
 
+    /// The enums `names` of the module `test`, by name.
+    fn enums_named(names: &[&str]) -> HashMap<String, DefRef> {
+        let test = reify_core::ModulePath::single("test");
+        names
+            .iter()
+            .map(|n| ((*n).to_string(), DefRef::new(test.clone(), *n)))
+            .collect()
+    }
+
     /// An enum shadow of `names`, none of them generic.
     fn shadow_of(names: &[&str]) -> EnumShadow {
-        EnumShadow::new(name_set(names), HashSet::new())
+        EnumShadow::new(enums_named(names), HashSet::new())
     }
 
     /// Case 1 — the defect itself. With a context whose shadow holds
@@ -6876,7 +7012,7 @@ mod tests {
 
         assert_eq!(
             result,
-            Some(Type::Enum("Fit".to_string())),
+            Some(reify_test_support::test_enum_type("Fit")),
             "a module-local `enum Fit` must shadow the prelude `structure def Fit` \
              in a param position; got {result:?}"
         );
@@ -7090,7 +7226,7 @@ mod tests {
 
         assert_eq!(
             resolve(&child, "Inner"),
-            Some(Type::Enum("Inner".to_string())),
+            Some(reify_test_support::test_enum_type("Inner")),
             "the derived context's shadow must be live under it"
         );
         assert_eq!(
@@ -7101,7 +7237,7 @@ mod tests {
         );
         assert_eq!(
             resolve(&parent, "Outer"),
-            Some(Type::Enum("Outer".to_string())),
+            Some(reify_test_support::test_enum_type("Outer")),
             "deriving the child must leave the parent's shadow in place"
         );
         assert_eq!(
@@ -7145,18 +7281,48 @@ mod tests {
     }
 
     #[test]
-    fn enum_table_revealing_narrows_hide_set() {
+    fn enum_table_with_home_binds_the_homes_names() {
         let table = EnumTable::new(
-            vec![table_enum("A"), table_enum("B")],
-            HashSet::from(["B".to_string()]),
+            vec![table_enum("A"), table_enum("B"), table_enum("C")],
+            HashSet::from(["B".to_string(), "C".to_string()]),
         );
-        let revealed = table.revealing(&HashSet::from(["B".to_string()]));
+        let home_def = |name| reify_ir::EnumDef {
+            module: reify_core::ModulePath::single("home"),
+            ..table_enum(name)
+        };
+        let home = EnumTable::all_nameable(vec![home_def("A"), home_def("B")]);
+        let with_home = table.with_home(&home).expect("A and B mean other enums");
+        assert!(with_home.with_home(&home).is_none(), "already bound");
         assert_eq!(
-            names_of(revealed.nameable()),
-            vec!["A".to_string(), "B".to_string()]
+            with_home.nameable().map(|e| e.def_ref()).collect::<Vec<_>>(),
+            vec![home_def("A").def_ref(), home_def("B").def_ref()]
         );
+        // A type-directed read still finds the enum whose name the home took.
+        let own = table_enum("A").def_ref();
+        assert_eq!(with_home.definition(&own).map(|e| e.def_ref()), Some(own));
         // A value, not a mutation: the original still hides B.
         assert_eq!(names_of(table.nameable()), vec!["A".to_string()]);
+    }
+
+    /// Agreeing names are not enough: a brace-form head spells only its variant.
+    #[test]
+    fn enum_table_with_home_puts_the_homes_variants_first() {
+        let (a, b) = (table_enum("A"), table_enum("B"));
+        let home = EnumTable::all_nameable(vec![b.clone()]);
+        let table = EnumTable::all_nameable(vec![a.clone(), b.clone()]);
+        assert!(table.declaring("V").is_some_and(|e| e.is(&a.def_ref())));
+        let with_home = table.with_home(&home).expect("V is A's here, B's at home");
+        assert!(with_home.declaring("V").is_some_and(|e| e.is(&b.def_ref())));
+        assert_eq!(
+            names_of(with_home.nameable()),
+            vec!["B".to_string(), "A".to_string()]
+        );
+        assert!(with_home.with_home(&home).is_none(), "already bound");
+        // A hidden enum's variant is not nameable, so it takes nothing.
+        let hidden = EnumTable::new(vec![a, b.clone()], HashSet::from(["A".to_string()]));
+        assert!(hidden.declaring("V").is_some_and(|e| e.is(&b.def_ref())));
+        assert!(hidden.with_home(&home).is_none());
+        assert!(hidden.declaring("W").is_none());
     }
 
     #[test]
@@ -7338,7 +7504,9 @@ mod tests {
                 &ResolutionCtx::empty().with_enum_fallback(&fb),
                 &mut diags,
             ),
-            Some(Type::Option(Box::new(Type::Enum("Mode".to_string())))),
+            Some(Type::Option(Box::new(reify_test_support::test_enum_type(
+                "Mode"
+            )))),
         );
         assert!(diags.is_empty(), "no diagnostics expected, got: {diags:?}");
 
@@ -7383,9 +7551,10 @@ mod tests {
         // enum with no defaults: the binder's coded arity error, and the
         // poisoned `Type::Error` (task 9358 α₁), never the bare enum type.
         let mut expected_diags = Vec::new();
+        let pair = generic_table_enum("Pair", &["A", "B"]);
         let expected = resolve_argless_enum_annotation(
-            "Pair",
-            &generic_table_enum("Pair", &["A", "B"]).type_params,
+            &pair.def_ref(),
+            &pair.type_params,
             &mut expected_diags,
             reify_core::SourceSpan::new(0, 0),
         );
@@ -7428,7 +7597,7 @@ mod tests {
     /// type parameter outranks the shadow.
     #[test]
     fn provisional_type_params_generic_shadowing_default_keeps_structure_ref() {
-        let shadow = EnumShadow::new(name_set(&["G", "P"]), name_set(&["G"]));
+        let shadow = EnumShadow::new(enums_named(&["G", "P"]), name_set(&["G"]));
         let rctx = ResolutionCtx::empty().with_enum_shadow(&shadow);
         let defaults = |decls: &[reify_ast::TypeParamDecl]| {
             provisional_type_params(decls, &rctx)
@@ -7443,7 +7612,7 @@ mod tests {
                 type_param_decl("B", Some("G")),
             ]),
             vec![
-                Some(Type::Enum("P".to_string())),
+                Some(reify_test_support::test_enum_type("P")),
                 Some(Type::StructureRef("G".to_string())),
             ],
         );

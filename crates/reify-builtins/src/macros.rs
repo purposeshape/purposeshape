@@ -161,7 +161,7 @@ macro_rules! registry {
         ///
         /// Lazily built rather than a plain `static`: `ResultSpec::Const(Type)`
         /// holds heap-allocating values (`Type::Option(Box::new(..))`,
-        /// `Type::Enum(String)`, `Type::StructureRef(String)`), so the table is
+        /// `Type::Enum(DefRef)`, `Type::StructureRef(String)`), so the table is
         /// not const-constructible. Re-spelling `Const` as `Const(fn() -> Type)`
         /// would keep a pure `static` at the cost of silently amending the PRD
         /// §7.1 row shape, so lazy init is preferred over redefining the

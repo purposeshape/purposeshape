@@ -73,9 +73,9 @@ import std.kinematic
 //                                    E_DynamicsInertiaNotPSD.
 //
 // Body-frame convention: `com` and `inertia` are expressed in the body's own
-// frame — the frame its joint places it in — and the dynamics solver reads
-// them that way. MassProperties carries no frame of its own; a real body pose
-// would be a later widening (direction-typing D6).
+// frame — the frame that its joint and the pose given to `body()` place it in —
+// and the dynamics solver reads them that way. MassProperties carries no frame
+// of its own; that would be a later widening (direction-typing D6).
 //
 // Declarative constraint:
 //   `constraint mass >= 0kg` fires at ctor time via SIR-α
@@ -189,6 +189,9 @@ structure def CylForce : JointForceValue {
 
 // PlanarForce — planar-joint force (PRD §4.1, 3-DOF: x, y, Rz).
 // `components` carries [Fx, Fy, Tz]; arity validated by the η dispatcher.
+// They pair with the joint's three rates (see TrajectorySample): Fx and Fy act
+// along the joint's two axes, which do not turn with its angle, and Tz is the
+// moment about x cross y through the joint's moved origin.
 // List<Real> encoding rationale same as CylForce above.
 structure def PlanarForce : JointForceValue {
     param components : List<Real>
@@ -229,13 +232,22 @@ structure def JointForce {
 // (PRD §3.2):
 //
 //   t       : Time                — sample timestamp.
-//   values  : List<JointValue>   — per-joint positions.
+//   values  : List<JointValue>   — the joint position of each body.
 //   vels    : List<JointValue>   — per-joint velocities.
 //   accels  : List<JointValue>   — per-joint accelerations.
 //
-// All lists are caller-supplied (no defaults). Cross-list arity invariants
-// (values.count == vels.count == accels.count == num_joints) are owned by
-// the β/η evaluator once it sees all samples together.
+// `vels` and `accels` are the first and second time derivatives of the joint's
+// position components, one number per degree of freedom. A planar joint's x and
+// y run along its two axes, which do not turn with its angle, so their rates do
+// too. A spherical joint's three rates are its angular velocity and acceleration
+// along the axes of the turned frame.
+//
+// All lists are caller-supplied (no defaults). `values` has one entry per body of
+// the mechanism, in `body()` order: a body that closes a loop has its own entry,
+// although it repeats a joint. `vels` and `accels` have one entry per degree of
+// freedom of the spanning-tree joints, so a body that closes a loop adds none.
+// These arity invariants are owned by the β/η evaluator once it sees all samples
+// together.
 //
 // TODO(joint-value-type): `List<JointValue>` retargets to the kinematic- // ptodo:allow type-placeholder awaiting future type-system PRD
 // completion PRD's proper `JointValue` type when that PRD lands (see

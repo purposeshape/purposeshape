@@ -17,6 +17,7 @@ use reify_core::{
 };
 use reify_ir::{CellDependency, CompiledExpr, CompiledFunction, DeterminacyPredicateKind};
 
+use crate::argument_texts::{ArgumentTexts, argument_text};
 use crate::constructor_auto::ConstructorAuto;
 use crate::constructor_sites::ConstructorSites;
 use crate::definition_scope::DefinitionNames;
@@ -202,7 +203,10 @@ impl Units {
 }
 
 /// One argument a member writes: of a sub, for one of its definition's
-/// parameters, or of an applied constraint definition.
+/// parameters, or of an applied constraint definition. How it is spelled is
+/// no part of it: its source text is recorded beside the units, by its unit
+/// ([`ArgumentTexts`]), so an edit of spelling alone, or of a literal,
+/// changes no table (contract 3.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Argument {
     pub parameter: PathName,
@@ -226,14 +230,6 @@ pub struct Argument {
     /// be, where that is found before the tables are; a claim is solved as
     /// [`crate::ClaimHops::value_type`].
     pub parameter_type: Option<Type>,
-    /// The argument as written, from source: `<parameter> = <expression>`
-    /// in braces, `<parameter>: <expression>` in a call's parentheses, the
-    /// expression exactly as written (an `auto` included); none only where
-    /// the expression has no source text. A report names the argument by
-    /// it, and nothing re-renders a compiled expression (PRD
-    /// solve-on-the-core 5.11: the report for a loop names each closing
-    /// read as its source text; leaf η #11843).
-    pub text: Option<Arc<str>>,
 }
 
 /// An argument written in a sub's braces, or a keyed entry's, by a path
@@ -248,8 +244,10 @@ pub struct PathArgument {
     /// but its last. Never empty.
     pub through: Vec<PathName>,
     /// The argument: `parameter` is the path's last name, its unit compiles
-    /// in the braces' scope, its guard is numbered among the braces' guards,
-    /// and its text is the path as written, ` = `, then the expression.
+    /// in the braces' scope, and its guard is numbered among the braces'
+    /// guards. Its text, recorded beside the units by its unit
+    /// ([`ArgumentTexts`]), is the path as written, ` = `, then the
+    /// expression.
     pub argument: Argument,
 }
 
@@ -369,10 +367,12 @@ pub(crate) struct UnitFrame {
 }
 
 /// The units one definition's table lowering compiles, each given the id of
-/// its position.
+/// its position, and the source text of each argument whose expression is
+/// one of them.
 #[derive(Default)]
 pub(crate) struct UnitSink {
     pending: Vec<PendingUnit>,
+    argument_texts: ArgumentTexts,
 }
 
 impl UnitSink {
@@ -393,8 +393,18 @@ impl UnitSink {
         self.pending[id.index()].span
     }
 
-    pub(crate) fn into_pending(self) -> Vec<PendingUnit> {
-        self.pending
+    /// Records `text`, the source text of an argument whose expression is
+    /// the unit `unit`, which this sink minted; nothing where the argument
+    /// has no unit or no source text.
+    fn record_argument_text(&mut self, unit: Option<UnitId>, text: Option<Arc<str>>) {
+        if let (Some(unit), Some(text)) = (unit, text) {
+            self.argument_texts.record(unit, text);
+        }
+    }
+
+    /// The units compiled, in id order, and the arguments' texts.
+    pub(crate) fn into_parts(self) -> (Vec<PendingUnit>, ArgumentTexts) {
+        (self.pending, self.argument_texts)
     }
 }
 
@@ -727,8 +737,9 @@ impl<'d> WrittenInstance<'d> {
 /// `braces` too. With no scope, the arguments and guards are listed with no
 /// unit. An assignment written by path is listed apart, as a
 /// [`PathArgument`], the same way; whether the path names a parameter is
-/// judged once every table exists ([`crate::path_arguments`]). Each
-/// argument's text is taken from `text`, the module whose text wrote it.
+/// judged once every table exists ([`crate::path_arguments`]). The source
+/// text of each argument that has a unit is recorded in `sink` by that unit,
+/// taken from `text`, the module whose text wrote it.
 pub(crate) fn instance_arguments(
     written: &WrittenInstance<'_>,
     text: &ModuleContext<'_>,
@@ -776,6 +787,7 @@ pub(crate) fn instance_arguments(
                 )
             }),
         });
+        sink.record_argument_text(unit, argument_text(text, &written_name, " = ", value));
         let argument = Argument {
             parameter: identifier(parameter),
             written: ArgumentScope::Braces,
@@ -784,7 +796,6 @@ pub(crate) fn instance_arguments(
             unknown,
             constructor_autos: Vec::new(),
             parameter_type: expected,
-            text: argument_text(text, &written_name, " = ", value),
         };
         match path.as_name() {
             Some(_) => arguments.push(argument),
@@ -802,8 +813,8 @@ pub(crate) fn instance_arguments(
 
 /// The arguments written in the parentheses of a call `of` writes, each
 /// `(parameter, value)`, with units compiled in `scope` as
-/// [`instance_arguments`] does, and text taken from `text`, the module
-/// whose text wrote them.
+/// [`instance_arguments`] does, and the source text of each that has a unit
+/// recorded in `sink`, taken from `text`, the module whose text wrote them.
 pub(crate) fn call_arguments<'t>(
     written: &[(String, Expr)],
     of: &str,
@@ -825,6 +836,7 @@ pub(crate) fn call_arguments<'t>(
                 sink,
             )
         });
+        sink.record_argument_text(unit, argument_text(text, parameter, ": ", value));
         arguments.push(Argument {
             parameter: identifier(parameter),
             written: ArgumentScope::Call,
@@ -833,25 +845,9 @@ pub(crate) fn call_arguments<'t>(
             unknown,
             constructor_autos: Vec::new(),
             parameter_type: parameter_type(parameter).cloned(),
-            text: argument_text(text, parameter, ": ", value),
         });
     }
     arguments
-}
-
-/// The text of the argument `value` written for `parameter` in `text`, the
-/// module whose text wrote it: the parameter, `separator`, then the
-/// expression's source text as written; none where the expression has no
-/// source text. As leaf ζ takes an objective's line
-/// (`member_table.rs::objective`), it is read from source, never rendered.
-fn argument_text(
-    text: &ModuleContext<'_>,
-    parameter: &str,
-    separator: &str,
-    value: &Expr,
-) -> Option<Arc<str>> {
-    let written = text.source(value.span);
-    (!written.is_empty()).then(|| format!("{parameter}{separator}{written}").into())
 }
 
 fn argument_reader(parameter: &str, of: &str) -> Reader {

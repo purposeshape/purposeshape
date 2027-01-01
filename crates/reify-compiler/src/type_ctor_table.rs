@@ -9,6 +9,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use reify_core::DefRef;
+
 /// A constructor's declared type parameters.
 #[derive(Debug, Clone)]
 pub(crate) enum CtorTypeParams {
@@ -18,27 +20,35 @@ pub(crate) enum CtorTypeParams {
     Compiled(Vec<reify_ir::TypeParam>),
 }
 
+/// An enum a module may name: the definition the name means there, and its
+/// declared type parameters.
+#[derive(Debug, Clone)]
+pub(crate) struct EnumCtor {
+    pub(crate) def: DefRef,
+    pub(crate) type_params: CtorTypeParams,
+}
+
 /// Every structure and enum a module may name, each with its declared type
 /// parameters. Structures and enums are separate namespaces.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TypeCtorTable {
     structures: HashMap<String, CtorTypeParams>,
     structure_names: HashSet<String>,
-    enums: HashMap<String, CtorTypeParams>,
+    enums: HashMap<String, EnumCtor>,
 }
 
 impl TypeCtorTable {
     /// The table of `structures` and `enums`, keeping the first entry for each name.
     pub(crate) fn new(
         structures: impl IntoIterator<Item = (String, CtorTypeParams)>,
-        enums: impl IntoIterator<Item = (String, CtorTypeParams)>,
+        enums: impl IntoIterator<Item = EnumCtor>,
     ) -> Self {
         let structures = first_per_name(structures);
         let structure_names = structures.keys().cloned().collect();
         TypeCtorTable {
             structures,
             structure_names,
-            enums: first_per_name(enums),
+            enums: first_per_name(enums.into_iter().map(|e| (e.def.name.clone(), e))),
         }
     }
 
@@ -58,8 +68,8 @@ impl TypeCtorTable {
         self.structures.get(name)
     }
 
-    /// The enum named `name`'s declared type parameters.
-    pub(crate) fn enum_(&self, name: &str) -> Option<&CtorTypeParams> {
+    /// The enum named `name`.
+    pub(crate) fn enum_(&self, name: &str) -> Option<&EnumCtor> {
         self.enums.get(name)
     }
 
@@ -74,12 +84,10 @@ impl TypeCtorTable {
     }
 }
 
-fn first_per_name(
-    entries: impl IntoIterator<Item = (String, CtorTypeParams)>,
-) -> HashMap<String, CtorTypeParams> {
+fn first_per_name<T>(entries: impl IntoIterator<Item = (String, T)>) -> HashMap<String, T> {
     let mut table = HashMap::new();
-    for (name, params) in entries {
-        table.entry(name).or_insert(params);
+    for (name, entry) in entries {
+        table.entry(name).or_insert(entry);
     }
     table
 }
@@ -88,7 +96,7 @@ fn first_per_name(
 mod tests {
     use super::*;
 
-    use reify_core::{SourceSpan, Type};
+    use reify_core::{ModulePath, SourceSpan, Type};
 
     fn written(names: &[&str]) -> CtorTypeParams {
         CtorTypeParams::Written(
@@ -124,17 +132,27 @@ mod tests {
         }
     }
 
+    /// The enum `name` of `module`, declaring `type_params`.
+    fn enum_ctor(module: &str, name: &str, type_params: CtorTypeParams) -> EnumCtor {
+        EnumCtor {
+            def: DefRef::new(ModulePath::single(module), name),
+            type_params,
+        }
+    }
+
     #[test]
     fn structure_and_enum_lookups_return_their_entries() {
         let table = TypeCtorTable::new(
             vec![("Holder".to_string(), written(&["U", "T"]))],
-            vec![("Ge".to_string(), compiled(&["T"]))],
+            vec![enum_ctor("m", "Ge", compiled(&["T"]))],
         );
         assert_eq!(
             written_names(table.structure("Holder").expect("Holder is a structure")),
             ["U", "T"]
         );
-        match table.enum_("Ge").expect("Ge is an enum") {
+        let ge = table.enum_("Ge").expect("Ge is an enum");
+        assert_eq!(ge.def, DefRef::new(ModulePath::single("m"), "Ge"));
+        match &ge.type_params {
             CtorTypeParams::Compiled(params) => {
                 assert_eq!(params.len(), 1);
                 assert_eq!(params[0].name, "T");
@@ -149,7 +167,7 @@ mod tests {
     fn structure_and_enum_namespaces_are_separate() {
         let table = TypeCtorTable::new(
             vec![("Fit".to_string(), written(&[]))],
-            vec![("Zq".to_string(), written(&[]))],
+            vec![enum_ctor("m", "Zq", written(&[]))],
         );
         assert!(
             table.structure("Zq").is_none(),
@@ -171,12 +189,14 @@ mod tests {
                 ("Fit".to_string(), compiled(&[])),
             ],
             vec![
-                ("Ge".to_string(), written(&["A"])),
-                ("Ge".to_string(), compiled(&["B", "C"])),
+                enum_ctor("entry", "Ge", written(&["A"])),
+                enum_ctor("lib", "Ge", compiled(&["B", "C"])),
             ],
         );
         assert_eq!(written_names(table.structure("Fit").expect("Fit")), ["L"]);
-        assert_eq!(written_names(table.enum_("Ge").expect("Ge")), ["A"]);
+        let ge = table.enum_("Ge").expect("Ge");
+        assert_eq!(ge.def, DefRef::new(ModulePath::single("entry"), "Ge"));
+        assert_eq!(written_names(&ge.type_params), ["A"]);
     }
 
     #[test]
@@ -187,7 +207,7 @@ mod tests {
                 ("Bolt".to_string(), compiled(&[])),
                 ("Bolt".to_string(), written(&[])),
             ],
-            vec![("Zq".to_string(), written(&[]))],
+            vec![enum_ctor("m", "Zq", written(&[]))],
         );
         let names: HashSet<String> = ["Holder", "Bolt"].iter().map(|s| s.to_string()).collect();
         assert_eq!(table.structure_names(), &names);

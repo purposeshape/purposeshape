@@ -4,6 +4,7 @@
 //! with its rows. It also holds the host's scenarios (section 10).
 
 mod answer_check;
+mod argument_text_scenarios;
 mod bookkeeping;
 mod braces_reads_scenarios;
 mod carried_check;
@@ -51,6 +52,7 @@ mod port_scenarios;
 mod problem_scenarios;
 mod rank_scenarios;
 mod ranks_check;
+mod reads_directly_scenarios;
 mod ready;
 mod reference_scenarios;
 mod relation_check;

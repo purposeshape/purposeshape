@@ -1812,7 +1812,7 @@ fn enum_param_accepts_applied_enum_arg_of_same_base() {
             ],
         },
     );
-    let param_type = Type::Enum("Result".to_string());
+    let param_type = reify_test_support::test_enum_type("Result");
     let mut diagnostics: Vec<Diagnostic> = vec![];
     check_fn_arg_conformance(
         &param_type,
@@ -1855,7 +1855,7 @@ fn enum_param_rejects_applied_enum_arg_of_different_base() {
             args: vec![Type::String, Type::String],
         },
     );
-    let param_type = Type::Enum("Hue".to_string());
+    let param_type = reify_test_support::test_enum_type("Hue");
     let mut diagnostics: Vec<Diagnostic> = vec![];
     check_fn_arg_conformance(
         &param_type,
@@ -1901,7 +1901,7 @@ fn applied_generic_structure_param_is_not_treated_as_enum() {
     let enum_defs = enum_table(&["Result"]);
     let compiled_arg = CompiledExpr::value_ref(
         ValueCellId::new("Test", "c"),
-        Type::Enum("Coupling".to_string()),
+        reify_test_support::test_enum_type("Coupling"),
     );
     let param_type = Type::Applied {
         name: "Coupling".to_string(),

@@ -3189,7 +3189,8 @@ mod parametric_alias_body_direct_parity {
                 "../../../../tests/prd-gate/fixtures/gicb_delta_alias_body_deferred_entity.ri"
             ),
         );
-        assert_eq!(ty, Type::Option(Box::new(Type::Enum("Zq".into()))));
+        let zq = reify_test_support::enum_type_in("gicb_delta_alias_body_deferred_entity", "Zq");
+        assert_eq!(ty, Type::Option(Box::new(zq)));
     }
 
     #[test]

@@ -46,7 +46,7 @@ fn interp_method(variant: &str) -> Value {
 pub fn make_from_samples_call(points: Value, values: Value, method: Value) -> CompiledExpr {
     let hash = ContentHash::of(b"from_samples_dispatch_test");
     let list_type = Type::List(Box::new(Type::dimensionless_scalar()));
-    let enum_type = Type::Enum("InterpolationMethod".to_string());
+    let enum_type = reify_test_support::test_enum_type("InterpolationMethod");
     CompiledExpr {
         kind: CompiledExprKind::FunctionCall {
             function: ResolvedFunction {

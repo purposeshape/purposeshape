@@ -221,12 +221,19 @@ fn tensor1(elems: Vec<Value>) -> Value {
     Value::Tensor(elems)
 }
 
-/// Build a `Value::Matrix` — the user-facing matrix literal variant,
-/// DISTINCT from a rank-2 `Value::Tensor` (and from the distinct static
-/// `Type::Matrix { m, n, quantity }` variant, which also has no runtime
-/// Mul/Div arm — PRD §10 Open-Question-2).
-fn matrix2(rows: Vec<Vec<Value>>) -> Value {
-    Value::Matrix(rows)
+/// Build an M×N `Value::Matrix` of dimensioned scalars. The operators read it
+/// as a rank-2 `Value::Tensor` ([`tensor2`]) and return that form.
+fn matrix2<const M: usize, const N: usize>(dim: DimensionVector, rows: [[f64; N]; M]) -> Value {
+    Value::Matrix(
+        rows.iter()
+            .map(|row| row.iter().map(|&cell| sc(cell, dim)).collect())
+            .collect(),
+    )
+}
+
+/// Build an M×N rank-2 `Value::Tensor` of dimensioned scalars.
+fn tensor2<const M: usize, const N: usize>(dim: DimensionVector, rows: [[f64; N]; M]) -> Value {
+    matrix2(dim, rows).canonicalize_matrix()
 }
 
 /// Identity quaternion (no rotation).
@@ -290,10 +297,11 @@ fn area_ty() -> Type {
 /// (`Value::from_real_scalar`, value.rs:1557). So `Value::Real` is treated as
 /// equivalent to `Type::Scalar{DIMENSIONLESS}` here. `Complex` results are
 /// checked the same way on their inner quantity. Aggregate results
-/// (`Vector`/`Point`/`Tensor`) recurse this same check over each component
-/// against the aggregate's quantity slot (mirroring the static table's own
-/// aggregate-scale recursion through `infer_mul_div_result`). `Transform`
-/// only needs kind agreement — it has no quantity slot to check.
+/// (`Vector`/`Point`/`Tensor`) must have the component count, or the row and
+/// column counts, their type states, and recurse this same check over each
+/// component against the aggregate's quantity slot (mirroring the static
+/// table's own aggregate-scale recursion through `infer_mul_div_result`).
+/// `Transform` only needs kind agreement — it has no quantity slot to check.
 fn value_kind_matches_type(runtime: &Value, static_ty: &Type) -> bool {
     match (runtime, static_ty) {
         (Value::Int(_), Type::Int) => true,
@@ -303,18 +311,47 @@ fn value_kind_matches_type(runtime: &Value, static_ty: &Type) -> bool {
             Type::Scalar { dimension: sd } => rd == sd,
             _ => false,
         },
-        (Value::Vector(items), Type::Vector { quantity, .. }) => items
-            .iter()
-            .all(|item| value_kind_matches_type(item, quantity)),
-        (Value::Point(items), Type::Point { quantity, .. }) => items
-            .iter()
-            .all(|item| value_kind_matches_type(item, quantity)),
-        (Value::Tensor(items), Type::Tensor { quantity, .. }) => items
-            .iter()
-            .all(|item| value_kind_matches_type(item, quantity)),
+        (Value::Vector(items), Type::Vector { n, quantity })
+        | (Value::Point(items), Type::Point { n, quantity })
+        | (
+            Value::Tensor(items),
+            Type::Tensor {
+                rank: 1,
+                n,
+                quantity,
+            },
+        ) => components_match_type(items, *n, quantity),
+        (
+            Value::Tensor(rows),
+            Type::Tensor {
+                rank: 2,
+                n,
+                quantity,
+            },
+        ) => rows_match_type(rows, (*n, *n), quantity),
+        (Value::Tensor(rows), Type::Matrix { m, n, quantity }) => {
+            rows_match_type(rows, (*m, *n), quantity)
+        }
         (Value::Transform { .. }, Type::Transform(_)) => true,
         _ => false,
     }
+}
+
+/// Whether `items` are exactly `n` components of the type `quantity`.
+fn components_match_type(items: &[Value], n: usize, quantity: &Type) -> bool {
+    items.len() == n
+        && items
+            .iter()
+            .all(|item| value_kind_matches_type(item, quantity))
+}
+
+/// Whether `rows` is a nested tensor of `m` rows by `n` columns with cells of
+/// the type `quantity`.
+fn rows_match_type(rows: &[Value], (m, n): (usize, usize), quantity: &Type) -> bool {
+    rows.len() == m
+        && rows.iter().all(
+            |row| matches!(row, Value::Tensor(cells) if components_match_type(cells, n, quantity)),
+        )
 }
 
 // ── Positive-parity batch ───────────────────────────────────────────────────
@@ -373,6 +410,17 @@ fn positive_rows() -> Vec<PositiveRow> {
         PositiveRow { label: "Mul Int*Vector[L] scaled", op: Mul, lv: Value::Int(2), rv: vec3(D::LENGTH, 1.0, 2.0, 3.0), lt: Type::Int, rt: Type::vec3(Type::length()) },
         PositiveRow { label: "Mul Point[L]*Int scaled",  op: Mul, lv: pt3(D::LENGTH, 1.0, 2.0, 3.0),  rv: Value::Int(2), lt: Type::point3(Type::length()), rt: Type::Int },
         PositiveRow { label: "Mul Int*Point[L] scaled",  op: Mul, lv: Value::Int(2), rv: pt3(D::LENGTH, 1.0, 2.0, 3.0), lt: Type::Int, rt: Type::point3(Type::length()) },
+        PositiveRow { label: "Mul Matrix[L]*Int scaled",       op: Mul, lv: matrix2(D::LENGTH, [[1.0, 2.0], [3.0, 4.0]]), rv: Value::Int(2),      lt: Type::matrix(2, 2, Type::length()), rt: Type::Int },
+        PositiveRow { label: "Mul Matrix[L]*Scalar[L]->Area",  op: Mul, lv: matrix2(D::LENGTH, [[1.0, 2.0], [3.0, 4.0]]), rv: Value::length(2.0), lt: Type::matrix(2, 2, Type::length()), rt: Type::length() },
+        PositiveRow { label: "Mul Matrix[L]*Real scaled",      op: Mul, lv: matrix2(D::LENGTH, [[1.0, 2.0], [3.0, 4.0]]), rv: Value::Real(2.0),   lt: Type::matrix(2, 2, Type::length()), rt: Type::dimensionless_scalar() },
+        PositiveRow { label: "Mul Int*Matrix[L] scaled",       op: Mul, lv: Value::Int(2), rv: matrix2(D::LENGTH, [[1.0, 2.0], [3.0, 4.0]]),      lt: Type::Int, rt: Type::matrix(2, 2, Type::length()) },
+
+        // ── Mul: matrix products ─────────────────────────────────────────
+        PositiveRow { label: "Mul Tensor3x3[L]*Vector3[L]->Vector3[Area]",  op: Mul, lv: tensor2(D::LENGTH, [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]), rv: vec3(D::LENGTH, 1.0, 2.0, 3.0), lt: Type::tensor(2, 3, Type::length()), rt: Type::vec3(Type::length()) },
+        PositiveRow { label: "Mul Matrix2x3[L]*Vector3[T]->Vector2",        op: Mul, lv: tensor2(D::LENGTH, [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]), rv: vec3(D::TIME, 1.0, 2.0, 3.0), lt: Type::matrix(2, 3, Type::length()), rt: Type::vec3(time_ty()) },
+        PositiveRow { label: "Mul Tensor2x2[L]*Tensor2x2[L]->Tensor[Area]", op: Mul, lv: tensor2(D::LENGTH, [[1.0, 2.0], [3.0, 4.0]]), rv: tensor2(D::LENGTH, [[0.0, 1.0], [1.0, 0.0]]), lt: Type::tensor(2, 2, Type::length()), rt: Type::tensor(2, 2, Type::length()) },
+        PositiveRow { label: "Mul Matrix2x3[L]*Matrix3x2[L]->Matrix2x2",    op: Mul, lv: matrix2(D::LENGTH, [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]), rv: matrix2(D::LENGTH, [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]), lt: Type::matrix(2, 3, Type::length()), rt: Type::matrix(3, 2, Type::length()) },
+
         PositiveRow { label: "Mul Transform*Vector[L]->Vector[L] (identity)", op: Mul, lv: xform(orient(), 0.0, 0.0, 0.0), rv: vec3(D::LENGTH, 1.0, 2.0, 3.0), lt: Type::transform(3), rt: Type::vec3(Type::length()) },
         PositiveRow { label: "Mul Transform*Point[L]->Point[L]",             op: Mul, lv: xform(rotation_90z(), 10.0, 20.0, 30.0), rv: pt3(D::LENGTH, 1.0, 0.0, 0.0), lt: Type::transform(3), rt: Type::point3(Type::length()) },
         PositiveRow { label: "Mul Transform*Transform->Transform (row-9)",   op: Mul, lv: xform(rotation_90z(), 10.0, 0.0, 0.0), rv: xform(orient(), 1.0, 0.0, 0.0), lt: Type::transform(3), rt: Type::transform(3) },
@@ -407,6 +455,7 @@ fn positive_rows() -> Vec<PositiveRow> {
         PositiveRow { label: "Div Complex[L]/Real preserves dim",        op: Div, lv: cx(9.0, 6.0, D::LENGTH), rv: Value::Real(3.0),       lt: Type::complex(Type::length()), rt: Type::dimensionless_scalar() },
         PositiveRow { label: "Div Tensor/Int scaled", op: Div, lv: tensor1(vec![Value::Int(4), Value::Int(6), Value::Int(8)]), rv: Value::Int(2), lt: Type::tensor(1, 3, Type::Int), rt: Type::Int },
         PositiveRow { label: "Div Vector[L]/Int scaled", op: Div, lv: vec3(D::LENGTH, 8.0, 10.0, 12.0), rv: Value::Int(2), lt: Type::vec3(Type::length()), rt: Type::Int },
+        PositiveRow { label: "Div Matrix[L]/Int scaled", op: Div, lv: matrix2(D::LENGTH, [[8.0, 10.0], [12.0, 14.0]]), rv: Value::Int(2), lt: Type::matrix(2, 2, Type::length()), rt: Type::Int },
         PositiveRow { label: "Div Point[L]/Int scaled",  op: Div, lv: pt3(D::LENGTH, 8.0, 10.0, 12.0),  rv: Value::Int(2), lt: Type::point3(Type::length()), rt: Type::Int },
     ]
 }
@@ -444,9 +493,7 @@ fn assert_static_partition(op: BinOp, lt: &Type, rt: &Type, accepted: bool, labe
 // Mirrors β1's STRUCTURAL-Undef set (mul_div_runtime_truth_table.rs) with
 // NON-degenerate operands (no zero divisor — DATA-DRIVEN-Undef div-by-zero
 // rows are a separate, EXCLUDED carve-out documented below, not here).
-// Excludes the `degenerate-NOT-intentional` Tensor×Vector row (PRD decision
-// 5) — that row is NOT Undef at runtime, so it is not a rejection-parity
-// candidate at all. Type-side shapes mirror type_compat.rs's own
+// Type-side shapes mirror `operator_typing/tests.rs`'s own
 // `infer_mul_div_result_*_is_none` unit tests where one exists; the
 // ORDER-SENSITIVE Vector×Transform row is asserted here (Undef), with its
 // mirror Transform×Vector already covered as a POSITIVE row above (accepted)
@@ -472,11 +519,10 @@ fn rejection_rows() -> Vec<RejectionRow> {
         RejectionRow { label: "Mul Tensor*Tensor undef",        op: Mul, lv: tensor1(vec![Value::Int(1), Value::Int(2)]), rv: tensor1(vec![Value::Int(3), Value::Int(4)]), lt: Type::tensor(1, 3, Type::length()), rt: Type::tensor(1, 3, Type::length()) },
         RejectionRow { label: "Mul Point[L]*Point[L] undef",    op: Mul, lv: pt3(D::LENGTH, 1.0, 2.0, 3.0), rv: pt3(D::LENGTH, 4.0, 5.0, 6.0), lt: Type::point3(Type::length()), rt: Type::point3(Type::length()) },
 
-        // ── Mul: Matrix in either position (PRD §10 Open-Question-2) ──────
-        RejectionRow { label: "Mul Matrix*Int undef",       op: Mul, lv: matrix2(vec![vec![Value::Int(1), Value::Int(2)], vec![Value::Int(3), Value::Int(4)]]), rv: Value::Int(2), lt: Type::matrix(2, 2, Type::length()), rt: Type::Int },
-        RejectionRow { label: "Mul Matrix*Scalar[L] undef", op: Mul, lv: matrix2(vec![vec![Value::Int(1), Value::Int(2)], vec![Value::Int(3), Value::Int(4)]]), rv: Value::length(2.0), lt: Type::matrix(2, 2, Type::length()), rt: Type::length() },
-        RejectionRow { label: "Mul Matrix*Real undef",      op: Mul, lv: matrix2(vec![vec![Value::Int(1), Value::Int(2)], vec![Value::Int(3), Value::Int(4)]]), rv: Value::Real(2.0), lt: Type::matrix(2, 2, Type::length()), rt: Type::dimensionless_scalar() },
-        RejectionRow { label: "Mul Int*Matrix undef",       op: Mul, lv: Value::Int(2), rv: matrix2(vec![vec![Value::Int(1), Value::Int(2)], vec![Value::Int(3), Value::Int(4)]]), lt: Type::Int, rt: Type::matrix(2, 2, Type::length()) },
+        // ── Mul: shaped like a matrix product, but not one ────────────────
+        RejectionRow { label: "Mul Vector3*Matrix3x3 undef",                 op: Mul, lv: vec3(D::LENGTH, 1.0, 2.0, 3.0), rv: matrix2(D::LENGTH, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]), lt: Type::vec3(Type::length()), rt: Type::matrix(3, 3, Type::length()) },
+        RejectionRow { label: "Mul Matrix3x3*Point3 undef",                  op: Mul, lv: matrix2(D::LENGTH, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]), rv: pt3(D::LENGTH, 1.0, 2.0, 3.0), lt: Type::matrix(3, 3, Type::length()), rt: Type::point3(Type::length()) },
+        RejectionRow { label: "Mul Matrix2x2*Vector3 undef (inner extents)", op: Mul, lv: matrix2(D::LENGTH, [[1.0, 2.0], [3.0, 4.0]]), rv: vec3(D::LENGTH, 1.0, 2.0, 3.0), lt: Type::matrix(2, 2, Type::length()), rt: Type::vec3(Type::length()) },
 
         // ── Mul: no runtime arm at all (List/String/Bool) ─────────────────
         RejectionRow { label: "Mul List*Int undef",   op: Mul, lv: Value::List(vec![Value::Int(1), Value::Int(2)]), rv: Value::Int(2), lt: Type::List(Box::new(Type::Int)), rt: Type::Int },
@@ -491,9 +537,9 @@ fn rejection_rows() -> Vec<RejectionRow> {
         //    aggregate denominator — no reverse-scale arm exists) ──────────
         RejectionRow { label: "Div Scalar[L]/Vector[L] undef (non-commutative)", op: Div, lv: Value::length(10.0), rv: vec3(D::LENGTH, 1.0, 2.0, 3.0), lt: Type::length(), rt: Type::vec3(Type::length()) },
         RejectionRow { label: "Div Real/Vector[L] undef",                       op: Div, lv: Value::Real(10.0),   rv: vec3(D::LENGTH, 1.0, 2.0, 3.0), lt: Type::dimensionless_scalar(), rt: Type::vec3(Type::length()) },
+        RejectionRow { label: "Div Int/Matrix[L] undef (non-commutative)",      op: Div, lv: Value::Int(2),       rv: matrix2(D::LENGTH, [[1.0, 2.0], [3.0, 4.0]]), lt: Type::Int, rt: Type::matrix(2, 2, Type::length()) },
 
-        // ── Div: no runtime arm at all (Matrix/List/String/Bool) ──────────
-        RejectionRow { label: "Div Matrix/Int undef", op: Div, lv: matrix2(vec![vec![Value::Int(1), Value::Int(2)], vec![Value::Int(3), Value::Int(4)]]), rv: Value::Int(2), lt: Type::matrix(2, 2, Type::length()), rt: Type::Int },
+        // ── Div: no runtime arm at all (List/String/Bool) ─────────────────
         RejectionRow { label: "Div List/Int undef",   op: Div, lv: Value::List(vec![Value::Int(1), Value::Int(2)]), rv: Value::Int(2), lt: Type::List(Box::new(Type::Int)), rt: Type::Int },
         RejectionRow { label: "Div String/Int undef", op: Div, lv: Value::String("abc".to_string()), rv: Value::Int(2), lt: Type::String, rt: Type::Int },
         RejectionRow { label: "Div Bool/Int undef",   op: Div, lv: Value::Bool(true), rv: Value::Int(2), lt: Type::Bool, rt: Type::Int },

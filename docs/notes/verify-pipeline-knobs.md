@@ -241,7 +241,14 @@ The six `LD_LIBRARY_PATH="" sqlite3` workarounds in `tests/infra/test_reify_audi
 
 ## Selective-infra leaf walls (task 10313)
 
-Every selective-infra member runs as `timeout --kill-after=60 10m ... bash <member>` except the ones named here. `tests/infra/test_tree_sitter_build_rs.sh`, `tests/infra/test_tree_sitter_generate_stamp.sh` and `tests/infra/test_verify_scope.sh` get **30m**. Two infra-map globs select `test_verify_scope.sh`: the family wildcard `tests/infra/test_verify_*.sh`, and `tests/infra/test_verify_scope*.sh`, the row of its fixture lib `tests/infra/verify_scope_fixture_lib.sh`. So every `test_verify_*.sh` and `test_verify_scope*.sh` selective loop runs under 30m while that entry stands (see the task 10087 paragraph below). The wall is per member, chosen by `scripts/reify_verify/selection.py::LONG_LEAF_WALLS` / `_leaf_wall`. It matches the member against the leaf's glob, not the glob against a list of exact paths: a map row selecting the member through a wildcard (say `tests/infra/test_tree_sitter_*.sh`) gives that whole loop the member's wall, so a new row can never quietly cut the member at 10m. `tests/infra/test_verify_plan_cases.py::TestSelectiveInfraLeafWalls` pins each 30m member beside a 10m sibling for an exact-path row, and the 30m for a wildcard row. A member cut by its wall exits 124, and `verify.sh` reports that as `FAILED (exit 124)` (each plan line keeps its own status; see `docs/notes/orphaned-test-binary-reaper.md`, Layer A).
+Every selective-infra member runs as `timeout --kill-after=60 10m ... bash <member>` except the ones named here. `tests/infra/test_tree_sitter_build_rs.sh`, `tests/infra/test_tree_sitter_generate_stamp.sh`, `tests/infra/test_verify_plan_cases.sh`, `tests/infra/test_verify_scope.sh` and `tests/infra/test_verify_semaphore_e2e_slot.sh` get **30m**. Three wildcard infra-map globs select the `test_verify_*` three:
+- `tests/infra/test_verify_*.sh`, the family wildcard, selects all three, so that loop runs at 30m while any of those entries stands.
+- `tests/infra/test_verify_scope*.sh`, the row of the fixture lib `tests/infra/verify_scope_fixture_lib.sh`, has 30m through `test_verify_scope.sh`'s entry alone.
+- `tests/infra/test_verify_semaphore_e2e*.sh`, the row of the fixture lib `tests/infra/verify_semaphore_e2e_lib.sh`, has 30m through `test_verify_semaphore_e2e_slot.sh`'s entry alone.
+
+So retiring `test_verify_scope.sh`'s entry returns only the `test_verify_scope*.sh` loop to 10m.
+
+The wall is per member, chosen by `scripts/reify_verify/selection.py::LONG_LEAF_WALLS` / `_leaf_wall`. It matches the member against the leaf's glob, not the glob against a list of exact paths: a map row selecting the member through a wildcard (say `tests/infra/test_tree_sitter_*.sh`) gives that whole loop the member's wall, so a new row can never quietly cut the member at 10m. `tests/infra/test_verify_plan_cases.py::TestSelectiveInfraLeafWalls` pins the two tree-sitter members and `test_verify_plan_cases.sh` on their exact-path rows beside a 10m sibling, `test_verify_scope.sh` and `test_verify_semaphore_e2e_slot.sh` each through its fixture lib's glob, which no other 30m member matches, and the 30m of a wildcard row. A member cut by its wall exits 124, and `verify.sh` reports that as `FAILED (exit 124)` (each plan line keeps its own status; see `docs/notes/orphaned-test-binary-reaper.md`, Layer A).
 
 **Derivation of the 30m.** Measured on `test_tree_sitter_pipeline.sh` before #8725 split it into members; `test_tree_sitter_build_rs.sh` inherited all 9 cold builds and the 300s per-build bound, so it inherits the wall.
 - Standalone in a task lane, the suite took 183s for 49/49 cases, with the loadavg falling from 167 to 97. Its 9 `mk_ts_build_fixture` cold builds were about 80s of that.
@@ -264,6 +271,19 @@ If it is ever cut at 30m, measure again and re-derive; do not multiply. The wall
 - So, standalone in a task lane, it is far over the 150s rule even at ordinary load, and past the 10m wall itself. 30m (1800s) covers the worst observed run, 1612s.
 
 The entry is a bridge until #9113 partitions the member over a fixture lib. By #9113's planned partitions, the 739s run split 169s staged family, 462s branch and diff-status (the long pole, at risk of passing 10m on its own at loadavg 260-300), 52s narrowing/merge, 26s VS and 20s GV. When each partition measures inside 10m with margin, remove the entry and this paragraph; #12693 owns that.
+
+**test_verify_semaphore_e2e_slot.sh (task 13308).** The member task 9114 split out of `test_verify_semaphore_e2e.sh` with the sections that drive a real `verify.sh test` against a held slot.
+- Standalone in a task lane on 32 cores, 2026-12-31, rc=0 and 18 passed both times: 208s at loadavg 116-196, and 489s at loadavg 104-120 with mutation runs of the lib's contract member beside it for part of the time.
+- Both are over the 150s rule, and both finished inside 10m. 30m is about 3.7x the worse run.
+- Its siblings under `test_verify_semaphore_e2e*.sh`, one standalone run each on the same day, are under the rule and take no entry: `test_verify_semaphore_e2e.sh` 111s (72 passed, loadavg 94-121), `test_verify_semaphore_e2e_plan.sh` 18s (12 passed), `test_verify_semaphore_e2e_lib.sh` 7s (2 passed).
+
+**test_verify_plan_cases.sh (task 13309).** What the gate plans, case by case, each case a `--print-plan`, `--print-plan=json` or `--print-scope` run in a shared clone.
+- Standalone in a task lane on 32 cores, 2026-12-31: about 1069s (one run, rc=0, loadavg about 164-168 near the end), and 307s (rc=0, loadavg 106 at the start and 139 at the end).
+- Task-role verifies under the 10m wall, all rc=0 (`data/verify-logs/verify-runs.jsonl`): 86s to 582s, 2026-12-08..27.
+- Both standalone runs are over the 150s rule, and the longer is past the 10m wall itself. 30m is about 1.7x that run.
+- One short run does not show that the member got cheaper. On task/12032 the leaf took 145s, then 466s about two and a half hours later, with the member and the planner unchanged in between.
+
+Task #13105 covers its census of one full plan per infra-map source. Once that lands, measure the member again standalone at loadavg 100 or more, as in the standalone runs above. If that run is under 150s, remove the entry and this paragraph.
 
 ## Merge-gate breadth: `merge_verify_workspace` (task 9871)
 

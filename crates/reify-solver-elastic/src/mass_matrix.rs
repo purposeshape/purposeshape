@@ -9,7 +9,7 @@
 //! The element matrix shares the row-major `(3·node + axis)` DOF layout of
 //! [`crate::assembly::ElementStiffness`], so the global mass matrix `M` is
 //! assembled by handing each element `M_e` to the existing
-//! [`crate::assemble_global_stiffness`] scatter primitive — no new
+//! [`crate::assemble_stiffness`] scatter primitive — no new
 //! global-API surface needed (the assembler is agnostic to `K` vs `K_g`
 //! vs `M`).
 
@@ -25,7 +25,7 @@ use crate::math::MIN_JACOBIAN_DET;
 /// [`crate::element_stiffness_p1`] and [`crate::geometric_element_stiffness_tet_p1`].
 ///
 /// The returned matrix shares the row-major `(3·node_idx + axis)` layout of
-/// [`ElementStiffness`], so it can be fed into [`crate::assemble_global_stiffness`]
+/// [`ElementStiffness`], so it can be fed into [`crate::assemble_stiffness`]
 /// without any repacking (the assembler treats `k_e` opaquely — K vs K_g vs M).
 ///
 /// # Formula
@@ -135,6 +135,9 @@ pub fn consistent_element_mass_tet_p1(
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+    use std::ops::ControlFlow;
+
     use super::*;
 
     /// Canonical unit reference tet — vertices `(0,0,0), (1,0,0), (0,1,0),
@@ -304,14 +307,14 @@ mod tests {
     }
 
     #[test]
-    fn consistent_mass_p1_two_tets_via_assemble_global_stiffness_total_mass_equals_rho_sum_v_e() {
+    fn consistent_mass_p1_two_tets_via_assemble_stiffness_total_mass_equals_rho_sum_v_e() {
         // Build a 2-tet shared-face mesh: conn0 = [0,1,2,3] is UNIT_TET (V=1/6),
         // conn1 = [1,2,3,4] is a second tet with node 4 = (1,1,1) (V = 1/3
         // computed below from the actual det.abs()/6). Wrap each M_e in
-        // AssemblyElement and feed the existing assemble_global_stiffness
+        // AssemblyElement and feed the existing assemble_stiffness
         // primitive. Pins the "FEA assembly pipeline" hook: the assembler
         // treats k_e opaquely (K vs K_g vs M).
-        use crate::assembly::{AssemblyElement, AssemblyMode, assemble_global_stiffness};
+        use crate::assembly::{AssemblyElement, assemble_stiffness, never_cancel};
 
         let nodes: [[f64; 3]; 5] = [
             [0.0, 0.0, 0.0], // 0
@@ -330,10 +333,11 @@ mod tests {
         let m_e1 = consistent_element_mass_tet_p1(&phys1, density);
 
         let elements = [
-            AssemblyElement { id: 0, connectivity: &conn0, k_e: &m_e0 },
-            AssemblyElement { id: 1, connectivity: &conn1, k_e: &m_e1 },
+            AssemblyElement::new(0, &conn0, &m_e0),
+            AssemblyElement::new(1, &conn1, &m_e1),
         ];
-        let m_global = assemble_global_stiffness(5, &elements, AssemblyMode::Deterministic);
+        let ControlFlow::Continue(m_global) =
+            assemble_stiffness(5, &elements, NonZeroUsize::MIN, &mut never_cancel);
         assert_eq!(m_global.nrows(), 15, "5 nodes × 3 axes = 15 rows");
         assert_eq!(m_global.ncols(), 15, "5 nodes × 3 axes = 15 cols");
 
@@ -370,7 +374,7 @@ mod tests {
         // contributions from both elements (shared-DOF summation occurs).
         // Asserts the global M is symmetric within FP tolerance, mirroring the
         // K-stiffness pin `assembly/global.rs::global_k_is_symmetric_within_fp_tolerance`.
-        use crate::assembly::{AssemblyElement, AssemblyMode, assemble_global_stiffness};
+        use crate::assembly::{AssemblyElement, assemble_stiffness, never_cancel};
 
         let nodes: [[f64; 3]; 5] = [
             [0.0, 0.0, 0.0],
@@ -388,10 +392,11 @@ mod tests {
         let m_e1 = consistent_element_mass_tet_p1(&phys1, 1.0);
 
         let elements = [
-            AssemblyElement { id: 0, connectivity: &conn0, k_e: &m_e0 },
-            AssemblyElement { id: 1, connectivity: &conn1, k_e: &m_e1 },
+            AssemblyElement::new(0, &conn0, &m_e0),
+            AssemblyElement::new(1, &conn1, &m_e1),
         ];
-        let m_global = assemble_global_stiffness(5, &elements, AssemblyMode::Deterministic);
+        let ControlFlow::Continue(m_global) =
+            assemble_stiffness(5, &elements, NonZeroUsize::MIN, &mut never_cancel);
         let dense = m_global.to_dense();
         for i in 0..15 {
             for j in i..15 {

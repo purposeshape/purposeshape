@@ -546,6 +546,7 @@ class Walls:
 
 
 GUI_VITEST_RUN = "scripts/gui-vitest-run.sh"
+SIDECAR_VITEST_RUN = "npm test"
 VITEST_SPEC_CHARS = re.compile(r"[A-Za-z0-9._/ -]+", re.ASCII)
 GUI_SPECS_REJECTED = (
     f"{WARNING}{knobs.GUI_RETRY_SPECS.name} contains characters outside "
@@ -623,8 +624,13 @@ class VitestArm:
 
 @dataclass(frozen=True)
 class NodeLane:
-    """The gui, sidecar and tree-sitter node projects, composed once per plan; the gui project is
-    VitestRecorded when its vitest run records for --confirm-failed."""
+    """The gui, sidecar and tree-sitter node projects, composed once per plan.
+
+    When the lane runs vitest, the gui and the sidecar project each run their
+    own suite. The VitestArm's specs and recording are the gui project's
+    alone: the sidecar suite always runs in full, and only the gui project is
+    VitestRecorded when its run records for --confirm-failed.
+    """
 
     gui: NodeProject | VitestRecorded
     sidecar: NodeProject
@@ -646,7 +652,8 @@ class NodeLane:
 
     @property
     def counted_by(self) -> CountedBy | None:
-        """The step holding the gui project runs tests exactly when the lane runs vitest."""
+        """How a step holding a vitest project (the gui, the sidecar) counts its tests: it runs
+        them exactly when the lane runs vitest."""
         return CountedBy.VITEST_REPORT if self.vitest else None
 
     @classmethod
@@ -655,17 +662,18 @@ class NodeLane:
     ) -> "NodeLane | None":
         if not (decision.run_gui and (families.test or families.lint)):
             return None
-        vitest_run = (vitest.command,) if vitest else ()
+        gui_vitest = (vitest.command,) if vitest else ()
+        sidecar_vitest = (SIDECAR_VITEST_RUN,) if vitest else ()
         gui: NodeProject | VitestRecorded = NodeProject(
-            "-d", "gui", "gui", 15, ("npm ci", "npm run typecheck", *vitest_run)
+            "-d", "gui", "gui", 15, ("npm ci", "npm run typecheck", *gui_vitest)
         )
         if vitest and vitest.recording:
             gui = VitestRecorded(gui, vitest.recording.events, vitest.recording.record)
         return cls(
             gui=gui,
             sidecar=NodeProject(
-                "-f", "gui/sidecar/package-lock.json", "gui/sidecar", 10,
-                ("npm ci", "npm run typecheck", "npm run typecheck:test"),
+                "-f", "gui/sidecar/package-lock.json", "gui/sidecar", 15,
+                ("npm ci", "npm run typecheck", "npm run typecheck:test", *sidecar_vitest),
             ),
             tree_sitter=NodeProject(
                 "-f", "tree-sitter-reify/package-lock.json", "tree-sitter-reify", 10, ("npm ci",),
@@ -906,7 +914,7 @@ def _node_lane_plain(inputs: PlanInputs) -> tuple[Step, ...]:
     defers = inputs.node_lane_defers_failure
     return (
         _tool(Phase.GUI_NODE, lane.gui, lane.gui_gate_path, counted_by=lane.counted_by, defers_failure=defers),
-        _tool(Phase.GUI_NODE, lane.sidecar, defers_failure=defers),
+        _tool(Phase.GUI_NODE, lane.sidecar, counted_by=lane.counted_by, defers_failure=defers),
         _tool(Phase.GUI_NODE, lane.tree_sitter, defers_failure=defers),
     )
 

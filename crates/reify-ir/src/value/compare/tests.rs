@@ -1677,6 +1677,30 @@ fn value_field_variant() {
     assert_ne!(field_val, Value::Undef);
 }
 
+/// An enum type is its definition (PRD cross-module-lexical-scoping C-I10), so
+/// two fields over two modules' same-named enums are two values to `==`, the
+/// order and the hash, although both types display as `Enum(Grade)`.
+#[test]
+fn fields_over_two_modules_same_named_enums_are_two_values() {
+    use reify_core::{DefRef, ModulePath, Type};
+    let grade = |module: &str| Type::Enum(DefRef::new(ModulePath::single(module), "Grade"));
+    let field = |domain_type: Type, codomain_type: Type| Value::Field {
+        domain_type,
+        codomain_type,
+        source: FieldSourceKind::Analytical,
+        lambda: Arc::new(Value::Undef),
+    };
+    let base = field(grade("nmod"), grade("nmod"));
+    for other in [
+        field(grade("main"), grade("nmod")),
+        field(grade("nmod"), grade("main")),
+    ] {
+        assert_ne!(base, other);
+        assert_ne!(base.cmp(&other), std::cmp::Ordering::Equal);
+        assert_ne!(base.content_hash(), other.content_hash());
+    }
+}
+
 // --- AsPrintedZones field-source cache-key distinctness (task δ, step-3) ---
 
 #[test]

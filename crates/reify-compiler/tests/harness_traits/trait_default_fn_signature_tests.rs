@@ -194,13 +194,11 @@ fn a_default_fn_signature_naming_an_enum_two_imports_away_is_the_traits() {
     let f = assoc_fn(program.entry(), "Pad", "Graded", "f");
     let params = non_self_param_types(f);
     assert_eq!(params.len(), 1, "f's non-self params: {params:?}");
-    let Type::Enum(name) = &params[0] else {
-        panic!(
-            "expected f's param to resolve to p's enum, got {:?}",
-            params[0]
-        );
-    };
-    assert_eq!(name, "Grade");
+    assert_eq!(
+        params[0],
+        reify_test_support::enum_type_in("p", "Grade"),
+        "f's param resolves to p's enum"
+    );
 }
 
 // ── A trait-level type parameter in a default fn's signature ────────────────

@@ -313,9 +313,13 @@ impl ModuleEnvView for DefinitionNames<'_, '_> {
 
 /// The module-environment provider a unit's scope carries (C-E4): the
 /// modules its text module's compile was handed
-/// ([`ModuleContext::provider`]), built on the first lookup. No scope looks a
-/// module up until the type-directed lookups of #11339 and #11485 land, so
-/// until then a unit builds none.
+/// ([`ModuleContext::provider`]), built on the first lookup. A unit looks a
+/// module up to find the enum a value's type names, where its text module's
+/// own enum table does not hold it.
+///
+/// Those modules are the text module's imports and the stdlib, so an enum two
+/// imports away is not found, and a match on one is not checked, until #11206
+/// gives a unit its module's whole environment.
 struct TextProvider<'t, 'm> {
     text: &'t ModuleContext<'m>,
     built: OnceCell<ModuleEnvs<'m>>,
@@ -336,6 +340,12 @@ impl ModuleProvider for TextProvider<'_, '_> {
         self.built
             .get_or_init(|| self.text.provider())
             .compiled_module(path)
+    }
+
+    fn enum_table_of(&self, path: &ModulePath) -> Option<EnumTable<'static>> {
+        self.built
+            .get_or_init(|| self.text.provider())
+            .enum_table_of(path)
     }
 }
 

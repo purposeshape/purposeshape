@@ -6,8 +6,9 @@ count; no reader raises:
 
 - NEXTEST_JUNIT: the <testcase> elements of the pass's own JUnit report,
   vouched for as the whole selection by the pass's exit 0 (nextest_counts).
-- VITEST_REPORT: the lines the gui reporter (gui/vitest-test-counts-reporter.ts,
-  the line schema's home) appends, one per vitest run (vitest_counts).
+- VITEST_REPORT: the lines the reporter both vitest suites register
+  (gui/vitest-test-counts-reporter.ts, the line schema's home) appends, one
+  per vitest run (vitest_counts).
 - RUN_ALL_EVENTS: run_all.sh's own C2 event records (run_all_counts).
 - INFRA_LEAF_GLOB: the regular files a selective leaf's glob matches
   (infra_leaf_counts).
@@ -139,7 +140,7 @@ def _vitest_entry(entry) -> tuple[tuple[str, str], bool, TestCounts]:
 
 
 def vitest_counts(path: Path) -> Reading:
-    """The gui vitest runs: each module's latest entry, summed; Unknown when any module was last left uncollected."""
+    """The step's vitest runs: each module's latest entry, summed; Unknown when any module was last left uncollected."""
     try:
         lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     except (OSError, UnicodeDecodeError) as err:

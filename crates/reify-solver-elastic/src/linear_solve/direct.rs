@@ -5,6 +5,8 @@
 //! (both eigensolve operators) and the seam's Direct tier ([`DirectTier`])
 //! both factor through it.
 
+use std::sync::Arc;
+
 use faer::dyn_stack::{MemBuffer, MemStack, StackReq};
 use faer::linalg::cholesky::llt::factor::LltError as DenseLltError;
 use faer::mat::MatMut;
@@ -230,24 +232,65 @@ fn reserve<T>(
         .ok_or(FactorizeError::OutOfMemory { requested: bytes })
 }
 
-/// The seam's Direct tier: the symbolic analysis `prepare` ran, factored by
-/// the first solve that needs it and reused by every later one. A cancelled
-/// or failed factorisation leaves it analysed, so a retry starts afresh.
+/// The seam's Direct tier: a symbolic analysis, factored by the first solve
+/// that needs it and reused by every later one. A cancelled or failed
+/// factorisation leaves it analysed, so a retry starts afresh.
 pub(crate) struct DirectTier {
-    symbolic: Symbolic,
+    symbolic: Arc<Symbolic>,
     stage: Stage,
 }
 
+/// How far the tier has got, and the earlier work its next solve will reuse.
 enum Stage {
-    Analysed { csc: SparseColMat<usize, f64> },
-    Factored { values: Vec<f64> },
+    Analysed {
+        csc: SparseColMat<usize, f64>,
+        reuse: FactorReuse,
+    },
+    Factored {
+        values: Arc<Vec<f64>>,
+        reuse: FactorReuse,
+    },
 }
 
 impl DirectTier {
-    pub(crate) fn new(symbolic: Symbolic, csc: SparseColMat<usize, f64>) -> Self {
+    /// A tier whose first solve factors `csc` on `symbolic` and reports
+    /// `reuse`.
+    pub(crate) fn analysed(
+        symbolic: Arc<Symbolic>,
+        csc: SparseColMat<usize, f64>,
+        reuse: FactorReuse,
+    ) -> Self {
         Self {
             symbolic,
-            stage: Stage::Analysed { csc },
+            stage: Stage::Analysed { csc, reuse },
+        }
+    }
+
+    /// A tier on the factor `values`, which an earlier evaluation built on
+    /// `symbolic`.
+    pub(crate) fn factored(symbolic: Arc<Symbolic>, values: Arc<Vec<f64>>) -> Self {
+        Self {
+            symbolic,
+            stage: Stage::Factored {
+                values,
+                reuse: FactorReuse::CachedAcrossEvaluations,
+            },
+        }
+    }
+
+    pub(crate) fn estimate(&self) -> FactorEstimate {
+        self.symbolic.estimate()
+    }
+
+    pub(crate) fn is_factored(&self) -> bool {
+        matches!(self.stage, Stage::Factored { .. })
+    }
+
+    /// The factor and its analysis, or `None` when no solve has needed one.
+    pub(crate) fn into_factor(self) -> Option<(Arc<Symbolic>, Arc<Vec<f64>>)> {
+        match self.stage {
+            Stage::Factored { values, .. } => Some((self.symbolic, values)),
+            Stage::Analysed { .. } => None,
         }
     }
 
@@ -258,15 +301,19 @@ impl DirectTier {
         ctl: &mut SolveControl<'_>,
     ) -> Result<(Vec<f64>, FactorReuse), SolveStop> {
         let reuse = match &self.stage {
-            Stage::Factored { .. } => FactorReuse::SessionFactor,
-            Stage::Analysed { csc } => {
+            Stage::Factored { reuse, .. } => *reuse,
+            Stage::Analysed { csc, reuse } => {
+                let reuse = *reuse;
                 ctl.enter(SolvePhase::Factor)?;
                 let values = factorize(&self.symbolic, csc.as_ref()).map_err(factor_failure)?;
-                self.stage = Stage::Factored { values };
-                FactorReuse::None
+                self.stage = Stage::Factored {
+                    values: Arc::new(values),
+                    reuse: FactorReuse::SessionFactor,
+                };
+                reuse
             }
         };
-        let Stage::Factored { values } = &self.stage else {
+        let Stage::Factored { values, .. } = &self.stage else {
             unreachable!("the factor exists once the match above returns");
         };
         ctl.enter(SolvePhase::Substitute)?;

@@ -6,6 +6,7 @@
 use reify_ast::ParsedModule;
 
 use crate::compile_builder::ctx::CompilationCtx;
+use crate::compile_builder::module_env::ModuleEnvs;
 use crate::compile_builder::pre_pass::DeclRefs;
 use crate::prelude_context::PreludeContext;
 use crate::types::CompiledModule;
@@ -19,11 +20,13 @@ pub(crate) struct ResolutionContext<'a> {
 }
 
 /// The resolution context of `parsed`, compiled against `prelude`, built on
-/// `compile_ctx`.
+/// `compile_ctx`. `envs` holds the prelude's modules, in whose environments the
+/// bodies of its aliases are read.
 pub(crate) fn resolution_context<'a>(
     mut compile_ctx: CompilationCtx,
     parsed: &'a ParsedModule,
     prelude: &'a PreludeContext<'_>,
+    envs: &ModuleEnvs<'_>,
 ) -> ResolutionContext<'a> {
     // Respect #no_prelude: if the pragma is present, treat as empty prelude.
     let prelude_refs: &[&CompiledModule] =
@@ -89,6 +92,7 @@ pub(crate) fn resolution_context<'a>(
         &mut compile_ctx,
         prelude_aliases,
         &decl_refs.alias_refs,
+        envs,
     );
 
     // Pre-compute the structure/trait name sets BEFORE resolving enum-variant

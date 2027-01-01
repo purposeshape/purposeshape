@@ -23,6 +23,7 @@ mod applied_constraint;
 mod argument_holding;
 mod argument_names;
 mod argument_reads;
+mod argument_texts;
 mod assembled_unit;
 mod auto_anchors;
 mod auto_placement;
@@ -75,6 +76,7 @@ mod purpose_application;
 mod purpose_body;
 mod purpose_definition;
 mod purpose_parameters;
+mod reached_directly;
 mod reached_functions;
 mod recursion;
 mod reference_table;
@@ -110,6 +112,7 @@ use reify_core::Diagnostic;
 
 pub use affects_by_handed::AffectsByHanded;
 pub use argument_holding::{Holding, holding, own_argument_holds, own_by_name, own_by_path};
+pub use argument_texts::ArgumentTexts;
 pub use can_read::written_with_braces;
 pub use connection::{ConnectEnd, Connection, Connector, EndAt};
 pub use constructor_auto::ConstructorAuto;
@@ -137,10 +140,10 @@ pub use refusal::SourceRefusal;
 pub use search_reads::{Comparing, MeasureShape, MeasureUnit, SearchReads};
 pub use sub_placement::{At, AutoParameter, WrittenAuto};
 pub use table_affects::{
-    ArgumentReads, BelowGiven, BelowGuards, BelowReach, BelowTies, ClaimHops, EmptyHandedPath,
-    GapPlace, GuardAffects, HandedPath, HopGuard, HopGuards, InputsReached, ObjectiveAffects,
-    PlaceAffects, Reach, Reached, Source, SourceAffects, TableAffects, TermAffects, TieClass,
-    UnknownsRead, WriterRead, WrittenValue,
+    ArgumentReads, BelowDirectly, BelowGiven, BelowGuards, BelowReach, BelowTies, ClaimHops,
+    EmptyHandedPath, GapPlace, GuardAffects, HandedPath, HopGuard, HopGuards, InputsReached,
+    ObjectiveAffects, PlaceAffects, Reach, Reached, ReachedDirectly, Source, SourceAffects,
+    TableAffects, TermAffects, TieClass, UnknownsRead, WriterRead, WrittenValue,
 };
 pub use table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};

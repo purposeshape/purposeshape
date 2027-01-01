@@ -176,7 +176,7 @@ fn enum_ctor_param_lowers_to_enum_type() {
     let fit = member_cell_type(&module, "Hole", "fit");
     assert_eq!(
         fit,
-        Type::Enum("Fit".to_string()),
+        reify_test_support::test_enum_type("Fit"),
         "Hole.fit must lower to the module-local `enum Fit`, not the prelude \
          `structure def Fit` from std.tolerancing; got {fit:?}"
     );
@@ -241,7 +241,7 @@ fn shadow_payload_field_lowers_to_enum_type() {
     let f = variant_payload_field_type(&module, "Boxed", "B", "f");
     assert_eq!(
         f,
-        Type::Enum("Fit".to_string()),
+        reify_test_support::test_enum_type("Fit"),
         "`Boxed.B`'s payload field must lower through the SAME shadow set as \
          every param/let/fn/trait position; a `StructureRef` means payload \
          resolution did not see that set (ran outside the \
@@ -652,7 +652,7 @@ structure def Box {
     let xs = member_cell_type(&module, "Box", "xs");
     assert_eq!(
         xs,
-        Type::List(Box::new(Type::Enum("Fit".to_string()))),
+        Type::List(Box::new(reify_test_support::test_enum_type("Fit"))),
         "an alias body naming the shadowing local `enum Fit` must lower its \
          element to Type::Enum, agreeing with a direct `param f: Fit`; got {xs:?}"
     );
@@ -732,7 +732,7 @@ structure def C : HasFit {
     let f = member_cell_type(&module, "C", "f");
     assert_eq!(
         f,
-        Type::Enum("Fit".to_string()),
+        reify_test_support::test_enum_type("Fit"),
         "C.f must still lower to the shadowing local enum; got {f:?}"
     );
 }
@@ -772,7 +772,7 @@ structure def Consumer {
     let f = member_cell_type(&module, "Consumer", "f");
     assert_eq!(
         f,
-        Type::Enum("Fit".to_string()),
+        reify_test_support::test_enum_type("Fit"),
         "Consumer.f must still lower to the shadowing local enum; got {f:?}"
     );
 }
@@ -866,7 +866,7 @@ fn type_param_default_naming_shadowed_enum_lowers_to_enum_in_every_declaration_k
         "type_param_default_shadowed_enum",
         "enum Fit { Loose, Tight }",
         &fit_default_rows(),
-        &Type::Enum("Fit".to_string()),
+        &reify_test_support::test_enum_type("Fit"),
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -925,7 +925,7 @@ structure def S {
     let a = member_cell_type(&module, "S", "a");
     assert_eq!(
         a,
-        Type::Enum("Fit".to_string()),
+        reify_test_support::test_enum_type("Fit"),
         "S.a, filled from `Picked`'s `<T = Fit>` default, must lower to the local enum; got {a:?}"
     );
 }
@@ -956,7 +956,7 @@ structure def S {
         h,
         Type::Applied {
             name: "Holder".into(),
-            args: vec![Type::Enum("Fit".into())],
+            args: vec![reify_test_support::test_enum_type("Fit")],
         },
         "S.h, filled from `Holder`'s `<T = Fit>` default, must carry the local enum; got {h:?}"
     );
@@ -1000,7 +1000,7 @@ structure def S {
             "type alias `Picked<T = Mode>`",
             ALIAS,
             "a",
-            Type::Enum("Mode".into()),
+            reify_test_support::test_enum_type("Mode"),
         ),
         (
             "generic enum `Holder<T = Mode>`",
@@ -1008,7 +1008,7 @@ structure def S {
             "h",
             Type::Applied {
                 name: "Holder".into(),
-                args: vec![Type::Enum("Mode".into())],
+                args: vec![reify_test_support::test_enum_type("Mode")],
             },
         ),
     ];
@@ -1250,7 +1250,7 @@ structure def Consumer {
     let f = member_cell_type(entry, "Consumer", "f");
     assert_eq!(
         f,
-        Type::Enum("Fit".to_string()),
+        reify_test_support::enum_type_in("parts", "Fit"),
         "an imported `pub enum Fit` must win `param f: Fit` over the std \
          `structure def Fit`; got {f:?}"
     );
@@ -1274,7 +1274,7 @@ structure def Foo<T = Fit> {
     let params = type_params_of(program.entry(), DeclKind::Structure, "Foo");
     assert_eq!(
         params[0].default,
-        Some(Type::Enum("Fit".to_string())),
+        Some(reify_test_support::enum_type_in("parts", "Fit")),
         "`<T = Fit>` must name the imported enum"
     );
 }
@@ -1440,7 +1440,10 @@ structure def Foo<T = ThreadSystem> {
     let params = type_params_of(program.entry(), DeclKind::Structure, "Foo");
     assert_eq!(
         params[0].default,
-        Some(Type::Enum("ThreadSystem".to_string())),
+        Some(reify_test_support::enum_type_in(
+            "std.ports.mechanical",
+            "ThreadSystem"
+        )),
         "`<T = ThreadSystem>` naming a std enum lowers to that enum"
     );
 }

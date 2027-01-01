@@ -17,7 +17,7 @@ join before following in `follow` only one owed a poll with no section running''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '4d9bdf05c2c375c5efba1bbb483e2e68316fd9e7'
+blob = '9f91508ee09d39628695f7f42ec9a254b1b41309'
 what = '''
 `look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
 made, then a standing run; since #11941 a standing run owed a poll with no
@@ -197,7 +197,7 @@ keeping steps it took (`Cost`), which keep nothing more'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = 'f8f2f7fad46be9ba0bf7a98d95426eec971bf6e9'
+blob = 'e8925f85efdab89ce84a5e1fad967c5dcc3ef2ca'
 what = '''
 `Walk::decide` (since #11515 every dirty entry re-checked in its turn but a
 child its parent's run declared, `declared_by_its_parent`, decision D4, the

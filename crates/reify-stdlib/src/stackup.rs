@@ -41,30 +41,76 @@ fn parse_sign(v: &Value) -> Option<i64> {
     }
 }
 
+/// Distribution of a contributor's random deviation: the Rust side of the DSL's
+/// `Distribution` enum.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Distribution {
+    #[default]
+    Normal,
+    Uniform,
+    Triangular,
+}
+
+impl Distribution {
+    /// The DSL enum's type name.
+    const TYPE_NAME: &str = "Distribution";
+
+    /// Every variant, in declaration order.
+    const ALL: [Distribution; 3] =
+        [Distribution::Normal, Distribution::Uniform, Distribution::Triangular];
+
+    /// The DSL enum's variant name.
+    fn variant_name(self) -> &'static str {
+        match self {
+            Distribution::Normal => "Normal",
+            Distribution::Uniform => "Uniform",
+            Distribution::Triangular => "Triangular",
+        }
+    }
+
+    fn to_value(self) -> Value {
+        Value::enum_unit(Self::TYPE_NAME, self.variant_name())
+    }
+
+    /// The `.ri` expression naming this variant (`Value`'s Display joins with `::`,
+    /// which does not parse as an enum access).
+    fn dsl_expr(self) -> String {
+        format!("{}.{}", Self::TYPE_NAME, self.variant_name())
+    }
+}
+
+/// Parse a DSL `Distribution` value; anything else is `None`.
+fn parse_distribution(v: &Value) -> Option<Distribution> {
+    match v {
+        Value::Enum { type_name, variant, .. } if type_name == Distribution::TYPE_NAME => {
+            Distribution::ALL.into_iter().find(|d| d.variant_name() == variant)
+        }
+        _ => None,
+    }
+}
+
 // --- stackup error classification ---
 
-/// Internal error classification for tolerance chain validation.
+/// Why [`parse_chain_checked`] rejected a chain; [`chain_error_to_diagnostic`]
+/// maps each variant to its §4.4 diagnostic code.
 ///
-/// Each variant corresponds to one of the §4.4 diagnostic codes returned by
-/// [`parse_chain_checked`] and mapped to a [`Diagnostic`] by
-/// [`chain_error_to_diagnostic`]:
-/// - `EmptyChain`  → `E_StackupEmptyChain`  / `DiagnosticCode::StackupEmptyChain`
-/// - `DimMismatch` → `E_StackupDimMismatch` / `DiagnosticCode::StackupDimMismatch`
-/// - `BadSign`     → `E_StackupBadSign`     / `DiagnosticCode::StackupBadSign`
+/// Per-item variants carry the 0-based chain index and the offending value,
+/// borrowed from the chain argument (`None` when the key is absent).
 ///
-/// Note: `E_StackupBadSamples` / `DiagnosticCode::StackupBadSamples` is classified
-/// separately in [`diagnose`] by directly inspecting `args[1]` for
-/// `monte_carlo_stackup`, because `parse_chain_checked` only validates the chain
-/// argument (not `samples`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StackupError {
-    /// Chain is empty (`Value::List` with zero elements) or not a list.
+/// `StackupBadSamples` is not here: it concerns `monte_carlo_stackup`'s `samples`
+/// argument, which [`diagnose`] checks itself.
+#[derive(Debug, Clone, Copy)]
+enum StackupError<'a> {
+    /// The chain is not a `Value::List`, or is an empty one.
     EmptyChain,
-    /// A contributor entry is not a `Value::Map`, or a required LENGTH field
-    /// (`nominal`, `plus_tol`, `minus_tol`) is missing or not a finite LENGTH scalar.
-    DimMismatch,
-    /// A contributor's `sign` field is not `Value::Int(1)` or `Value::Int(-1)`.
-    BadSign,
+    /// A chain item is not a `Value::Map`.
+    NotAContributor { index: usize, found: &'a Value },
+    /// A contributor field is not a finite LENGTH scalar.
+    DimMismatch { index: usize, field: &'static str, found: Option<&'a Value> },
+    /// A contributor's `sign` is not `Value::Int(1)` or `Value::Int(-1)`.
+    BadSign { index: usize, found: Option<&'a Value> },
+    /// A contributor's `distribution` is present but not a known [`Distribution`].
+    BadDistribution { index: usize, found: &'a Value },
 }
 
 // --- builder functions ---
@@ -91,7 +137,7 @@ fn contributor(args: &[Value]) -> Value {
     };
     let nominal = Value::Scalar { si_value: nominal_si, dimension: DimensionVector::LENGTH };
     let tol = Value::Scalar { si_value: tol_si, dimension: DimensionVector::LENGTH };
-    make_contributor_map(nominal, tol.clone(), tol, sign, "Normal")
+    make_contributor_map(nominal, tol.clone(), tol, sign, Distribution::default())
 }
 
 fn contributor_asym(args: &[Value]) -> Value {
@@ -118,30 +164,18 @@ fn contributor_asym(args: &[Value]) -> Value {
     } else {
         1
     };
-    let dist_variant: &str = if args.len() == 5 {
+    let distribution = if args.len() == 5 {
         match parse_distribution(&args[4]) {
-            Some(v) => v,
+            Some(d) => d,
             None => return Value::Undef,
         }
     } else {
-        "Normal"
+        Distribution::default()
     };
     let nominal = Value::Scalar { si_value: nominal_si, dimension: DimensionVector::LENGTH };
     let plus_tol = Value::Scalar { si_value: plus_tol_si, dimension: DimensionVector::LENGTH };
     let minus_tol = Value::Scalar { si_value: minus_tol_si, dimension: DimensionVector::LENGTH };
-    make_contributor_map(nominal, plus_tol, minus_tol, sign, dist_variant)
-}
-
-fn parse_distribution(v: &Value) -> Option<&str> {
-    match v {
-        Value::Enum { type_name, variant, .. } if type_name == "Distribution" => {
-            match variant.as_str() {
-                s @ ("Normal" | "Uniform" | "Triangular") => Some(s),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
+    make_contributor_map(nominal, plus_tol, minus_tol, sign, distribution)
 }
 
 // --- stackup math helpers ---
@@ -150,14 +184,6 @@ fn parse_distribution(v: &Value) -> Option<&str> {
 /// [`sanitize_value`].
 fn len_result(si: f64) -> Value {
     sanitize_value(Value::Scalar { si_value: si, dimension: DimensionVector::LENGTH })
-}
-
-/// Distribution variant for a contributor's random deviation.
-#[derive(Clone, Copy, Debug)]
-enum Distribution {
-    Normal,
-    Uniform,
-    Triangular,
 }
 
 /// Extracted numeric data from a single contributor map entry.
@@ -169,55 +195,47 @@ struct ContributorData {
     distribution: Distribution,
 }
 
-/// Parse a chain of contributors from a `Value`, returning a typed `StackupError`
-/// when any validation step fails.
-///
-/// Error mapping:
-/// - `v` is not a `Value::List`, or the list is empty → `StackupError::EmptyChain`
-/// - any element is not a `Value::Map`, or a required LENGTH field is invalid → `StackupError::DimMismatch`
-/// - any contributor's `sign` field is not `Value::Int(+1/-1)` → `StackupError::BadSign`
-fn parse_chain_checked(v: &Value) -> Result<Vec<ContributorData>, StackupError> {
+/// Look up the contributor field `key`.
+fn contributor_field<'a>(map: &'a BTreeMap<Value, Value>, key: &str) -> Option<&'a Value> {
+    map.get(&Value::String(key.into()))
+}
+
+/// Read a contributor's required LENGTH field as its SI value.
+fn length_field<'a>(
+    map: &'a BTreeMap<Value, Value>,
+    index: usize,
+    field: &'static str,
+) -> Result<f64, StackupError<'a>> {
+    let found = contributor_field(map, field);
+    found.and_then(len_scalar).ok_or(StackupError::DimMismatch { index, field, found })
+}
+
+/// Parse a chain of contributors from a `Value`, stopping at the first
+/// [`StackupError`]. Only `distribution` may be absent: it then takes
+/// `Distribution::default()`, and a value that is present must parse
+/// (`BadDistribution`).
+fn parse_chain_checked(v: &Value) -> Result<Vec<ContributorData>, StackupError<'_>> {
     let items = match v {
         Value::List(items) if !items.is_empty() => items,
         _ => return Err(StackupError::EmptyChain),
     };
     let mut chain = Vec::with_capacity(items.len());
-    for item in items {
+    for (index, item) in items.iter().enumerate() {
         let map = match item {
             Value::Map(m) => m,
-            _ => return Err(StackupError::DimMismatch),
+            _ => return Err(StackupError::NotAContributor { index, found: item }),
         };
-        let nominal = len_scalar(
-            map.get(&Value::String("nominal".into()))
-                .ok_or(StackupError::DimMismatch)?,
-        )
-        .ok_or(StackupError::DimMismatch)?;
-        let plus_tol = len_scalar(
-            map.get(&Value::String("plus_tol".into()))
-                .ok_or(StackupError::DimMismatch)?,
-        )
-        .ok_or(StackupError::DimMismatch)?;
-        let minus_tol = len_scalar(
-            map.get(&Value::String("minus_tol".into()))
-                .ok_or(StackupError::DimMismatch)?,
-        )
-        .ok_or(StackupError::DimMismatch)?;
-        let sign = parse_sign(
-            map.get(&Value::String("sign".into()))
-                .ok_or(StackupError::BadSign)?,
-        )
-        .ok_or(StackupError::BadSign)?;
-        let distribution = match map.get(&Value::String("distribution".into())) {
-            Some(Value::Enum { type_name, variant, .. }) if type_name.as_str() == "Distribution" => {
-                match variant.as_str() {
-                    "Normal" => Distribution::Normal,
-                    "Uniform" => Distribution::Uniform,
-                    "Triangular" => Distribution::Triangular,
-                    _ => return Err(StackupError::DimMismatch), // unrecognized variant
-                }
-            }
-            None => Distribution::Normal, // default when key absent
-            _ => return Err(StackupError::DimMismatch), // invalid key type
+        let nominal = length_field(map, index, "nominal")?;
+        let plus_tol = length_field(map, index, "plus_tol")?;
+        let minus_tol = length_field(map, index, "minus_tol")?;
+        let found_sign = contributor_field(map, "sign");
+        let sign = found_sign
+            .and_then(parse_sign)
+            .ok_or(StackupError::BadSign { index, found: found_sign })?;
+        let distribution = match contributor_field(map, "distribution") {
+            Some(v) => parse_distribution(v)
+                .ok_or(StackupError::BadDistribution { index, found: v })?,
+            None => Distribution::default(),
         };
         chain.push(ContributorData { nominal, plus_tol, minus_tol, sign, distribution });
     }
@@ -232,30 +250,56 @@ fn parse_chain(v: &Value) -> Option<Vec<ContributorData>> {
     parse_chain_checked(v).ok()
 }
 
-/// Maps a chain-validation error to its corresponding [`Diagnostic`].
-///
-/// Called by [`diagnose`] for all three stackup math builtins — this single
-/// source of truth eliminates the otherwise-duplicated EmptyChain/DimMismatch/
-/// BadSign message strings.
-fn chain_error_to_diagnostic(e: StackupError) -> Option<Diagnostic> {
-    match e {
-        StackupError::EmptyChain => Some(
-            Diagnostic::error("E_StackupEmptyChain: tolerance chain must be non-empty")
-                .with_code(DiagnosticCode::StackupEmptyChain),
-        ),
-        StackupError::DimMismatch => Some(
-            Diagnostic::error(
-                "E_StackupDimMismatch: contributor field must be a finite LENGTH scalar",
-            )
-            .with_code(DiagnosticCode::StackupDimMismatch),
-        ),
-        StackupError::BadSign => Some(
-            Diagnostic::error(
-                "E_StackupBadSign: contributor sign must be Int(+1) or Int(-1)",
-            )
-            .with_code(DiagnosticCode::StackupBadSign),
-        ),
+/// Renders the offending value of a [`StackupError`] for its message.
+fn describe_found(found: Option<&Value>) -> String {
+    match found {
+        Some(v) => format!("found {v}"),
+        None => "missing".to_string(),
     }
+}
+
+/// Maps a chain-validation error to its [`Diagnostic`], for every stackup math builtin.
+///
+/// `NotAContributor` keeps the `StackupDimMismatch` code (PRD §7.2): in practice the
+/// item is the `Undef` of a `contributor(...)` call that refused a wrongly
+/// dimensioned argument.
+fn chain_error_to_diagnostic(e: StackupError<'_>) -> Diagnostic {
+    let (code, message) = match e {
+        StackupError::EmptyChain => (
+            DiagnosticCode::StackupEmptyChain,
+            "E_StackupEmptyChain: tolerance chain must be non-empty".to_string(),
+        ),
+        StackupError::NotAContributor { index, found } => (
+            DiagnosticCode::StackupDimMismatch,
+            format!(
+                "E_StackupDimMismatch: chain[{index}] must be a contributor Map ({})",
+                describe_found(Some(found)),
+            ),
+        ),
+        StackupError::DimMismatch { index, field, found } => (
+            DiagnosticCode::StackupDimMismatch,
+            format!(
+                "E_StackupDimMismatch: chain[{index}] field '{field}' must be a finite LENGTH scalar ({})",
+                describe_found(found),
+            ),
+        ),
+        StackupError::BadSign { index, found } => (
+            DiagnosticCode::StackupBadSign,
+            format!(
+                "E_StackupBadSign: chain[{index}] sign must be Int(+1) or Int(-1) ({})",
+                describe_found(found),
+            ),
+        ),
+        StackupError::BadDistribution { index, found } => (
+            DiagnosticCode::StackupBadDistribution,
+            format!(
+                "E_StackupBadDistribution: chain[{index}] distribution must be one of {} ({})",
+                Distribution::ALL.map(Distribution::dsl_expr).join(", "),
+                describe_found(Some(found)),
+            ),
+        ),
+    };
+    Diagnostic::error(message).with_code(code)
 }
 
 /// Pure classifier: given the name and args of a stdlib call that returned
@@ -268,9 +312,11 @@ fn chain_error_to_diagnostic(e: StackupError) -> Option<Diagnostic> {
 ///
 /// Returns `Some(Diagnostic)` for:
 /// - `E_StackupEmptyChain` — empty or non-list chain arg
-/// - `E_StackupDimMismatch` — contributor not a Map, or required field not a
-///   finite LENGTH scalar
+/// - `E_StackupDimMismatch` — chain item not a contributor Map, or a required
+///   field not a finite LENGTH scalar
 /// - `E_StackupBadSign` — contributor sign not Int(+1/-1)
+/// - `E_StackupBadDistribution` — contributor distribution not a known
+///   `Distribution` variant
 /// - `E_StackupBadSamples` — `monte_carlo_stackup` samples ≤ 0 (not a positive Int)
 ///
 /// **Not diagnosed** (no §4.4 code; `Value::Undef` propagates silently):
@@ -287,7 +333,7 @@ pub fn diagnose(name: &str, args: &[Value]) -> Option<Diagnostic> {
             if args.is_empty() {
                 return None; // arity error handled elsewhere
             }
-            parse_chain_checked(&args[0]).err().and_then(chain_error_to_diagnostic)
+            parse_chain_checked(&args[0]).err().map(chain_error_to_diagnostic)
         }
         "monte_carlo_stackup" => {
             if args.len() < 3 {
@@ -295,7 +341,7 @@ pub fn diagnose(name: &str, args: &[Value]) -> Option<Diagnostic> {
             }
             // Check chain first; if invalid, surface the chain error.
             if let Err(e) = parse_chain_checked(&args[0]) {
-                return chain_error_to_diagnostic(e);
+                return Some(chain_error_to_diagnostic(e));
             }
             // Chain is valid. Check samples arg.
             match &args[1] {
@@ -658,17 +704,14 @@ fn make_contributor_map(
     plus_tol: Value,
     minus_tol: Value,
     sign: i64,
-    dist_variant: &str,
+    distribution: Distribution,
 ) -> Value {
     let mut m = BTreeMap::new();
     m.insert(Value::String("nominal".into()), nominal);
     m.insert(Value::String("plus_tol".into()), plus_tol);
     m.insert(Value::String("minus_tol".into()), minus_tol);
     m.insert(Value::String("sign".into()), Value::Int(sign));
-    m.insert(
-        Value::String("distribution".into()),
-        Value::enum_unit("Distribution", dist_variant),
-    );
+    m.insert(Value::String("distribution".into()), distribution.to_value());
     Value::Map(m)
 }
 
@@ -2020,23 +2063,10 @@ mod tests {
         assert_eq!(d.code, Some(DiagnosticCode::StackupDimMismatch));
     }
 
-    /// (c) sign == Int(2) → StackupBadSign.
-    #[test]
-    fn diagnose_sign_int_2_returns_stackup_bad_sign() {
-        let c = make_bad_sign_contributor(Value::Int(2));
-        let chain = Value::List(vec![c]);
-        let d = diagnose("stackup_rss", &[chain])
-            .expect("diagnose must return Some for sign=Int(2)");
-        assert_eq!(d.severity, Severity::Error);
-        assert_eq!(d.code, Some(DiagnosticCode::StackupBadSign));
-        assert!(d.message.contains("E_StackupBadSign"),
-            "message must contain 'E_StackupBadSign'; got: {:?}", d.message);
-    }
-
     /// (c) sign == Int(0) → StackupBadSign.
     #[test]
     fn diagnose_sign_int_0_returns_stackup_bad_sign() {
-        let c = make_bad_sign_contributor(Value::Int(0));
+        let c = contributor_with("sign", Some(Value::Int(0)));
         let chain = Value::List(vec![c]);
         let d = diagnose("stackup_rss", &[chain])
             .expect("diagnose must return Some for sign=Int(0)");
@@ -2044,14 +2074,121 @@ mod tests {
         assert_eq!(d.code, Some(DiagnosticCode::StackupBadSign));
     }
 
-    /// Helper: a contributor Map with valid Length fields but an arbitrary sign.
-    fn make_bad_sign_contributor(sign: Value) -> Value {
-        let mut m = std::collections::BTreeMap::new();
-        m.insert(Value::String("nominal".into()),   len(0.010));
-        m.insert(Value::String("plus_tol".into()),  len(0.0001));
-        m.insert(Value::String("minus_tol".into()), len(0.0001));
-        m.insert(Value::String("sign".into()),      sign);
+    fn valid_contributor() -> Value {
+        eval_stackup("contributor", &[len(0.010), len(0.0001)]).expect("contributor is a stackup builtin")
+    }
+
+    /// Helper: a [`valid_contributor`] Map with `key` set to `v`, or removed when `v` is `None`.
+    fn contributor_with(key: &str, v: Option<Value>) -> Value {
+        let mut m = expect_map(Some(valid_contributor()));
+        let key = Value::String(key.into());
+        match v {
+            Some(v) => m.insert(key, v),
+            None => m.remove(&key),
+        };
         Value::Map(m)
+    }
+
+    /// Helper: the diagnostic for a bad `chain`, asserting its code before its message parts.
+    fn assert_chain_diagnostic(
+        name: &str,
+        chain: Vec<Value>,
+        code: DiagnosticCode,
+        message_parts: &[&str],
+    ) {
+        let mut args = vec![Value::List(chain)];
+        if name == "monte_carlo_stackup" {
+            args.extend([Value::Int(10), Value::Int(42)]);
+        }
+        let d = diagnose(name, &args)
+            .unwrap_or_else(|| panic!("diagnose({name}, {args:?}) must return Some"));
+        assert_eq!(d.severity, Severity::Error);
+        assert_eq!(d.code, Some(code), "message: {:?}", d.message);
+        for part in message_parts {
+            assert!(d.message.contains(part), "message must contain {part:?}; got: {:?}", d.message);
+        }
+    }
+
+    /// `Undef` is what `contributor(5kg, 0.1mm)` puts in the chain.
+    #[test]
+    fn diagnose_non_map_item_names_its_index_and_what_was_found() {
+        let valid = valid_contributor();
+        assert_chain_diagnostic(
+            "stackup_worst_case",
+            vec![valid, Value::Undef],
+            DiagnosticCode::StackupDimMismatch,
+            &["E_StackupDimMismatch", "chain[1]", "contributor Map", &format!("found {}", Value::Undef)],
+        );
+    }
+
+    #[test]
+    fn diagnose_bad_length_field_names_its_index_and_field() {
+        let valid = valid_contributor();
+        for field in ["nominal", "plus_tol", "minus_tol"] {
+            let bad = Value::Real(0.0001);
+            assert_chain_diagnostic(
+                "stackup_rss",
+                vec![valid.clone(), contributor_with(field, Some(bad.clone()))],
+                DiagnosticCode::StackupDimMismatch,
+                &["chain[1]", field, &format!("found {bad}")],
+            );
+            assert_chain_diagnostic(
+                "stackup_rss",
+                vec![contributor_with(field, None)],
+                DiagnosticCode::StackupDimMismatch,
+                &["chain[0]", field, "missing"],
+            );
+        }
+    }
+
+    #[test]
+    fn diagnose_bad_sign_names_its_index_and_value() {
+        let valid = valid_contributor();
+        let bad = Value::Int(2);
+        assert_chain_diagnostic(
+            "stackup_rss",
+            vec![valid.clone(), valid, contributor_with("sign", Some(bad.clone()))],
+            DiagnosticCode::StackupBadSign,
+            &["E_StackupBadSign", "chain[2]", &format!("found {bad}")],
+        );
+        assert_chain_diagnostic(
+            "stackup_rss",
+            vec![contributor_with("sign", None)],
+            DiagnosticCode::StackupBadSign,
+            &["chain[0]", "missing"],
+        );
+    }
+
+    #[test]
+    fn diagnose_unknown_distribution_variant_returns_bad_distribution() {
+        let bad = Value::enum_unit("Distribution", "Lognormal");
+        let found = format!("found {bad}");
+        assert_chain_diagnostic(
+            "monte_carlo_stackup",
+            vec![valid_contributor(), contributor_with("distribution", Some(bad))],
+            DiagnosticCode::StackupBadDistribution,
+            &[
+                "E_StackupBadDistribution",
+                "chain[1]",
+                "Distribution.Normal",
+                "Distribution.Uniform",
+                "Distribution.Triangular",
+                &found,
+            ],
+        );
+    }
+
+    #[test]
+    fn diagnose_non_distribution_value_returns_bad_distribution() {
+        for bad in [Value::String("Normal".into()), Value::enum_unit("Color", "Normal")] {
+            let found = format!("found {bad}");
+            assert_chain_diagnostic(
+                "stackup_rss",
+                vec![contributor_with("distribution", Some(bad))],
+                DiagnosticCode::StackupBadDistribution,
+                &["chain[0]", &found],
+            );
+        }
     }
 
     /// (d) samples == Int(0) for monte_carlo_stackup → StackupBadSamples.

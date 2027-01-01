@@ -501,7 +501,7 @@ fn checkpoint_type_variant_coverage() {
             dimension: DimensionVector::LENGTH,
         },
         // Named enum (1)
-        Type::Enum("Color".to_string()),
+        reify_test_support::test_enum_type("Color"),
         // Collection types (4)
         Type::List(Box::new(Type::Int)),
         Type::Set(Box::new(Type::Int)),

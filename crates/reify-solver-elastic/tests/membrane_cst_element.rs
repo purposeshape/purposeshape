@@ -23,13 +23,15 @@
 //! interior displacement equals the exact field to 1e-9.
 
 use std::f64::consts::PI;
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 
 use reify_solver_elastic::assembly::test_support::assert_close;
 use reify_solver_elastic::constitutive::IsotropicElastic;
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, CgSolverOptions, DirichletBc, MembranePrestress, SolverMode,
-    apply_dirichlet_row_elimination, assemble_global_stiffness, element_stiffness_membrane_cst,
-    membrane_tangent_stiffness, solve_cg,
+    AssemblyElement, CgSolverOptions, DirichletBc, MembranePrestress, SolverMode,
+    apply_dirichlet_row_elimination, assemble_stiffness, element_stiffness_membrane_cst,
+    membrane_tangent_stiffness, never_cancel, solve_cg,
 };
 
 /// (1) In-plane multi-element patch test: a CST exactly reproduces a constant-
@@ -122,15 +124,12 @@ fn run_in_plane_patch_test() {
         .iter()
         .zip(kes.iter())
         .enumerate()
-        .map(|(id, (t, ke))| AssemblyElement {
-            id,
-            connectivity: t.as_slice(),
-            k_e: ke,
-        })
+        .map(|(id, (t, ke))| AssemblyElement::new(id, t.as_slice(), ke))
         .collect();
 
     // Global membrane stiffness (dofs_per_node derived as 9/3 = 3) + zero load.
-    let mut k_global = assemble_global_stiffness(n_nodes, &elems, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(mut k_global) =
+        assemble_stiffness(n_nodes, &elems, NonZeroUsize::MIN, &mut never_cancel);
     let mut f = vec![0.0_f64; 3 * n_nodes];
 
     let bcs = in_plane_patch_bcs(&nodes);
@@ -368,10 +367,11 @@ fn solve_pressure_center_deflection(divs: usize) -> f64 {
         .iter()
         .zip(kts.iter())
         .enumerate()
-        .map(|(id, (t, kt))| AssemblyElement { id, connectivity: t.as_slice(), k_e: kt })
+        .map(|(id, (t, kt))| AssemblyElement::new(id, t.as_slice(), kt))
         .collect();
 
-    let mut k_global = assemble_global_stiffness(n_nodes, &elems, AssemblyMode::Deterministic);
+    let ControlFlow::Continue(mut k_global) =
+        assemble_stiffness(n_nodes, &elems, NonZeroUsize::MIN, &mut never_cancel);
     let mut f = pressure_nodal_loads(&nodes, &tris, PRESSURE);
 
     let bcs = fixed_edge_bcs(divs);

@@ -7,13 +7,13 @@ use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, FieldSourceKind, ResolvedF
 
 /// Create a literal expression from a value, inferring the type.
 ///
-/// Supports most Value variants including M5 types (Enum, List, Set, Map, Option,
+/// Supports most Value variants including M5 types (List, Set, Map, Option,
 /// Lambda, Field). For empty collections, element/value type defaults to `Real`;
 /// `Option(None)` defaults to `Bool`. Use [`try_infer_type()`] on the value if
 /// you need to detect genuinely ambiguous cases before constructing an expression.
 ///
-/// **Panics** for Frame, Transform, Tensor, and Matrix — their types cannot be
-/// inferred from the value alone. Use [`literal_frame`], [`literal_transform`],
+/// **Panics** for Frame, Transform, Tensor, Matrix, and Enum — their types cannot
+/// be inferred from the value alone. Use [`literal_frame`], [`literal_transform`],
 /// or `CompiledExpr::literal(value, type)` directly.
 pub fn literal(v: Value) -> CompiledExpr {
     let ty = v.infer_type();
@@ -366,17 +366,9 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
-    fn literal_enum_produces_enum_type() {
-        let expr = literal(Value::Enum {
-            type_name: "Color".into(),
-            variant: "Red".into(),
-            payload: vec![],
-        });
-        assert_eq!(expr.result_type, Type::Enum("Color".to_string()));
-        assert!(matches!(
-            expr.kind,
-            CompiledExprKind::Literal(Value::Enum { .. })
-        ));
+    #[should_panic(expected = "infer_type() cannot infer Enum")]
+    fn literal_enum_panics() {
+        let _ = literal(Value::enum_unit("Color", "Red"));
     }
 
     #[test]

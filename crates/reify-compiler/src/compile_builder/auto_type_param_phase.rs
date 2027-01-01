@@ -594,7 +594,7 @@ pub(crate) fn phase_auto_type_param_resolution(
                             CtorSynthesisResult::Ctor(ctor) => {
                                 // mono is a clone of target; value_cells[idx] is the same
                                 // cell with the substituted type — set its default.
-                                mono.value_cells[idx].default_expr = Some(ctor);
+                                mono.value_cells[idx].default_expr = Some(*ctor);
                             }
                             CtorSynthesisResult::NotConstructible(required_param) => {
                                 // Use-site span: find the AutoTypeParam for this type

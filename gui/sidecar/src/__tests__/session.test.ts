@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import type { OutboundMessage, NoticeMessage } from '../types.js';
+import type { InboundMessage, OutboundMessage, NoticeMessage } from '../types.js';
 import { MCP_TOOL_ROUND_TRIP, readClaudeStreamFixture, toolRoundTripRecords } from './claudeStreamFixture.js';
 import { REIFY_DEBUG_TOOL_PREFIX } from '../tool-surface.js';
 
@@ -95,9 +95,11 @@ vi.mock('node:fs', () => {
 });
 
 import { spawn } from 'node:child_process';
+import { createLineReader } from '../ipc.js';
 import { SidecarSession, SPAWN_ERROR_LOG_PREFIX } from '../session.js';
 import { wrapClaudeArgs } from '../sandbox.js';
 import * as os from 'node:os';
+import * as path from 'node:path';
 import { main } from '../index.js';
 import * as mockFs from 'node:fs';
 
@@ -1332,59 +1334,46 @@ describe('SidecarSession timeout', () => {
 
 describe('entrypoint wiring', () => {
   /**
-   * Helper to collect all newline-delimited JSON messages from
-   * the output stream until the stream ends or a timeout.
+   * Runs main() over in-memory streams. Every wait is for a message or for main() to finish, so
+   * vitest's per-test timeout is the only deadline.
    */
-  function collectOutput(output: PassThrough, timeoutMs = 2000): Promise<OutboundMessage[]> {
-    return new Promise((resolve) => {
-      const msgs: OutboundMessage[] = [];
-      let buffer = '';
+  function startMain() {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const lines = createLineReader(output);
+    const received: OutboundMessage[] = [];
+    const finished = main(input, output).finally(() => output.end());
 
-      const onData = (chunk: Buffer | string) => {
-        buffer += chunk.toString();
-        let idx: number;
-        while ((idx = buffer.indexOf('\n')) !== -1) {
-          const line = buffer.slice(0, idx);
-          buffer = buffer.slice(idx + 1);
-          if (line.length > 0) {
-            msgs.push(JSON.parse(line));
+    return {
+      send(message: InboundMessage): void {
+        input.write(JSON.stringify(message) + '\n');
+      },
+      async receiveUntil(type: OutboundMessage['type']): Promise<void> {
+        while (!received.some((msg) => msg.type === type)) {
+          const line = await lines.next();
+          if (line.done) {
+            await finished;
+            throw new Error(`main() finished before sending '${type}'; it sent ${JSON.stringify(received)}`);
           }
+          received.push(JSON.parse(line.value));
         }
-      };
-
-      output.on('data', onData);
-
-      const timer = setTimeout(() => {
-        output.removeListener('data', onData);
-        resolve(msgs);
-      }, timeoutMs);
-
-      output.on('end', () => {
-        clearTimeout(timer);
-        // flush remaining buffer
-        if (buffer.length > 0) {
-          msgs.push(JSON.parse(buffer));
-        }
-        resolve(msgs);
-      });
-    });
+      },
+      /** Closes the input, waits for main() to finish, and returns everything it sent. */
+      async finish(): Promise<OutboundMessage[]> {
+        input.end();
+        await finished;
+        for await (const line of lines) received.push(JSON.parse(line));
+        return received;
+      },
+    };
   }
 
   it('main() reads from provided input stream and writes to provided output stream', async () => {
-    const input = new PassThrough();
-    const output = new PassThrough();
+    const sidecar = startMain();
+    await sidecar.receiveUntil('ready');
 
-    const collecting = collectOutput(output, 500);
+    const msgs = await sidecar.finish();
 
-    // Start main with injected streams
-    const mainPromise = main(input, output);
-
-    // Give it a moment to set up, then close
-    await new Promise((r) => setTimeout(r, 50));
-    input.end();
-    await mainPromise;
-
-    const msgs = await collecting;
     // main() should produce at least a ready message on the output
     expect(msgs.length).toBeGreaterThanOrEqual(1);
     // All messages should be valid OutboundMessage objects with a 'type' field
@@ -1401,24 +1390,12 @@ describe('entrypoint wiring', () => {
       { type: 'result', session_id: 'sess-e2e' },
     ])) as any);
 
-    const input = new PassThrough();
-    const output = new PassThrough();
+    const sidecar = startMain();
+    await sidecar.receiveUntil('ready');
+    sidecar.send({ type: 'send_message', id: 'e2e-1', text: 'Hello' });
+    await sidecar.receiveUntil('done');
 
-    const collecting = collectOutput(output, 1000);
-
-    const mainPromise = main(input, output);
-
-    // Wait for ready, then send a message
-    await new Promise((r) => setTimeout(r, 50));
-    input.write(JSON.stringify({ type: 'send_message', id: 'e2e-1', text: 'Hello' }) + '\n');
-
-    // Give session time to process, then close
-    await new Promise((r) => setTimeout(r, 200));
-    input.end();
-    await mainPromise;
-
-    const msgs = await collecting;
-    const types = msgs.map((m) => m.type);
+    const types = (await sidecar.finish()).map((m) => m.type);
 
     // Should have ready from init, then text_delta and done from the message
     expect(types).toContain('ready');
@@ -1429,19 +1406,11 @@ describe('entrypoint wiring', () => {
   });
 
   it('process sends ready message on startup', async () => {
-    const input = new PassThrough();
-    const output = new PassThrough();
+    const sidecar = startMain();
+    await sidecar.receiveUntil('ready');
 
-    const collecting = collectOutput(output, 500);
+    const msgs = await sidecar.finish();
 
-    const mainPromise = main(input, output);
-
-    // Wait for ready
-    await new Promise((r) => setTimeout(r, 50));
-    input.end();
-    await mainPromise;
-
-    const msgs = await collecting;
     // The first message should be 'ready'
     expect(msgs.length).toBeGreaterThanOrEqual(1);
     expect(msgs[0]).toEqual({ type: 'ready' });
@@ -1456,60 +1425,31 @@ describe('entrypoint wiring', () => {
     hangingProc.stdin = new PassThrough();
     hangingProc.exitCode = null;
 
-    vi.mocked(spawn).mockImplementation(((_cmd: string, _args: string[], opts: any) => {
-      if (opts?.signal) {
-        opts.signal.addEventListener('abort', () => {
-          hangStdout.end();
-          hangingProc.exitCode = null;
-          hangingProc.emit('close', null);
-        });
-      }
-      return hangingProc;
-    }) as any);
-
-    const input = new PassThrough();
-    const output = new PassThrough();
-
-    // Collect messages as they arrive (don't wait for end)
-    const receivedMsgs: OutboundMessage[] = [];
-    let outputBuf = '';
-    output.on('data', (chunk: Buffer) => {
-      outputBuf += chunk.toString();
-      let idx: number;
-      while ((idx = outputBuf.indexOf('\n')) !== -1) {
-        const line = outputBuf.slice(0, idx);
-        outputBuf = outputBuf.slice(idx + 1);
-        if (line.length > 0) receivedMsgs.push(JSON.parse(line));
-      }
+    const spawned = new Promise<void>((resolve) => {
+      vi.mocked(spawn).mockImplementation(((_cmd: string, _args: string[], opts: any) => {
+        if (opts?.signal) {
+          opts.signal.addEventListener('abort', () => {
+            hangStdout.end();
+            hangingProc.exitCode = null;
+            hangingProc.emit('close', null);
+          });
+        }
+        resolve();
+        return hangingProc;
+      }) as any);
     });
 
-    const mainPromise = main(input, output);
+    const sidecar = startMain();
+    await sidecar.receiveUntil('ready');
 
-    // Wait for ready
-    await new Promise((r) => setTimeout(r, 30));
+    // Send a message that hangs, and abort it once its process is running. If the input loop
+    // blocked on the send_message, the abort would never be read and no 'done' would come.
+    sidecar.send({ type: 'send_message', id: 'nb-1', text: 'Hang' });
+    await spawned;
+    sidecar.send({ type: 'abort' });
+    await sidecar.receiveUntil('done');
 
-    // Send a hanging message, then immediately send abort
-    input.write(JSON.stringify({ type: 'send_message', id: 'nb-1', text: 'Hang' }) + '\n');
-    // Small delay so send_message is dispatched before abort is written
-    await new Promise((r) => setTimeout(r, 10));
-    input.write(JSON.stringify({ type: 'abort' }) + '\n');
-
-    // Wait up to 200ms for the abort to be processed and done emitted
-    const deadline = Date.now() + 200;
-    while (Date.now() < deadline) {
-      if (receivedMsgs.some((m) => m.type === 'done')) break;
-      await new Promise((r) => setTimeout(r, 10));
-    }
-
-    // End input so main's for-await loop can exit
-    input.end();
-
-    // Race main against a ceiling so we don't hang the test suite if main stalls
-    await Promise.race([mainPromise, new Promise((r) => setTimeout(r, 500))]);
-
-    // The abort must have been processed while send_message was in-flight:
-    // done should have been emitted for 'nb-1'
-    const dones = receivedMsgs.filter((m) => m.type === 'done');
+    const dones = (await sidecar.finish()).filter((m) => m.type === 'done');
     expect(dones).toHaveLength(1);
     expect(dones[0]).toEqual({ type: 'done', id: 'nb-1' });
   });
@@ -2778,27 +2718,34 @@ describe('SidecarSession sandbox wrap (task 3210)', () => {
 });
 
 describe('session.test.ts /tmp leak guard (task 3283)', () => {
-  // Match exactly the prefix session.ts:309 uses (`mkdtempSync(..., 'reify-mcp-')`).
-  // Narrower than /^reify-/ on purpose: parallel tests in this repo create sibling
-  // prefixes (`reify-tools-` from discover-mcp-tools.test.ts, `reify-commit-`,
-  // `reify-import-test`, `reify-jobserver`, …) whose appearance between snapshots
-  // would otherwise trigger a spurious false-positive leak report.
-  const REIFY_MCP_TMP_PREFIX = /^reify-mcp-/;
+  // The real filesystem, past the vi.mock('node:fs') above: the guard observes actual disk state.
+  let realFs: typeof import('node:fs');
+  beforeAll(async () => {
+    realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+  });
+
+  function makeRealMcpTempDir(tempRoot: string): string {
+    return realFs.mkdtempSync(path.join(tempRoot, 'reify-mcp-'));
+  }
+
+  /**
+   * The names of the entries `run` leaves in the real temp directory. `run` gets a private one,
+   * so other processes that share the host's (sibling test workers, a live reify-gui) cannot
+   * add to it, and every entry left there is a leak.
+   */
+  async function tempEntriesLeftBy(run: () => Promise<void>): Promise<string[]> {
+    const privateTempDir = realFs.mkdtempSync(path.join(os.tmpdir(), 'reify-sidecar-leak-guard-'));
+    vi.stubEnv('TMPDIR', privateTempDir);
+    try {
+      await run();
+      return realFs.readdirSync(privateTempDir);
+    } finally {
+      vi.unstubAllEnvs();
+      realFs.rmSync(privateTempDir, { recursive: true, force: true });
+    }
+  }
 
   it('does not create real /tmp/reify-mcp-* directories during session.handleMessage', async () => {
-    // Obtain handles to the REAL filesystem and os, bypassing any vi.mock('node:fs')
-    // that may be active. This lets the test observe actual on-disk state.
-    const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
-    const realOs = await vi.importActual<typeof import('node:os')>('node:os');
-
-    // Snapshot /tmp before the test.
-    // Filter matches only the prefix session.ts:309 creates (`reify-mcp-`), not
-    // broader sibling prefixes that concurrent tests may produce between snapshots.
-    const tmpdir = realOs.tmpdir();
-    const before = new Set<string>(
-      realFs.readdirSync(tmpdir).filter((name: string) => REIFY_MCP_TMP_PREFIX.test(name))
-    );
-
     vi.mocked(spawn).mockReset();
     vi.mocked(spawn).mockImplementation((() =>
       createMockProcess([{ type: 'result', session_id: 'sess-leak' }])
@@ -2812,39 +2759,37 @@ describe('session.test.ts /tmp leak guard (task 3283)', () => {
     session.onOutput = () => {};
 
     try {
-      await session.handleMessage({ type: 'send_message', id: 'msg-leak', text: 'Hello' });
-
-      // Snapshot /tmp after — the delta (new entries not in `before`) must be empty.
       // If node:fs is NOT mocked, session.ts calls real mkdtempSync and this fails.
-      // Once vi.mock('node:fs', factory) is active, no real dirs are created.
-      const after = new Set<string>(
-        realFs.readdirSync(tmpdir).filter((name: string) => REIFY_MCP_TMP_PREFIX.test(name))
+      const leaked = await tempEntriesLeftBy(() =>
+        session.handleMessage({ type: 'send_message', id: 'msg-leak', text: 'Hello' }),
       );
-      // `leaked` = after \ before (set-difference): if empty, after ⊆ before and
-      // no new /tmp entries appeared. Using set-difference rather than set-equality
-      // is intentional: a concurrent process removing a pre-existing entry would
-      // shrink `after` relative to `before`, but the filter still yields [] (correct).
-      const leaked = [...after].filter((d) => !before.has(d));
-      expect(leaked, 'leaked /tmp/reify-mcp-* dirs: ' + leaked.join(', ')).toHaveLength(0);
+      expect(leaked).toEqual([]);
     } finally {
       // Destroy runs even if the leak assertion throws, so session state doesn't
-      // linger across tests in the same worker. Matches the convention at lines 1414,
-      // 1487, 1511, 1534, 1559, 1588: destroy() is void/synchronous, no await needed.
+      // linger across tests in the same worker.
       session.destroy();
     }
   });
 
-  it('REIFY_MCP_TMP_PREFIX does not match sibling reify-* prefixes from concurrent tests', () => {
-    // Pure regex assertion — no real FS I/O. Guards against future regex widening
-    // (e.g. someone changing /^reify-mcp-/ back to /^reify-/) without going through a
-    // disk-side-effect round-trip. The comment on REIFY_MCP_TMP_PREFIX explains why the
-    // prefixes below (`reify-tools-`, `reify-commit-`, etc.) must not match.
-    expect(REIFY_MCP_TMP_PREFIX.test('reify-tools-abc')).toBe(false);
-    expect(REIFY_MCP_TMP_PREFIX.test('reify-commit-xyz')).toBe(false);
-    expect(REIFY_MCP_TMP_PREFIX.test('reify-import-test')).toBe(false);
-    expect(REIFY_MCP_TMP_PREFIX.test('reify-jobserver')).toBe(false);
-    // And that it still matches what session.ts:309 actually creates:
-    expect(REIFY_MCP_TMP_PREFIX.test('reify-mcp-ab12CD')).toBe(true);
+  it('ignores a reify-mcp-* directory another process makes in the shared temp directory', async () => {
+    const sharedTempDir = os.tmpdir();
+    let foreignDir: string | undefined;
+    try {
+      const leaked = await tempEntriesLeftBy(async () => {
+        foreignDir = makeRealMcpTempDir(sharedTempDir);
+      });
+      expect(leaked).toEqual([]);
+    } finally {
+      if (foreignDir) realFs.rmSync(foreignDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a reify-mcp-* directory the run itself leaves behind', async () => {
+    let leakedDir = '';
+    const leaked = await tempEntriesLeftBy(async () => {
+      leakedDir = makeRealMcpTempDir(os.tmpdir());
+    });
+    expect(leaked).toEqual([path.basename(leakedDir)]);
   });
 });
 

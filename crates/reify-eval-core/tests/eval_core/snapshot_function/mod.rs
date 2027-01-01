@@ -17,6 +17,7 @@ pub(crate) mod gate_runs;
 mod gate_runs_tests;
 mod gate_tests;
 mod gate_walk;
+mod id_order;
 mod judge;
 mod meaning;
 pub(crate) mod merging;

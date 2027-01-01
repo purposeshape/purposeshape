@@ -5,12 +5,12 @@ os.environ:
 
 - planning: every planning subprocess after this stage runs under it. It is
   the ambient env with DF_VERIFY_ROLE normalised, the ~/.cargo/env delta,
-  RUSTC_WRAPPER, CARGO_INCREMENTAL, REIFY_REQUIRE_ORPHAN_AUDIT (so the
-  G-allow pins fail rather than skip when the orphan audit cannot run;
+  CARGO_INCREMENTAL, REIFY_REQUIRE_ORPHAN_AUDIT (so the G-allow pins fail
+  rather than skip when the orphan audit cannot run;
   reify_test_support::REQUIRE_ORPHAN_AUDIT_VAR), the jobserver's
-  CARGO_MAKEFLAGS when the FIFO is adopted, and REIFY_AMBIENT_LD_LIBRARY_PATH.
-  It carries no plan loader path: that is exported only at the phase
-  boundary.
+  CARGO_MAKEFLAGS when the FIFO is adopted, and REIFY_AMBIENT_LD_LIBRARY_PATH,
+  without the compiler-wrapper variables (COMPILER_WRAPPERS). It carries no
+  plan loader path: that is exported only at the phase boundary.
 - steps: planning plus the plan LD_LIBRARY_PATH, without BASH_ENV and ENV,
   which a fresh non-interactive bash per step would otherwise read, and
   without the variables only this verify may act on (STEP_DROPPED_ENV).
@@ -56,8 +56,10 @@ UNKNOWN_BOOT = "-"
 # DF_VERIFY_TEST_COUNTS (a nested verify) would overwrite its attestation, and one that inherited
 # the test-unit cache's session would close it (testunits hands it to a pass's run step alone).
 STEP_DROPPED_ENV = ("BASH_ENV", "ENV", attestation.TEST_COUNTS_ENV, *testunits.SESSION_ENV)
+# Removed whatever the caller exported. Which compiler cache a build uses is scripts/canon_cache.py's decision,
+# made for CANON builds alone; a real-path build runs uncached (docs/notes/host-sccache-retirement.md).
+COMPILER_WRAPPERS = ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER")
 UNCONDITIONAL_EXPORTS = (
-    ("RUSTC_WRAPPER", "sccache"),
     ("CARGO_INCREMENTAL", "0"),
     ("REIFY_REQUIRE_ORPHAN_AUDIT", "1"),
 )
@@ -101,6 +103,8 @@ def build(
         lines.append(CargoEnvSourced(cargo_env))
     else:
         lines.append(CargoEnvMissing())
+    for name in COMPILER_WRAPPERS:
+        planning.pop(name, None)
     for name, value in UNCONDITIONAL_EXPORTS:
         planning[name] = value
         lines.append(Exported(name, value))

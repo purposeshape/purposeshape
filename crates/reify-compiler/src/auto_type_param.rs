@@ -1040,7 +1040,8 @@ fn seed_literal_cells(
 ///   the caller can name it in the diagnostic.
 pub(crate) enum CtorSynthesisResult {
     /// All Param cells are defaulted; returns the zero-arg StructureInstanceCtor.
-    Ctor(reify_ir::CompiledExpr),
+    /// Boxed: a `CompiledExpr` is over Clippy's `large_enum_variant` limit.
+    Ctor(Box<reify_ir::CompiledExpr>),
     /// At least one Param cell is required (no default). The String names the
     /// first such required param (for inclusion in the diagnostic message).
     NotConstructible(String),
@@ -1104,7 +1105,7 @@ pub(crate) fn check_candidate_constructible(candidate: &TopologyTemplate) -> Cto
         .collect();
 
     let members = crate::ctor_members::ctor_template_members(candidate);
-    CtorSynthesisResult::Ctor(CompiledExpr::structure_instance_ctor(
+    CtorSynthesisResult::Ctor(Box::new(CompiledExpr::structure_instance_ctor(
         StructureTypeId(0),
         candidate.name.clone(),
         candidate.version(),
@@ -1114,7 +1115,7 @@ pub(crate) fn check_candidate_constructible(candidate: &TopologyTemplate) -> Cto
         members.geometry_lets,
         None, // synthetic ctor: no user source span
         Type::StructureRef(candidate.name.clone()),
-    ))
+    )))
 }
 
 // ─── Phase C: selection (strict-vs-free dispatch + lexicographic tiebreak) ──

@@ -1,7 +1,8 @@
 //! The builders the tests of the second output's `TableAffects` share
-//! (`can_affect`'s and `gap_places`'s): a source compiled with no error, a
-//! definition's table and what its sources affect, a sub's braces table,
-//! and the sources a table lists for a place where a gap can start.
+//! (`can_affect`'s, `gap_places`'s and `reached_directly`'s): a source
+//! compiled with no error, a definition's table and what its sources
+//! affect, a sub's braces table, and the sources a table lists for a place
+//! where a gap can start.
 
 use std::path::Path;
 

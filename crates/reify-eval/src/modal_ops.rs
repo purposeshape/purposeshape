@@ -20,6 +20,8 @@
 
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 
 use faer::sparse::{SparseRowMat, Triplet};
 
@@ -29,10 +31,10 @@ use reify_ir::{
     OpaqueState, PersistentMap, StructureInstanceData, StructureTypeId, UnitVec3, Value,
 };
 use reify_solver_elastic::{
-    AssemblyElement, AssemblyMode, DirichletBc, EigenSolverOptions, EigenSolverResult,
+    AssemblyElement, DirichletBc, EigenSolverOptions, EigenSolverResult,
     ElementOrder, ElementStiffness, IsotropicElastic, JointStiffness, add_joint_stiffness,
-    assemble_global_stiffness, consistent_element_mass_tet_p1, consistent_element_mass_tet_p2,
-    ShiftInvertFailure, SupportKind, element_stiffness, solve_eigen_dense,
+    assemble_stiffness, consistent_element_mass_tet_p1, consistent_element_mass_tet_p2,
+    ShiftInvertFailure, SupportKind, element_stiffness, never_cancel, solve_eigen_dense,
     try_solve_eigen_shift_invert,
 };
 // Not re-exported from the crate root: the shift-contract C5 rule belongs beside
@@ -675,11 +677,11 @@ fn promote_beam_mesh_to_p2(mesh: &BeamMesh) -> (Vec<[f64; 3]>, Vec<[usize; 10]>)
 /// Assemble one global matrix (`K` or `M`) for an `N`-node tet mesh: build each
 /// element matrix via `element_matrix` (gathering the element's `N`
 /// physical-node coordinates from the connectivity with `std::array::from_fn`),
-/// then scatter through the shared `assemble_global_stiffness`.
+/// then scatter through the shared `assemble_stiffness`.
 ///
 /// Generic over the element node-count `N` so the P1 (`N = 4`) and P2 (`N = 10`)
 /// paths share one assembly loop — called twice per order, once for stiffness and
-/// once for the consistent mass. `assemble_global_stiffness` treats each element
+/// once for the consistent mass. `assemble_stiffness` treats each element
 /// matrix opaquely, so `K` and `M` scatter through the identical path; the only
 /// per-call difference is the `element_matrix` kernel. This collapses the former
 /// `assemble_p1_k_m` / `assemble_p2_k_m` (four near-identical assembly blocks)
@@ -700,13 +702,11 @@ fn assemble_global_matrix<const N: usize>(
         .iter()
         .zip(elems.iter())
         .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement {
-            id,
-            connectivity: conn,
-            k_e,
-        })
+        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn, k_e))
         .collect();
-    assemble_global_stiffness(nodes.len(), &assembly, AssemblyMode::Deterministic)
+    let ControlFlow::Continue(global) =
+        assemble_stiffness(nodes.len(), &assembly, NonZeroUsize::MIN, &mut never_cancel);
+    global
 }
 
 /// Extract the free×free submatrix of `full` over the non-Dirichlet DOFs.

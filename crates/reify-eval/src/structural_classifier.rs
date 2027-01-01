@@ -762,7 +762,7 @@ mod tests {
     #[test]
     fn classify_cell_enum_returns_structural() {
         let id = ValueCellId::new("Part", "mode");
-        let g = graph_with_cell(&id, Type::Enum("Mode".to_string()));
+        let g = graph_with_cell(&id, reify_test_support::test_enum_type("Mode"));
         assert_eq!(classify_cell(&g, &id), ParameterClass::Structural);
     }
 
@@ -815,7 +815,7 @@ mod tests {
         use reify_ir::{Value, ValueMap};
 
         let id = ValueCellId::new("Part", "mode");
-        let g1 = graph_with_cell(&id, Type::Enum("Mode".to_string()));
+        let g1 = graph_with_cell(&id, reify_test_support::test_enum_type("Mode"));
         let g2 = g1.clone();
         let v1 = ValueMap::new();
         let mut v2 = ValueMap::new();
@@ -854,7 +854,7 @@ mod tests {
         use reify_ir::{Value, ValueMap};
 
         let id = ValueCellId::new("Part", "mode");
-        let g1 = graph_with_cell(&id, Type::Enum("Mode".to_string()));
+        let g1 = graph_with_cell(&id, reify_test_support::test_enum_type("Mode"));
         let g2 = g1.clone();
         let mut v1 = ValueMap::new();
         v1.insert(
@@ -963,7 +963,7 @@ mod tests {
         use reify_ir::{Value, ValueMap};
 
         let id = ValueCellId::new("Part", "mode");
-        let g1 = graph_with_cell(&id, Type::Enum("Mode".to_string()));
+        let g1 = graph_with_cell(&id, reify_test_support::test_enum_type("Mode"));
         let g2 = g1.clone();
         let mut v1 = ValueMap::new();
         v1.insert(
@@ -1044,7 +1044,7 @@ mod tests {
         let mut g1 = EvaluationGraph::default();
         for (id, ty) in [
             (len_id.clone(), Type::length()),
-            (enum_id.clone(), Type::Enum("Mode".to_string())),
+            (enum_id.clone(), reify_test_support::test_enum_type("Mode")),
         ] {
             g1.value_cells.insert(
                 id.clone(),
@@ -1315,7 +1315,7 @@ mod tests {
         // this cell would produce false.  The Undef↔absent asymmetry must NOT
         // cause a false rejection — both sides resolve to Value::Undef.
         let id = ValueCellId::new("Part", "mode");
-        let g = graph_with_cell(&id, Type::Enum("Mode".to_string()));
+        let g = graph_with_cell(&id, reify_test_support::test_enum_type("Mode"));
         let g2 = g.clone();
 
         // Case A: old = Some(Undef), new = None (absent).
@@ -1752,8 +1752,11 @@ mod tests {
         use reify_ir::Value;
 
         let derived = ValueCellId::new("MorphDerivedLet", "size_class");
-        let g1 =
-            graph_with_dim_leaf_and(&derived, Type::Enum("Mode".to_string()), ValueCellKind::Let);
+        let g1 = graph_with_dim_leaf_and(
+            &derived,
+            reify_test_support::test_enum_type("Mode"),
+            ValueCellKind::Let,
+        );
         let g2 = g1.clone();
         let mode = |variant: &str| Value::Enum {
             type_name: "Mode".to_string(),
@@ -1979,7 +1982,7 @@ mod tests {
         let leaf = ValueCellId::new("MorphDerivedLet", "mode");
         let g1 = graph_with_dim_leaf_and(
             &leaf,
-            Type::Enum("Mode".to_string()),
+            reify_test_support::test_enum_type("Mode"),
             ValueCellKind::Auto { free: false },
         );
         let g2 = g1.clone();
