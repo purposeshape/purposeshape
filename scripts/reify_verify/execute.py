@@ -375,7 +375,7 @@ def _run_recorded_step(
     """Step `index`'s status, run under the journal's env with the tally's and the test-unit cache's additions,
     the first two noting its edges, and the detect record noting its failure."""
     step = steps[index]
-    env = units.step_env(step, tally.step_env(index, step, journal.step_env(index)))
+    env = units.step_env(index, step, tally.step_env(index, step, journal.step_env(index)))
     journal.step_began(index)
     tally.step_began(index, step, env)
     status = _run_step(step, steps, live, units, env)
