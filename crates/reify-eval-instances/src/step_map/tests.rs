@@ -7,7 +7,7 @@ use reify_core::{
 };
 
 use super::{
-    arguments, as_value, at, at_name, auto, auto_site, bodies, braces_connect,
+    WriterOf, arguments, as_value, at, at_name, auto, auto_site, bodies, braces_connect,
     braces_connect_index, braces_constraint, braces_constraint_index, braces_guard,
     braces_guard_index, braces_member, braces_member_name, brep, call, connect, connect_index,
     constrained, constrained_name, constraint, constraint_index, core_steps, count, count_name,
@@ -15,6 +15,7 @@ use super::{
     guard_index, handed, handed_path, is_made_or_opened, made, made_by, made_list, member,
     member_name, mesh, open, open_chain, place_of, problem, purpose, purpose_index, root, solves,
     structural_query, structural_query_of, structural_query_steps, summary, tolerance, typed,
+    writer_of,
 };
 
 fn name(text: &str) -> PathName {
@@ -638,6 +639,44 @@ fn an_open_step_is_a_fixed_child_or_a_chain_of_sites_apart_from_made() {
         open_chain(&call_chain(&[0])),
     ] {
         assert_ne!(other, open(), "{other:?}");
+    }
+}
+
+/// An instance's writer is its declarer, and an element's is its
+/// collection's declarer. The instance the steps are below has its writer
+/// outside them. A made or an opened instance has none, though it is the
+/// writer of what it declares. An element with no collection's step above it
+/// has none, since the steps do not say who declares it.
+#[test]
+fn an_instance_is_written_by_its_declarer_and_a_made_or_opened_one_by_none() {
+    let sub = |text: &str| member(&name(text));
+    let position = element(&PathElement::Index(0));
+    let key = element(&PathElement::Key(PathKey::new("a")));
+    let site = call_chain(&[0]);
+    for (instance, writer) in [
+        (vec![], WriterOf::Outside),
+        (vec![sub("m")], WriterOf::Below(&[])),
+        (vec![sub("m"), sub("other")], WriterOf::Below(&[sub("m")])),
+        (vec![sub("xs"), position.clone()], WriterOf::Below(&[])),
+        (
+            vec![sub("m"), sub("xs"), key.clone()],
+            WriterOf::Below(&[sub("m")]),
+        ),
+        (
+            vec![sub("xs"), key.clone(), sub("leaf")],
+            WriterOf::Below(&[sub("xs"), key.clone()]),
+        ),
+        (vec![sub("d"), made(&site)], WriterOf::NoOne),
+        (vec![sub("d"), open()], WriterOf::NoOne),
+        (vec![sub("d"), open_chain(&site)], WriterOf::NoOne),
+        (
+            vec![sub("d"), made(&site), sub("leaf")],
+            WriterOf::Below(&[sub("d"), made(&site)]),
+        ),
+        (vec![position], WriterOf::NoOne),
+        (vec![key], WriterOf::NoOne),
+    ] {
+        assert_eq!(writer_of(&instance), writer, "{instance:?}");
     }
 }
 

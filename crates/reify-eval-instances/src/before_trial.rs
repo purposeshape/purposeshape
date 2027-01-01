@@ -21,7 +21,7 @@
 //! two bindings of the solve's declaration that [`BINDINGS`] names: its
 //! instance and the scope that wrote its braces.
 
-use std::cell::LazyCell;
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -167,16 +167,18 @@ impl OwnProblem {
     ///   unknown reaches that through the writer's cells, and where the source
     ///   cannot tell, it counts (specification 1, "Counts").
     ///
-    /// The reasons, with the programs that need each rule, are in PRD 5.3: "As
+    /// What the first and the last say of a constraint is
+    /// [`GroupLines::give`], which [`OwnProblem::lines_reading`] asks too. The
+    /// reasons, with the programs that need each rule, are in PRD 5.3: "As
     /// built (#13156)", and leaf ψ₄'s for a value handed on by path.
     pub(crate) fn inputs_given_to(&self, unknowns: &[UnknownName]) -> Vec<Input> {
         let relation = &self.0.relation;
         let index = RelationIndex::of(relation);
         let in_group: HashSet<&UnknownName> = unknowns.iter().collect();
-        let counting = counted(self.reaches_of(&in_group));
+        let lines = GroupLines::of(self, &in_group);
         let group = GroupBelow::of(self.reaches_of(&in_group), &index);
         let sharing_a_term = self.inputs_sharing_a_term(&in_group);
-        let shares = |given: &InputAffects| {
+        let is_given = |given: &InputAffects| {
             let read_there = |below: &BelowReach| match given.input {
                 Input::Parameter(_) | Input::Handed(_) => {
                     listed_in(&given.read_inside, &below.steps)
@@ -186,55 +188,38 @@ impl OwnProblem {
             let mut constraints = given.reach.constraints.iter().inspect(|_| step());
             let mut below = given.reach.below.iter().inspect(|_| step());
             sharing_a_term.contains(&given.input)
-                || constraints.any(|constraint| counting.contains(constraint))
+                || constraints.any(|constraint| lines.give(&given.input, constraint))
                 || below.any(|below| group.shares(below, &index) && read_there(below))
-        };
-        // Asked for a writer's name only, so found only where one is given.
-        let counting_for_one =
-            LazyCell::new(|| counted(relation.unknowns.iter().map(|listed| &listed.reach)));
-        let read_by_a_constraint_of_no_unknown = |given: &&InputAffects| {
-            matches!(given.input, Input::Writer(_))
-                && given
-                    .reach
-                    .constraints
-                    .iter()
-                    .inspect(|_| step())
-                    .any(|constraint| !counting_for_one.contains(constraint))
         };
         relation
             .inputs
             .iter()
-            .filter(|given| shares(given) || read_by_a_constraint_of_no_unknown(given))
+            .filter(|given| is_given(given))
             .map(|given| given.input.clone())
             .collect()
     }
 
     /// The constraints for which the group of `unknowns` is given `input`,
     /// what the braces read of their writer, in the relation's order: those
-    /// it reaches that count for an unknown of the group, or for no unknown
-    /// of the problem, by the constraint rules of
-    /// [`OwnProblem::inputs_given_to`]. So a line that counts only for
+    /// it reaches that give the group it ([`GroupLines::give`]), as
+    /// [`OwnProblem::inputs_given_to`] asks. So a line that counts only for
     /// another group is not one, nor is an objective. None for any other
     /// input, whose failed cell is the instance's own and named alone
     /// (PRD 5.8).
     fn lines_reading(&self, input: &Input, unknowns: &[UnknownName]) -> Vec<ConstraintName> {
-        let relation = &self.0.relation;
         let reach = match input {
-            Input::Writer(_) => relation.of_input(input),
+            Input::Writer(_) => self.0.relation.of_input(input),
             Input::Parameter(_) | Input::Handed(_) => None,
         };
         let Some(reach) = reach else {
             return Vec::new();
         };
         let in_group: HashSet<&UnknownName> = unknowns.iter().collect();
-        let counting = counted(self.reaches_of(&in_group));
-        let counting_for_one = counted(relation.unknowns.iter().map(|listed| &listed.reach));
+        let lines = GroupLines::of(self, &in_group);
         reach
             .constraints
             .iter()
-            .filter(|constraint| {
-                counting.contains(constraint) || !counting_for_one.contains(constraint)
-            })
+            .filter(|constraint| lines.give(input, constraint))
             .cloned()
             .collect()
     }
@@ -307,6 +292,44 @@ impl OwnProblem {
     /// The problem itself, shared, never copied.
     pub(crate) fn shared(&self) -> Arc<Problem> {
         Arc::clone(&self.0)
+    }
+}
+
+/// The constraints by which a group of unknowns is given what they read.
+struct GroupLines<'p> {
+    relation: &'p ProblemRelation,
+    /// Those that count for an unknown of the group.
+    counting: HashSet<&'p ConstraintName>,
+    /// Those that count for an unknown of the problem, found where one is
+    /// first asked for: only for what is read of the writer.
+    counting_for_one: OnceCell<HashSet<&'p ConstraintName>>,
+}
+
+impl<'p> GroupLines<'p> {
+    fn of(problem: &'p OwnProblem, group: &'p HashSet<&UnknownName>) -> Self {
+        GroupLines {
+            relation: &problem.0.relation,
+            counting: counted(problem.reaches_of(group)),
+            counting_for_one: OnceCell::new(),
+        }
+    }
+
+    /// Whether `constraint`, which `input` reaches, gives the group `input`:
+    /// where it counts for an unknown of the group and, for what the braces
+    /// read of their writer, also where it counts for no unknown of the
+    /// problem. The one home of the rule, for what a group is given and for
+    /// what a solve blocked by it names.
+    fn give(&self, input: &Input, constraint: &ConstraintName) -> bool {
+        self.counting.contains(constraint)
+            || match input {
+                Input::Writer(_) => !self.counting_for_one().contains(constraint),
+                Input::Parameter(_) | Input::Handed(_) => false,
+            }
+    }
+
+    fn counting_for_one(&self) -> &HashSet<&'p ConstraintName> {
+        self.counting_for_one
+            .get_or_init(|| counted(self.relation.unknowns.iter().map(|listed| &listed.reach)))
     }
 }
 

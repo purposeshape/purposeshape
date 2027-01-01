@@ -227,15 +227,18 @@ pub(crate) enum WriterOf<'s> {
     Below(&'s [Step]),
     /// An instance above the one the steps are below.
     Outside,
-    /// No instance: a node made or opened it.
+    /// No instance: a node made or opened it. Also the answer for an
+    /// element whose collection is not among the steps, so that they do not
+    /// say who declares it.
     NoOne,
 }
 
 /// The writer of the instance at `instance` below another: its declarer, a
 /// collection's element's the collection's declarer; outside for the other
-/// instance itself, at no steps; none for a made or an opened instance. The
-/// one home of the rule, for what follows a cause (`cause_follow`) and for
-/// what names a solve's failure (`solve_failure`).
+/// instance itself, at no steps; none for a made or an opened instance, and
+/// for an element with no collection's step above it. The one home of the
+/// rule, for what follows a cause (`cause_follow`) and for what names a
+/// solve's failure (`solve_failure`).
 pub(crate) fn writer_of(instance: &[Step]) -> WriterOf<'_> {
     let Some((last, declarer)) = instance.split_last() else {
         return WriterOf::Outside;
