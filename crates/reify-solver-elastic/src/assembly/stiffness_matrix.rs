@@ -38,9 +38,9 @@
 #[derive(Debug, Clone, PartialEq)]
 pub struct ElementStiffness {
     /// Number of DOFs (rows = columns).
-    pub n_dofs: usize,
+    n_dofs: usize,
     /// Flat row-major storage of length `n_dofs²`.
-    pub data: Vec<f64>,
+    data: Vec<f64>,
 }
 
 impl ElementStiffness {
