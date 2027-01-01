@@ -9,7 +9,10 @@
 //! destructured with no `..` and matched with no `_`, so a field or variant
 //! the second output adds is a compile error here rather than a content that
 //! silently stops covering it. A unit is hashed as its id: its tree and its
-//! content are not the table's. What the second output records beside the
+//! content are not the table's. Nor is an argument's source text, which the
+//! second output records beside the units and the host attaches when it
+//! shows a report, so an edit of a literal argument or of its spelling
+//! changes no table (contract 3.1, 5.4). What the second output records beside the
 //! members, what the constraints can read, what each source can affect and
 //! the units a search reads, holds unit ids and places, never a unit's
 //! tree, and is hashed whole: two tables of equal members can differ only
@@ -241,7 +244,6 @@ pub(crate) fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
         unknown,
         constructor_autos,
         parameter_type,
-        text,
     } = argument;
     parameter.hash(state);
     match written {
@@ -253,8 +255,6 @@ pub(crate) fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
     unknown.hash(state);
     constructor_autos.hash(state);
     parameter_type.hash(state);
-    // A report names an argument by its text (leaf η #11843).
-    text.hash(state);
 }
 
 fn hash_collection<H: Hasher>(collection: Option<&CollectionMember>, state: &mut H) {

@@ -45,10 +45,11 @@ pub(crate) struct Problem {
     /// its instance was given (PRD solve-on-the-core 5.3).
     pub(crate) relation: ProblemRelation,
     /// The content of what its instance's declarer wrote for it, its
-    /// arguments and its braces, as [`written_content`] gives it; none where
-    /// it wrote nothing, for a root or an instance made with arguments. A loop's report finds its
-    /// solve's own instance among its writer's children by it, since the
-    /// core gives a body no path (leaf η #11843, [`crate::loop_side`]).
+    /// arguments and its braces, and of whose units they name, as
+    /// [`written_content`] gives it; none where it wrote nothing, for a root
+    /// or an instance made with arguments. A loop's report finds its solve's
+    /// own instance among its writer's children by it, since the core gives
+    /// a body no path (leaf η #11843, [`crate::loop_side`]).
     pub(crate) written: Option<Hash128>,
     /// Each of its own constraints and objectives listed under a guard,
     /// with the unknowns and inputs that can affect its guards: what a
@@ -107,16 +108,19 @@ impl Problem {
     /// The typed steps of the one instance its children declare whose
     /// declarer wrote what `written` is the content of
     /// ([`written_content`]): a sub, a connector or a keyed collection's
-    /// entry; none where no child, or more than one place, holds one. A
-    /// list collection's elements are written nothing of their own, so
-    /// none is found among them.
+    /// entry; none where no child, or more than one place, holds one.
+    /// Children written alike are told apart by the units they name, and
+    /// those whose units have one number by the definition that writes
+    /// them; where they name no unit, an `auto` alone say, they are not told
+    /// apart. A list collection's elements are written nothing of their own,
+    /// so none is found among them.
     pub(crate) fn child_written(&self, written: Hash128) -> Option<Vec<PathStep>> {
         let mut found: Vec<Vec<PathStep>> = Vec::new();
         for child in &self.children {
             let at = step_map::typed(&child.at);
             let held: Vec<Vec<PathStep>> = match &child.instances {
                 ChildInstances::One { arguments, braces } => {
-                    (written_content(arguments, braces.as_ref()) == written)
+                    (written_content(&child.writer, arguments, braces.as_ref()) == written)
                         .then(|| at.clone())
                         .into_iter()
                         .collect()
@@ -125,7 +129,8 @@ impl Problem {
                 ChildInstances::Keyed(entries) => entries
                     .iter()
                     .filter(|entry| {
-                        written_content(&entry.arguments, entry.braces.as_ref()) == written
+                        written_content(&child.writer, &entry.arguments, entry.braces.as_ref())
+                            == written
                     })
                     .map(|entry| keyed_entry(&at, &entry.key))
                     .collect(),
@@ -183,18 +188,47 @@ fn keyed_entry(at: &[PathStep], key: &PathKey) -> Vec<PathStep> {
         .collect()
 }
 
-/// The content of what a declarer wrote for one instance, its arguments
-/// and its braces' table, hashed as a child's are ([`ChildInstances`]), so
-/// that an instance's own [`Problem::written`] equals its declarer's
-/// child's (leaf η #11843).
-pub(crate) fn written_content(arguments: &[Argument], braces: Option<&MemberTable>) -> Hash128 {
-    struct Written<'w>(&'w [Argument], Option<&'w MemberTable>);
+/// The content of what `writer` wrote for one instance, its `arguments` and
+/// its braces' table, hashed as a child's are ([`ChildInstances`]), so that
+/// an instance's own [`Problem::written`] equals its declarer's child's
+/// (leaf η #11843).
+///
+/// `writer` is covered where anything written can name a unit: a unit's
+/// number means nothing without its definition, and a problem's children
+/// come from two, its own and the writer of its braces' connectors, whose
+/// units can have one number. Where nothing can, an `auto` alone say, it is
+/// left out, so subs two definitions write alike have one problem and share
+/// its planning node and solve.
+pub(crate) fn written_content(
+    writer: &DefinitionName,
+    arguments: &[Argument],
+    braces: Option<&MemberTable>,
+) -> Hash128 {
+    struct Written<'w> {
+        units_of: Option<&'w DefinitionName>,
+        arguments: &'w [Argument],
+        braces: Option<&'w MemberTable>,
+    }
     impl Hash for Written<'_> {
         fn hash<H: Hasher>(&self, state: &mut H) {
-            hash_written(self.0, self.1, state);
+            self.units_of.hash(state);
+            hash_written(self.arguments, self.braces, state);
         }
     }
-    content_of(&Written(arguments, braces))
+    content_of(&Written {
+        units_of: can_name_a_unit(arguments, braces).then_some(writer),
+        arguments,
+        braces,
+    })
+}
+
+/// Whether what is written can name a unit: an argument that is one, or is
+/// written under a guard that is; or a member of the braces, at any depth,
+/// each of which is taken to.
+fn can_name_a_unit(arguments: &[Argument], braces: Option<&MemberTable>) -> bool {
+    arguments.iter().any(|argument| {
+        argument.unit.is_some() || argument.guard.is_some_and(|guard| guard.unit.is_some())
+    }) || braces.is_some_and(|table| !table.is_empty())
 }
 
 /// A guard cell, by the core steps from the problem's instance down to it,

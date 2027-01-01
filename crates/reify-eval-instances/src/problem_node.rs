@@ -200,7 +200,8 @@ pub(crate) fn problem_of(
 }
 
 /// The content of what the instance's declarer wrote for it, `arguments`
-/// and `braces`, as its declarer's problem's child holds them; none where
+/// and `braces`, and of whose units they name, the definition either was
+/// written by, as its declarer's problem's child holds them; none where
 /// it wrote nothing, as for a root or an instance made with arguments. So
 /// a sub written nothing lists the problem its definition's root does,
 /// and a node reused at that second place costs no body run (scenario H6,
@@ -213,14 +214,15 @@ fn written_by_declarer(
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,
 ) -> Option<Hash128> {
-    let arguments = arguments
+    let given = arguments
         .and_then(GivenArguments::written)
-        .map_or(&[][..], WrittenArguments::arguments);
-    if arguments.is_empty() && braces.is_none() {
-        return None;
-    }
+        .filter(|given| !given.arguments().is_empty());
+    let writer = given
+        .map(WrittenArguments::writer)
+        .or(braces.map(|braces| &braces.writer))?;
     Some(problem::written_content(
-        arguments,
+        writer,
+        given.map_or(&[][..], WrittenArguments::arguments),
         braces.map(|braces| &braces.table),
     ))
 }
