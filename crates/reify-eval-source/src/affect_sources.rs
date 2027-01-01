@@ -1,5 +1,5 @@
 //! How the affect pass (leaf γ₁ #11836) names and lists the sources of a
-//! form's table ([`crate::affect_forms`]): its unknowns and parameters, the
+//! form's table ([`crate::definition_forms`]): its unknowns and parameters, the
 //! `auto`s anchored at its members and at what it writes one level below,
 //! and the `auto`s it writes by path (its claims, leaf ψ₄ #12087) with the
 //! guard tests of each hop; and how it names what a table's braces read of
@@ -16,8 +16,8 @@ use reify_core::{
     AutoAnchor, AutoSite, AutoSiteSegment, PathElement, PathKey, PathName, PathStep, Type,
 };
 
-use crate::affect_forms::{BelowKey, Form, Forms, WrittenBelow};
 use crate::constructor_auto::ConstructorAuto;
+use crate::definition_forms::{BelowKey, Form, Forms, WrittenBelow};
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
 use crate::hop_declarations::next_definitions;
@@ -25,7 +25,8 @@ use crate::member_table::{DeclaredType, Member, MemberTable};
 use crate::reference_table::{Reference, ReferenceRoot};
 use crate::sub_placement::At;
 use crate::table_affects::{ClaimHops, HopGuards, Source, WriterRead};
-use crate::table_walk::{Frame, named, walk};
+use crate::table_frame::Frame;
+use crate::table_walk::{named, walk};
 use crate::unit::{Argument, PathArgument, Unit};
 
 /// The sources that can affect one thing.
@@ -65,7 +66,7 @@ pub(crate) fn readable_below<'f, 'd>(
 /// nor for a block over values, whose own unit is read.
 pub(crate) fn element_places<'d>(
     forms: &Forms<'d>,
-    frame: Frame<'d, Form<'d>>,
+    frame: Frame<'d>,
 ) -> Vec<(ReferenceRoot, Vec<PathStep>)> {
     let Some(ForallOver::Collection { root, steps }) = frame.element else {
         return Vec::new();

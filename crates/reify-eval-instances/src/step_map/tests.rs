@@ -1,5 +1,5 @@
 use reify_eval_core::{Link, Space, Step, StepKey};
-use reify_eval_source::{HandedPath, InstanceQuery};
+use reify_eval_source::{HandedPath, InstanceQuery, ReadPlace};
 
 use reify_core::{
     AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, ElementKey,
@@ -10,9 +10,9 @@ use super::{
     arguments, as_value, at, at_name, auto, auto_site, bodies, braces_connect,
     braces_connect_index, braces_constraint, braces_constraint_index, braces_guard,
     braces_guard_index, braces_member, braces_member_name, brep, call, connect, connect_index,
-    constrained, constrained_name, constraint, constraint_index, core_steps, count, count_name,
-    definition, definition_name, defs, display, element, element_of, export_set, guard,
-    guard_index, handed, handed_path, is_made_or_opened, made, made_by, made_list, member,
+    constrained, constrained_at, constrained_place, constraint, constraint_index, core_steps,
+    count, count_name, definition, definition_name, defs, display, element, element_of, export_set,
+    guard, guard_index, handed, handed_path, is_made_or_opened, made, made_by, made_list, member,
     member_name, mesh, open, open_chain, place_of, problem, purpose, purpose_index, root, solves,
     structural_query, structural_query_of, structural_query_steps, summary, tolerance, typed,
 };
@@ -96,14 +96,41 @@ fn a_member_step_reads_back_as_its_name() {
 fn a_constrained_step_reads_back_as_its_name_in_a_space_of_its_own() {
     for n in member_names() {
         let step = constrained(&n);
-        assert_eq!(constrained_name(&step), Some(n.clone()), "{n:?}");
+        let place = ReadPlace::Member(n.clone());
+        assert_eq!(constrained_at(&place), step, "{n:?}");
+        assert_eq!(constrained_place(&step), Some(place), "{n:?}");
+        assert_eq!(handed_path(&step), None, "{n:?}");
         assert_ne!(step, member(&n), "{n:?}");
         assert_ne!(step, braces_member(&n), "{n:?}");
         assert_eq!(member_name(&step), None, "{n:?}");
         assert_eq!(braces_member_name(&step), None, "{n:?}");
         assert_eq!(count_name(&step), None, "{n:?}");
-        assert_eq!(constrained_name(&member(&n)), None, "{n:?}");
-        assert_eq!(constrained_name(&count(&n)), None, "{n:?}");
+        assert_eq!(constrained_place(&member(&n)), None, "{n:?}");
+        assert_eq!(constrained_place(&count(&n)), None, "{n:?}");
+    }
+}
+
+/// Whether a value handed in by path is constrained is asked in the same
+/// space, keyed by the path's text, which holds a `.` as no name does: it
+/// reads back as that path, never as a member, and is no step of the
+/// value's own cell.
+#[test]
+fn a_constrained_step_of_a_handed_path_reads_back_as_the_path() {
+    for (through, text) in [
+        (vec![name("leaf")], "leaf.t"),
+        (vec![name("mid"), name("leaf")], "mid.leaf.t"),
+    ] {
+        let path = HandedPath::new(through, name("t")).expect("a path passes through a sub");
+        let place = ReadPlace::Handed(path.clone());
+        let step = constrained_at(&place);
+        assert_eq!(step.space(), Space::Named("constrained"), "{text}");
+        assert_eq!(*step.key(), StepKey::Name(text.into()));
+        assert_eq!(constrained_place(&step), Some(place), "{text}");
+        assert_ne!(step, constrained(&name("t")), "{text}");
+        assert_eq!(handed_path(&step), None, "{text}");
+        assert_eq!(member_name(&step), None, "{text}");
+        assert_eq!(count_name(&step), None, "{text}");
+        assert_eq!(constrained_place(&handed(&path)), None, "{text}");
     }
 }
 

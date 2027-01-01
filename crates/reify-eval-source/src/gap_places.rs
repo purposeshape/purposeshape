@@ -18,11 +18,11 @@
 //! A layer above [`crate::affect_closures`], which it only reads.
 
 use crate::affect_closures::AffectClosures;
-use crate::affect_forms::Form;
 use crate::affect_sources::{SourceOrder, Sources, ordered};
 use crate::member_table::{CollectionMember, MemberTable};
 use crate::table_affects::{ClaimHops, GapPlace, PlaceAffects, Source};
-use crate::table_walk::{Frame, walk};
+use crate::table_frame::Frame;
+use crate::table_walk::walk;
 
 /// Each place of `table`, standing in `frame`, where an undetermined
 /// verdict's cause can start, with the sources that can affect it, listed
@@ -33,7 +33,7 @@ use crate::table_walk::{Frame, walk};
 /// whether the instance it claims exists.
 pub(crate) fn places<'d>(
     closures: &AffectClosures<'_, 'd>,
-    frame: Frame<'d, Form<'d>>,
+    frame: Frame<'d>,
     table: &'d MemberTable,
     order: &SourceOrder,
     claims: &[ClaimHops],
@@ -77,7 +77,7 @@ pub(crate) fn places<'d>(
 /// and after a list collection the place of its elements.
 fn member_places<'d>(
     closures: &AffectClosures<'_, 'd>,
-    frame: Frame<'d, Form<'d>>,
+    frame: Frame<'d>,
     table: &'d MemberTable,
 ) -> Vec<(GapPlace, Sources)> {
     let mut found: Vec<(GapPlace, Sources)> = Vec::new();

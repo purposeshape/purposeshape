@@ -217,6 +217,31 @@ fn a_gap_behind_a_constrained_test_follows_the_guard_of_what_can_constrain() {
     );
 }
 
+/// So does a gap at a test of a value given by path, through the instance
+/// the path passes: to the guard of the constraint at the path's end, and,
+/// of a sub declared in both arms of a `where`, to the guard of the arm
+/// that gives the value.
+#[test]
+fn a_gap_behind_a_constrained_test_through_a_path_follows_the_guard_it_read() {
+    let model = |on: &str, subs: &str| {
+        format!(
+            "structure def Leaf {{ param t : Length = 1mm  param on : Bool{on}  constraint t >= \
+             1mm where on }}\nstructure def Mid {{ sub leaf : Leaf }}\nstructure def A {{ param \
+             u : Length = 2mm  {subs}  constraint constrained(self.u) }}\n"
+        )
+    };
+    let given = "sub m : Mid { leaf.t = self.u }";
+    assert_starts(
+        &starts(&model("", given), "A", "A/constraint[0]"),
+        &[vec![member("m"), member("leaf"), member("on")]],
+    );
+    let by_arm = format!("param g : Bool  where g {{ {given} }} else {{ sub m : Mid }}");
+    assert_starts(
+        &starts(&model(" = true", &by_arm), "A", "A/constraint[0]"),
+        &[vec![member("g")]],
+    );
+}
+
 #[test]
 fn a_verdict_that_is_not_undetermined_has_no_gap() {
     let satisfied = "structure def B { param load : Force = 10N  param t : Length = 5mm  let \

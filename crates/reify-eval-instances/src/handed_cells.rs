@@ -103,7 +103,12 @@ pub(crate) fn handed_on(values: &[DeclaredHandedValue]) -> impl Iterator<Item = 
 
 /// The step of each of `values`, in order.
 pub(crate) fn steps(values: &[DeclaredHandedValue]) -> impl Iterator<Item = Step> + '_ {
-    values.iter().map(|value| step_map::handed(&value.path))
+    paths(values).map(step_map::handed)
+}
+
+/// The path of each of `values`, in order.
+pub(crate) fn paths(values: &[DeclaredHandedValue]) -> impl Iterator<Item = &HandedPath> {
+    values.iter().map(|value| &value.path)
 }
 
 /// The cell of the value handed by `path` among `values`, at `place`, under

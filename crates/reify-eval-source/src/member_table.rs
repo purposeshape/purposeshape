@@ -18,12 +18,12 @@ use reify_core::{
     PortDirection, SourceSpan, Type,
 };
 
-use crate::affects_by_handed::AffectsByHanded;
 use crate::applied_constraint::{self, AppliedConstraint};
 use crate::argument_names::ArgumentNames;
 use crate::argument_texts::ArgumentTexts;
 use crate::braces::{self, WrittenLet};
 use crate::braces_let_types::{self, BracesLetTypes, LetTyping};
+use crate::by_handed::ByHanded;
 use crate::collection_counts::{self, CountRules, CountSource, ListCollection};
 use crate::connection::{self, ConnectWritten, Connection, Connector, InBraces, Place};
 use crate::constructor_auto::ConstructorAuto;
@@ -301,11 +301,12 @@ pub struct PortBody {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemberTable {
     members: Vec<Member>,
-    reads: TableReads,
-    /// Boxed, as `TableReads::making` is, so a member table held inline in
-    /// an enum's variant stays small.
-    affects: Box<AffectsByHanded>,
-    /// Boxed, as `affects` is.
+    /// Boxed, so a member table held inline in an enum's variant stays
+    /// small.
+    reads: Box<ByHanded<TableReads>>,
+    /// Boxed, as `reads` is.
+    affects: Box<ByHanded<TableAffects>>,
+    /// Boxed, as `reads` is.
     search: Box<SearchReads>,
 }
 
@@ -314,16 +315,24 @@ impl MemberTable {
         self.members.iter()
     }
 
-    /// What the table's constraints can read, which the pass of
+    /// What the table's constraints can read where its instance is handed no
+    /// path that replaces an argument, which the pass of
     /// [`crate::can_read`] records once every unit's references are typed.
     pub fn reads(&self) -> &TableReads {
+        self.reads.plain()
+    }
+
+    /// What the table's constraints can read, by the paths its instance is
+    /// handed; a braces table's, by those the instance the braces are
+    /// written for is.
+    pub fn reads_by_handed(&self) -> &ByHanded<TableReads> {
         &self.reads
     }
 
     /// Records what the table's constraints can read; only the pass of
     /// [`crate::can_read`] calls it.
-    pub(crate) fn set_reads(&mut self, reads: TableReads) {
-        self.reads = reads;
+    pub(crate) fn set_reads(&mut self, reads: ByHanded<TableReads>) {
+        *self.reads = reads;
     }
 
     /// What each source of the table can affect where its instance is handed
@@ -336,13 +345,13 @@ impl MemberTable {
     /// What each source of the table can affect, by the paths its instance
     /// is handed; a braces table's, by those the instance the braces are
     /// written for is.
-    pub fn affects_by_handed(&self) -> &AffectsByHanded {
+    pub fn affects_by_handed(&self) -> &ByHanded<TableAffects> {
         &self.affects
     }
 
     /// Records what each source of the table can affect; only the pass of
     /// [`crate::can_affect`] calls it.
-    pub(crate) fn set_affects(&mut self, affects: AffectsByHanded) {
+    pub(crate) fn set_affects(&mut self, affects: ByHanded<TableAffects>) {
         *self.affects = affects;
     }
 
@@ -1038,7 +1047,7 @@ impl<'l> Lowering<'l> {
     fn finish(self, members: Vec<Member>) -> LoweredTable {
         let members = MemberTable {
             members,
-            reads: TableReads::default(),
+            reads: Box::default(),
             affects: Box::default(),
             search: Box::default(),
         };
@@ -1075,7 +1084,7 @@ impl<'l> Lowering<'l> {
                 .iter()
                 .map(|decl| self.member(decl, written, numbering))
                 .collect(),
-            reads: TableReads::default(),
+            reads: Box::default(),
             affects: Box::default(),
             search: Box::default(),
         }

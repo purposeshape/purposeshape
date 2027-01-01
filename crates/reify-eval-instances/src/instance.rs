@@ -8,7 +8,9 @@
 
 use reify_core::{AutoSite, DefinitionName, PathName};
 use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
-use reify_eval_source::{CollectionMember, InstanceQuery, Member, MemberKind, MemberTable};
+use reify_eval_source::{
+    CollectionMember, HandedIn, InstanceQuery, Member, MemberKind, MemberTable, ReadPlace,
+};
 
 use crate::applied_purpose::{self, DeclaredPurpose};
 use crate::argument_unknowns::{self, ArgumentUnknown};
@@ -28,7 +30,7 @@ use crate::display_list;
 use crate::drawn_members;
 use crate::export_set;
 use crate::failure::{CountFailure, InstanceFailure};
-use crate::given_arguments::GivenArguments;
+use crate::given_arguments::{GivenArguments, handed_in};
 use crate::guards::GuardTest;
 use crate::handed_cells::{self, DeclaredHandedValue};
 use crate::kind_ids;
@@ -55,8 +57,8 @@ pub(crate) struct InstanceKind;
 /// its braces declares, the guard cells of its arguments among the
 /// braces', the parameters its declarer gave an argument, its definition,
 /// its solve, for a purpose instance its subjects, the cells of the terms
-/// of the objectives both tables write, and those of the values handed on
-/// through it by path.
+/// of the objectives both tables write, those of the values handed on
+/// through it by path, and which of those paths replace an argument.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PresentInstance {
     position: Position,
@@ -65,6 +67,10 @@ pub(crate) struct PresentInstance {
     braces: Declared,
     terms: Vec<DeclaredTerm>,
     handed: Vec<DeclaredHandedValue>,
+    /// What it is handed by path, cut to what tells the records of its
+    /// table's reads apart. Empty for a root and for an instance a
+    /// constructor call makes.
+    replacing: HandedIn,
     given: Vec<Given>,
     definition: DefinitionName,
     solve: Solve,
@@ -120,7 +126,7 @@ struct DeclaredGuard {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 32;
+    const VERSION: u32 = 33;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -219,9 +225,11 @@ impl Kind for InstanceKind {
                 .auto(&site, &place)
                 .or_else(|| out.braces.auto(&site, &place));
         }
-        if let Some(name) = step_map::constrained_name(step) {
-            let own = out.own.members.iter().any(|member| *member.name() == name);
-            return own.then(|| declarations::constrained(&name, out.position));
+        if let Some(subject) = step_map::constrained_place(step) {
+            return out
+                .constrained_places()
+                .any(|place| place == subject)
+                .then(|| declarations::constrained(&subject, &out.replacing, out.position));
         }
         if let Some(name) = step_map::member_name(step) {
             return out.own.member(&name, &place);
@@ -269,10 +277,8 @@ impl Kind for InstanceKind {
     /// ([`crate::export_set`]), both made from its own table's bodies and
     /// single subs ([`crate::drawn_members`]). The summary reads none of the
     /// last four. Then its member lists ([`Declared::member_values`]). Last,
-    /// `/constrained[name]` for each name of its definition's own table,
-    /// never its braces' ([`crate::constrained`]): one node per name,
-    /// answering from that table, so a sub, a made instance and an opened
-    /// value of one definition agree on it (D3).
+    /// `/constrained[p]` for each of its [`Self::constrained_places`]
+    /// ([`crate::constrained`]).
     fn steps(out: &PresentInstance) -> impl Iterator<Item = Step> {
         let defs = out.at_root.then(step_map::defs);
         let members = out.member_steps().map(|(step, _)| step);
@@ -289,10 +295,8 @@ impl Kind for InstanceKind {
             step_map::export_set(),
         ];
         let constrained = out
-            .own
-            .members
-            .iter()
-            .map(|member| step_map::constrained(member.name()));
+            .constrained_places()
+            .map(|place| step_map::constrained_at(&place));
         defs.into_iter()
             .chain(members)
             .chain(constraints)
@@ -316,6 +320,21 @@ impl Kind for InstanceKind {
 }
 
 impl PresentInstance {
+    /// What the instance has a `constrained` node for (D3): each name of its
+    /// definition's own table, never its braces', then each path something
+    /// is handed on by through it (#13150). Each node answers from that
+    /// table, so a sub, a made instance and an opened value of one
+    /// definition, handed the same by path, agree.
+    fn constrained_places(&self) -> impl Iterator<Item = ReadPlace> + '_ {
+        let names = self
+            .own
+            .members
+            .iter()
+            .map(|member| ReadPlace::Member(member.name().clone()));
+        let paths = handed_cells::paths(&self.handed).cloned();
+        names.chain(paths.map(ReadPlace::Handed))
+    }
+
     /// What the instance's value reads: its definition, each parameter of
     /// its definition's own table, in declaration order, and each value
     /// handed on through it by path. An instance opened from a value is
@@ -578,6 +597,10 @@ impl Written<'_> {
             subjects: self.subjects.cloned().unwrap_or_default(),
             terms: term_cells::declared((self.table, own_site), braces_site),
             handed: handed_cells::declared(self.arguments, member_kinds.kernel().member_children()),
+            replacing: self
+                .table
+                .reads_by_handed()
+                .telling_apart(&handed_in(self.arguments)),
             own,
             braces,
         }
@@ -810,7 +833,9 @@ fn declared_guards(table: &MemberTable, site: TableSite<'_>) -> Vec<DeclaredGuar
 mod tests {
     use reify_core::PathName;
     use reify_eval_core::{Binding, Declaration, Kind, KindId, Ref, Step};
-    use reify_eval_source::{BranchCondition, DefinitionList, InstanceQuery, MemberKind};
+    use reify_eval_source::{
+        BranchCondition, DefinitionList, InstanceQuery, MemberKind, ReadPlace,
+    };
 
     use super::{InstanceKind, PresentInstance, Written};
     use crate::declarations::{self, AsValueReads, CellSource, OwnDefault, Position, UnitPlace};
@@ -822,9 +847,11 @@ mod tests {
     use crate::member_lists::{Listed, MemberValues};
     use crate::step_map;
     use crate::subject_bindings::SubjectNames;
-    use crate::test_support::{UNKNOWNS, compiled, declared_steps, in_entry, written_by};
+    use crate::test_support::{
+        UNKNOWNS, compiled, declared_steps, handed_path, in_entry, length, opened_with, written_by,
+    };
     use crate::unit_key;
-    use crate::written_arguments::WrittenFor;
+    use crate::written_arguments::{WrittenArguments, WrittenFor};
 
     /// A cell, a sub, a name declared in both branches of a `where` block,
     /// whose guard is the instance's one guard, a member with no name, and a
@@ -1043,6 +1070,130 @@ mod tests {
         }
         let root = instance_of_a(true);
         assert_eq!(kind_at(&root, &constrained("g")), kind_ids::CONSTRAINED);
+    }
+
+    /// `TopD` hands its `Mid` two lengths by path and one by name, and
+    /// `Root` hands `TopD`'s `Mid` one again.
+    const HANDED: &str = "structure def Leaf { param t : Length = 1mm  param v : Length = 1mm }\n\
+                          structure def Mid { param on : Bool = true  sub leaf : Leaf }\n\
+                          structure def TopD { sub m : Mid { on = false  leaf.t = 4mm  leaf.v = \
+                          5mm where on } }\n\
+                          structure def Root { sub top : TopD { m.leaf.t = 7mm } }\n";
+
+    /// The instance of the entry definition `definition` of `definitions`
+    /// that is given `given`, below a root.
+    fn instance_given(
+        definitions: &DefinitionList,
+        definition: &str,
+        given: GivenArguments<'_>,
+    ) -> PresentInstance {
+        let target = in_entry(definition);
+        let written = Written {
+            definition: &target,
+            table: &definitions
+                .get(&target)
+                .unwrap_or_else(|| panic!("the source defines {definition}"))
+                .members,
+            arguments: Some(given),
+            braces: None,
+            given_solves: true,
+            subjects: None,
+        };
+        written.present(Position::Only, false, &MemberKinds::built())
+    }
+
+    /// The `constrained` step of the path `path`.
+    fn constrained_path(path: &str) -> Step {
+        step_map::constrained_at(&ReadPlace::Handed(handed_path(path)))
+    }
+
+    /// Asserts that `instance` lists, last, its `constrained` nodes: one per
+    /// name of `names`, then one per path of `paths`, and declares each, but
+    /// none for each path of `not_handed`.
+    fn assert_constrained(
+        instance: &PresentInstance,
+        names: &[&str],
+        paths: &[&str],
+        not_handed: &[&str],
+    ) {
+        let expected: Vec<Step> = names
+            .iter()
+            .map(|name| constrained(name))
+            .chain(paths.iter().map(|path| constrained_path(path)))
+            .collect();
+        let steps = declared_steps::<InstanceKind>(instance);
+        assert!(steps.ends_with(&expected), "{expected:?} in {steps:?}");
+        for step in &expected {
+            assert_eq!(kind_at(instance, step), kind_ids::CONSTRAINED, "{step:?}");
+        }
+        for path in not_handed {
+            let step = constrained_path(path);
+            assert!(!steps.contains(&step), "{path}");
+            assert!(
+                InstanceKind::declares(instance, &step).is_none(),
+                "{path} is not handed on through it"
+            );
+        }
+    }
+
+    /// Each path something is handed on by through an instance has its
+    /// `constrained` node, after those of its names: its declarer's own, one
+    /// a line from further out hands down, and one a value it is opened from
+    /// carries. A path that ends at the instance gives a parameter of its
+    /// own, which its name's node answers for.
+    #[test]
+    fn each_path_handed_through_an_instance_declares_its_constrained_node() {
+        let definitions = compiled(HANDED);
+        let (own, _) = written_by(&definitions, "TopD", "m");
+        assert_constrained(
+            &instance_given(&definitions, "Mid", GivenArguments::Written(&own)),
+            &["on", "leaf"],
+            &["leaf.t", "leaf.v"],
+            &["leaf.w", "m.leaf.t"],
+        );
+
+        let (top, _) = written_by(&definitions, "Root", "top");
+        assert_constrained(
+            &instance_given(&definitions, "TopD", GivenArguments::Written(&top)),
+            &["m"],
+            &["m.leaf.t"],
+            &["leaf.t", "m.leaf.v"],
+        );
+        let lines = top
+            .handed_to(&name("m"))
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect();
+        let bare = WrittenArguments::new(
+            in_entry("TopD"),
+            WrittenFor::member(name("m"), None),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_constrained(
+            &instance_given(
+                &definitions,
+                "Mid",
+                GivenArguments::Written(&bare.handed(lines)),
+            ),
+            &["on", "leaf"],
+            &["leaf.t"],
+            &["leaf.v", "m.leaf.t"],
+        );
+
+        let opened = opened_with(&[("leaf.t", length(5.0))]);
+        assert_constrained(
+            &instance_given(&definitions, "Mid", GivenArguments::Made(&opened)),
+            &["on", "leaf"],
+            &["leaf.t"],
+            &["leaf.v"],
+        );
+        assert_constrained(
+            &instance_of(&definitions, "Mid", false),
+            &["on", "leaf"],
+            &[],
+            &["leaf.t"],
+        );
     }
 
     fn kind_at(instance: &PresentInstance, step: &Step) -> KindId {

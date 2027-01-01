@@ -3,7 +3,7 @@
 //! [`crate::can_read::record`]. It records into the table's own
 //! [`MemberTable::affects_by_handed`], beside what the table can read, which
 //! it never changes: one record per form of the instance the table is of
-//! ([`crate::affect_forms`]), since an argument a path from further out
+//! ([`crate::definition_forms`]), since an argument a path from further out
 //! replaces decides nothing and only the paths an instance is handed tell
 //! which that is (#13149). A program in which no path replaces an argument
 //! has the plain records alone.
@@ -31,7 +31,7 @@
 //! nothing reads a copy.
 //!
 //! This is the top of the pass's layers, each a crate-level module that
-//! imports only those below it: `affect_forms` lists each definition's forms
+//! imports only those below it: `definition_forms` lists each definition's forms
 //! and what each writes for the instances below it, `affect_sources` names a
 //! form's sources, `affect_closures` settles what can
 //! affect each thing and reads over it, `argument_reads` lists what the
@@ -44,12 +44,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use reify_core::PathName;
 
 use crate::affect_closures::{AffectClosures, BelowInstance};
-use crate::affect_forms::{BelowKey, Form, Forms};
 use crate::affect_sources::{
     Claim, SourceOrder, Sources, claims, named_sources, numbers_holding, ordered, writer_reads,
 };
-use crate::affects_by_handed::AffectsByHanded;
 use crate::argument_reads::argument_reads;
+use crate::by_handed::ByHanded;
+use crate::definition_forms::{BelowKey, Form, Forms};
 use crate::definition_list::Definition;
 use crate::gap_places::places;
 use crate::guard::Guard;
@@ -62,7 +62,8 @@ use crate::table_affects::{
     InputsReached, ObjectiveAffects, Reach, Reached, Source, SourceAffects, TableAffects,
     TermAffects, TieClass, WriterRead,
 };
-use crate::table_walk::{Frame, Written, braces_tables, each_braces_mut, own_units, walk};
+use crate::table_frame::Frame;
+use crate::table_walk::{Written, braces_tables, each_braces_mut, own_units, walk};
 use crate::unit::{Argument, ArgumentScope};
 use crate::unit_id::UnitId;
 
@@ -95,8 +96,8 @@ pub(crate) fn record(definitions: &mut [Definition], stdlib: &[Definition]) {
 /// instance is handed: its own, then each braces table in
 /// [`braces_tables`]' order.
 struct Recorded {
-    own: AffectsByHanded,
-    braces: Vec<AffectsByHanded>,
+    own: ByHanded<TableAffects>,
+    braces: Vec<ByHanded<TableAffects>>,
 }
 
 /// What `definition`'s tables' sources affect, in each form of the instance
@@ -112,7 +113,6 @@ fn recorded<'d>(
         "the pass records over both closures, each the right way round"
     );
     let forms = closures.forms();
-    let each = forms.of_definition(definition);
     let braces = braces_tables(&definition.members)
         .into_iter()
         .map(|(member, written)| {
@@ -120,45 +120,21 @@ fn recorded<'d>(
             // those of its writer. What names a read of the writer is the
             // definitions it passes through, never the writer's form, so the
             // record is one per form of the instance.
-            let key = BelowKey::Written(written.holder.clone());
-            let taken: Vec<Form<'d>> = each
-                .iter()
-                .flat_map(|&form| forms.written(form, member))
-                .filter(|below| below.key == key)
-                .filter_map(|below| below.target)
-                .collect();
+            let taken = forms.taken_by(definition, member, &written);
             let Some(target) = taken.first().map(|form| form.definition) else {
-                return AffectsByHanded::default();
+                return ByHanded::default();
             };
-            by_handed(forms, target, taken, |form| {
+            forms.by_handed(target, taken, |form| {
                 braces_record(closures, direct, form, &written, definition)
             })
         })
         .collect();
     Recorded {
-        own: by_handed(forms, definition, each, |form| {
+        own: forms.by_handed(definition, forms.of_definition(definition), |form| {
             own_record(closures, direct, form)
         }),
         braces,
     }
-}
-
-/// The records of a table whose instance is of `definition` in each of the
-/// forms `taken`: `record` of the plain form, and of each other form taken.
-fn by_handed<'d>(
-    forms: &Forms<'d>,
-    definition: &'d Definition,
-    taken: Vec<Form<'d>>,
-    record: impl Fn(Form<'d>) -> TableAffects,
-) -> AffectsByHanded {
-    let plain = forms.plain(definition);
-    let mut others = BTreeMap::new();
-    for form in taken.into_iter().filter(|form| *form != plain) {
-        others
-            .entry(forms.handed_in(form).clone())
-            .or_insert_with(|| record(form));
-    }
-    AffectsByHanded::new(record(plain), forms.replacing(definition), others)
 }
 
 /// What the sources of `form`'s own table affect.
@@ -406,7 +382,7 @@ fn guard_sources<'d>(closures: &AffectClosures<'_, 'd>, form: Form<'d>, index: u
 /// reads it directly, by `direct`.
 fn objectives_record<'d>(
     closures: &AffectClosures<'_, 'd>,
-    frame: Frame<'d, Form<'d>>,
+    frame: Frame<'d>,
     term_frame: LetFrame<'d>,
     table: &'d MemberTable,
     direct: &AffectClosures<'_, 'd>,
@@ -443,7 +419,7 @@ fn objectives_record<'d>(
 /// number.
 fn guards_record<'d>(
     closures: &AffectClosures<'_, 'd>,
-    frame: Frame<'d, Form<'d>>,
+    frame: Frame<'d>,
     table: &'d MemberTable,
     arguments: impl IntoIterator<Item = &'d Argument>,
     order: &SourceOrder,

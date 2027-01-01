@@ -1,6 +1,6 @@
 //! What can affect each thing of each definition a program reaches (the
 //! affect pass of leaf γ₁ #11836, PRD 5.3), settled as a monotone fixpoint
-//! over the forms ([`crate::affect_forms`]) of the program's definitions and
+//! over the forms ([`crate::definition_forms`]) of the program's definitions and
 //! of the standard library's they reach (made instances' included): each
 //! form's closures are rebuilt from the closures of all, the sets only
 //! grow, and the fixpoint stops when none grows, which a recursive
@@ -77,11 +77,11 @@ use std::collections::{HashMap, HashSet};
 use reify_core::{DefinitionName, PathName, PathStep};
 use reify_ir::CompiledExpr;
 
-use crate::affect_forms::{BelowKey, Form, FormKey, Forms, WrittenBelow};
 use crate::affect_sources::{
     AutosAt, BracesRead, SourceOrder, Sources, braces_read, element_places, entry_read,
     numbers_holding, own_sources, placement_source, readable_below, unknown_sources, writer_reads,
 };
+use crate::definition_forms::{BelowKey, Form, FormKey, Forms, WrittenBelow};
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
 use crate::handed_paths::path_handed;
@@ -95,8 +95,9 @@ use crate::objective_terms;
 use crate::reference_table::{Reference, ReferenceRead, ReferenceRoot};
 use crate::sub_placement::At;
 use crate::table_affects::{HandedPath, Source, WriterRead};
+use crate::table_frame::Frame;
 use crate::table_walk::{
-    Absorb, Frame, Settling, argument_units, named, own_units, parameters, settle, walk,
+    Absorb, Settling, argument_units, named, own_units, parameters, settle, walk,
 };
 use crate::unit::{Argument, ArgumentScope, PathArgument, Unit};
 use crate::unit_id::UnitId;
@@ -471,8 +472,8 @@ impl<'d> AffectClosures<'_, 'd> {
     /// read of them taken in `own`'s terms; and the `auto`s written in it.
     fn argument_sources(
         &self,
-        own: Frame<'d, Form<'d>>,
-        braces: Frame<'d, Form<'d>>,
+        own: Frame<'d>,
+        braces: Frame<'d>,
         key: &BelowKey,
         argument: &Argument,
     ) -> Sources {
@@ -491,7 +492,7 @@ impl<'d> AffectClosures<'_, 'd> {
     /// its path site.
     fn path_argument_sources(
         &self,
-        braces: Frame<'d, Form<'d>>,
+        braces: Frame<'d>,
         key: &BelowKey,
         path: &PathArgument,
     ) -> Sources {
@@ -508,8 +509,8 @@ impl<'d> AffectClosures<'_, 'd> {
     /// What can affect what the units of `argument` read, in `own`'s terms.
     fn argument_units_sources(
         &self,
-        own: Frame<'d, Form<'d>>,
-        braces: Frame<'d, Form<'d>>,
+        own: Frame<'d>,
+        braces: Frame<'d>,
         key: &BelowKey,
         argument: &Argument,
     ) -> Sources {
@@ -632,7 +633,7 @@ impl<'d> AffectClosures<'_, 'd> {
     /// braces' written at `lift` and the sources are in the writer's terms.
     pub(crate) fn units_sources(
         &self,
-        frame: Frame<'d, Form<'d>>,
+        frame: Frame<'d>,
         units: impl IntoIterator<Item = UnitId>,
         autos: Option<&AutosAt<'_>>,
         lift: Option<&BelowKey>,
@@ -649,7 +650,7 @@ impl<'d> AffectClosures<'_, 'd> {
     /// the braces `let`s already read, so a ring of them ends.
     fn unit_sources(
         &self,
-        frame: Frame<'d, Form<'d>>,
+        frame: Frame<'d>,
         unit: UnitId,
         autos: Option<&AutosAt<'_>>,
         lets: &mut HashSet<PathName>,
@@ -678,7 +679,7 @@ impl<'d> AffectClosures<'_, 'd> {
     /// `frame`.
     pub(crate) fn tree_sources(
         &self,
-        frame: Frame<'d, Form<'d>>,
+        frame: Frame<'d>,
         unit: &Unit,
         tree: &CompiledExpr,
         autos: Option<&AutosAt<'_>>,
@@ -710,7 +711,7 @@ impl<'d> AffectClosures<'_, 'd> {
     /// whole path and all, and a read of the instance is lifted.
     fn reference_sources(
         &self,
-        frame: Frame<'d, Form<'d>>,
+        frame: Frame<'d>,
         unit: &Unit,
         tree: &CompiledExpr,
         reference: &Reference,
@@ -779,12 +780,7 @@ impl<'d> AffectClosures<'_, 'd> {
 
     /// `read`, in the terms of `frame`'s instance, in the writer's terms
     /// where `lift` names the braces' place.
-    fn in_terms(
-        &self,
-        frame: Frame<'d, Form<'d>>,
-        lift: Option<&BelowKey>,
-        read: &Sources,
-    ) -> Sources {
+    fn in_terms(&self, frame: Frame<'d>, lift: Option<&BelowKey>, read: &Sources) -> Sources {
         match (lift, frame.writer) {
             (Some(key), Some(writer)) => self.lifted(writer, frame.instance, key, read),
             _ => read.clone(),
@@ -795,7 +791,7 @@ impl<'d> AffectClosures<'_, 'd> {
     /// `frame`.
     fn braces_let_sources(
         &self,
-        frame: Frame<'d, Form<'d>>,
+        frame: Frame<'d>,
         steps: &[PathStep],
         lets: &mut HashSet<PathName>,
         lift: Option<&BelowKey>,
@@ -983,7 +979,7 @@ impl<'d> AffectClosures<'_, 'd> {
     /// instance's numbering; with `lift`, in the writer's terms.
     pub(crate) fn table_constraints(
         &self,
-        frame: Frame<'d, Form<'d>>,
+        frame: Frame<'d>,
         table: &'d MemberTable,
         lift: Option<&BelowKey>,
     ) -> Vec<Sources> {
@@ -1001,7 +997,7 @@ impl<'d> AffectClosures<'_, 'd> {
     /// with `lift`, in the writer's terms.
     pub(crate) fn table_terms(
         &self,
-        frame: Frame<'d, Form<'d>>,
+        frame: Frame<'d>,
         term_frame: LetFrame<'d>,
         table: &'d MemberTable,
         lift: Option<&BelowKey>,
@@ -1073,7 +1069,7 @@ impl<'d> AffectClosures<'_, 'd> {
     /// writer's terms.
     fn constraint_sources(
         &self,
-        frame: Frame<'d, Form<'d>>,
+        frame: Frame<'d>,
         member: &Member,
         enclosing: &[UnitId],
         lift: Option<&BelowKey>,
@@ -1132,7 +1128,7 @@ impl<'d> AffectClosures<'_, 'd> {
     /// instance's own member.
     fn read_of_writer(
         &self,
-        frame: Frame<'d, Form<'d>>,
+        frame: Frame<'d>,
         writer: Form<'d>,
         steps: &[PathStep],
         whole: bool,
@@ -1507,7 +1503,7 @@ impl<'d> AffectClosures<'_, 'd> {
     /// `lift`, the sources are in the writer's terms.
     pub(crate) fn objective_terms(
         &self,
-        frame: Frame<'d, Form<'d>>,
+        frame: Frame<'d>,
         term_frame: LetFrame<'d>,
         member: &Member,
         enclosing: &[UnitId],
@@ -1554,7 +1550,7 @@ impl<'d> AffectClosures<'_, 'd> {
     /// in the terms of `frame`, or of its writer with `lift`.
     fn located_sources(
         &self,
-        frame: Frame<'d, Form<'d>>,
+        frame: Frame<'d>,
         term_frame: LetFrame<'d>,
         at: &Located,
         lift: Option<&BelowKey>,
@@ -1574,7 +1570,7 @@ impl<'d> AffectClosures<'_, 'd> {
 
     /// Every source of `frame`'s table: what a thing the pass cannot see
     /// into is affected by.
-    pub(crate) fn everything(&self, frame: Frame<'d, Form<'d>>) -> Sources {
+    pub(crate) fn everything(&self, frame: Frame<'d>) -> Sources {
         let mut everything = self.closures(frame.instance).everything.clone();
         if let Some(writer) = frame.writer {
             everything.extend(self.read_of_writer(frame, writer, &[], true));

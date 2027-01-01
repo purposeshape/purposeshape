@@ -16,7 +16,7 @@ use reify_core::{
     InstancePath, PathElement, PathKey, PathName, PathStep,
 };
 use reify_eval_core::{InputKey, Link, Root, Space, Step, StepKey};
-use reify_eval_source::{HandedPath, InstanceQuery};
+use reify_eval_source::{HandedPath, InstanceQuery, ReadPlace};
 
 const MEMBER: Space = Space::Named("member");
 const FIXED: Space = Space::Named("fixed");
@@ -114,13 +114,27 @@ pub(crate) fn constrained(name: &PathName) -> Step {
     Step::new(CONSTRAINED, StepKey::Name(name.as_str().into()))
 }
 
-/// The member name `step` is the `constrained` step of; none for a step of
-/// another space.
-pub(crate) fn constrained_name(step: &Step) -> Option<PathName> {
-    match (step.space(), step.key()) {
-        (CONSTRAINED, StepKey::Name(text)) => PathName::new(&**text).ok(),
-        _ => None,
+/// Whether what `place` names of an instance is constrained: a member at
+/// [`constrained`], and the value handed in by a path in the same space,
+/// `/constrained[leaf.t]`, keyed by the path's text as [`handed`] is, which
+/// holds a `.` as no name does. No typed step names the second either.
+pub(crate) fn constrained_at(place: &ReadPlace) -> Step {
+    match place {
+        ReadPlace::Member(name) => constrained(name),
+        ReadPlace::Handed(path) => Step::new(CONSTRAINED, StepKey::Name(path.text().into())),
     }
+}
+
+/// The place `step` is the `constrained` step of; none for a step of
+/// another space.
+pub(crate) fn constrained_place(step: &Step) -> Option<ReadPlace> {
+    let (CONSTRAINED, StepKey::Name(text)) = (step.space(), step.key()) else {
+        return None;
+    };
+    PathName::new(&**text)
+        .ok()
+        .map(ReadPlace::Member)
+        .or_else(|| handed_path_of_text(text).map(ReadPlace::Handed))
 }
 
 /// The fixed child holding the definition table, in space `fixed` by its
@@ -858,17 +872,17 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
 
 /// The place the node at `node` is of, named as a relation names a place.
 /// An instance's problem, a node's made list, a structural query's list and
-/// whether a member is constrained are each of what holds them; any other
-/// node is its own place. A query's list and a `constrained` node have no
-/// typed step ([`typed`]), so a gap or a failure that starts at one is
-/// named by its holder.
+/// whether a member or a handed path is constrained are each of what holds
+/// them; any other node is its own place. A query's list and a
+/// `constrained` node have no typed step ([`typed`]), so a gap or a failure
+/// that starts at one is named by its holder.
 pub(crate) fn place_of(node: &[Step]) -> &[Step] {
     match node.split_last() {
         Some((last, held))
             if *last == problem()
                 || *last == made_list()
                 || structural_query_of(last).is_some()
-                || constrained_name(last).is_some() =>
+                || constrained_place(last).is_some() =>
         {
             held
         }
