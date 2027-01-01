@@ -1674,6 +1674,21 @@ merge_deep:
   # Leo's ruling 4C (dark_factory esc-3190-1 follow-up, 2026-10-30): deep chain tips run on the laptop only; a local reify tip's median is 5729 s warm / 8504 s cold vs 1592 s on the laptop.
   chain_tip_hosts: remote_only
 
+# Culprit scan of a red batch: Leo's ruling of 2026-12-31 on dark_factory gate 11058
+# ("11058 phase 2"; dark-factory plans/merge-batches-phase2-decision-2026-12-31.md):
+# make reify's failed batches scannable before its merge load is raised.
+# scan: auto — a red batch is scanned for its culprit while one scanned tree costs at
+# most 0.4 of a verify on the lane's own rows; if it costs more the lane switches
+# scanning off and files one escalation.
+# scan_member_command — required by dark_factory task 15765 to re-run one failed
+# run-all member; without it a red naming only members takes the fallback. It builds
+# nothing first, so a member that drives a prebuilt binary fails on the root tree too
+# and the scan releases every request instead of convicting one.
+# Rollback: remove this block or set scan: off. Green tier: reload_config.
+merge_evidence:
+  scan: auto
+  scan_member_command: 'REIFY_RUN_ALL_MEMBER_SUBSET={member} bash tests/infra/run_all.sh'
+
 # Narrow merge gate (dark_factory:11763): reify's adoption record is docs/notes/narrow-merge-gate.md.
 narrow_merge_gate:
   enabled: true
