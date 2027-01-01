@@ -508,8 +508,9 @@ fn parse_spec_bounds(min_arg: &Value, max_arg: &Value) -> Result<Option<(f64, f6
     }
 }
 
-/// Stub implementation for Monte Carlo stack-up (step-2: validation + key scaffold).
-/// Real sampling math is added in step-4.
+/// Monte Carlo stack-up of a contributor chain: draws `samples` gaps, in which every
+/// contributor deviates independently about its mid-tolerance, and reports their mean,
+/// sigma, extremes, quantiles and, given spec bounds, yield (PRD §3.3).
 fn monte_carlo_stackup(args: &[Value]) -> Value {
     // (a) arity guard: 3..=6 args only
     if !(3..=6).contains(&args.len()) {
@@ -578,23 +579,25 @@ fn monte_carlo_stackup(args: &[Value]) -> Value {
 
     // --- Core Monte Carlo sampling ---
 
-    // Compute nominal gap and per-contributor half-bands
     let mut gap_nominal = 0.0_f64;
     for c in &chain {
         gap_nominal += c.sign as f64 * c.nominal;
     }
 
-    // Allocate per-trial gap vector, initialised to the nominal gap
-    let mut gaps: Vec<f64> = vec![gap_nominal; n_samples];
+    let gap_mean = gap_nominal + mean_shift(&chain);
+
+    // Per-trial gaps. Each starts at the mean gap, so a deviation in [-t_i, +t_i] spans
+    // the contributor's own limits.
+    let mut gaps: Vec<f64> = vec![gap_mean; n_samples];
 
     // Outer: contributor index ascending; inner: draw index ascending.
     // Per-contributor sub-seed via SplitMix64-XOR to avoid Box–Muller spare
     // leakage across contributor boundaries (design decision §2 in plan).
     let mut any_sampled = false;
     for (i, c) in chain.iter().enumerate() {
-        let t_i = (c.plus_tol + c.minus_tol) / 2.0; // symmetric half-band
+        let t_i = (c.plus_tol + c.minus_tol) / 2.0; // half-band about mid-tolerance
         if t_i == 0.0 {
-            continue; // zero tolerance → no contribution to variance
+            continue; // zero-width band → no contribution to variance
         }
         any_sampled = true;
         let sub_seed = seed_u64 ^ (i as u64).wrapping_mul(0x9E3779B97F4A7C15);
@@ -610,20 +613,20 @@ fn monte_carlo_stackup(args: &[Value]) -> Value {
         }
     }
 
-    // INV-5: degenerate short-circuit — all tolerances are zero, no sampling occurred.
+    // INV-5: degenerate short-circuit — every band has zero width, no sampling occurred.
     // Return exact values to avoid FP accumulation errors in mean computation.
     if !any_sampled {
         let yf = spec_bounds.map(|(spec_min, spec_max)| {
-            if gap_nominal >= spec_min && gap_nominal <= spec_max { 1.0_f64 } else { 0.0_f64 }
+            if gap_mean >= spec_min && gap_mean <= spec_max { 1.0_f64 } else { 0.0_f64 }
         });
         return build_mc_map(
             gap_nominal,
-            len_result(gap_nominal), // mc_mean  = nominal_gap (exact)
-            len_result(0.0),         // mc_sigma = 0.0 (exact)
-            len_result(gap_nominal), // mc_min   = nominal_gap (exact)
-            len_result(gap_nominal), // mc_max   = nominal_gap (exact)
-            len_result(gap_nominal), // mc_p_low  = nominal_gap (exact)
-            len_result(gap_nominal), // mc_p_high = nominal_gap (exact)
+            len_result(gap_mean), // mc_mean   = mean gap (exact)
+            len_result(0.0),      // mc_sigma  = 0.0 (exact)
+            len_result(gap_mean), // mc_min    = mean gap (exact)
+            len_result(gap_mean), // mc_max    = mean gap (exact)
+            len_result(gap_mean), // mc_p_low  = mean gap (exact)
+            len_result(gap_mean), // mc_p_high = mean gap (exact)
             n_samples,
             seed_i64,
             yf,
@@ -770,8 +773,7 @@ mod tests {
 
     #[test]
     fn eval_builtin_zero_arg_stackup_math_returns_undef() {
-        // stackup_worst_case and stackup_rss are fully implemented; 0-arg calls hit the arity
-        // guard and still return Undef.  monte_carlo_stackup is the only remaining stub.
+        // 0-arg calls hit the arity guard of each stack-up math builtin.
         assert!(crate::eval_builtin("stackup_worst_case", &[]).is_undef());
         assert!(crate::eval_builtin("stackup_rss", &[]).is_undef());
         assert!(crate::eval_builtin("monte_carlo_stackup", &[]).is_undef());
