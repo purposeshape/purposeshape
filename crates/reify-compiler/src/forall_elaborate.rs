@@ -10,7 +10,9 @@
 //! `elaborate_forall_connect`) are called from `compile_structure_inner`'s
 //! deferred sub-pass, which runs after the main second-pass loop completes
 //! so that `sub_components` and `value_cells` (count cells included) are
-//! fully populated regardless of source order.
+//! fully populated regardless of source order. One link between them is not:
+//! a collection sub written after its count constraint gets its
+//! `SubComponentDecl::count_cell` only after this sub-pass.
 //!
 //! Compile-time count resolution covers three shapes:
 //!   * `ListLiteral` collections — count = `items.len()`, per-element
@@ -25,14 +27,17 @@
 //!     replacement is `IndexAccess { object: Ident(name), index: StringLiteral(key) }`
 //!     for each key in `keyed_members` declaration order.
 //!
+//! A sub may be written `self.<name>` as well as `<name>` (spec §8.6).
+//!
 //! Anything else (non-iterable, undef count, multi-hop indirection) emits
-//! zero decls at compile time. A set-typed collection also emits zero decls,
-//! plus one `ForallBlockOverSetNeedsNewEngine` error: this engine does not
-//! elaborate a block over a set yet. A collection sub whose count is not yet
-//! known is `Deferred`: its per-element body is captured as a
+//! zero decls at compile time. A range this engine does not elaborate yet (an
+//! `UnevaluatedRange`: a set, or a list value such as a `let`, a `param` or a
+//! call's result) also emits zero decls, plus one error naming the block. A
+//! `Deferred` block's per-element body is captured as a
 //! `CompiledForallTemplate` on `TopologyTemplate.forall_templates`, and
-//! `Engine::edit_param`'s collection-count phase (reify-eval
-//! `engine_edit.rs`) re-elaborates it whenever the count becomes known.
+//! `Engine::edit_param`'s collection-count phase (reify-eval `engine_edit.rs`)
+//! re-elaborates it whenever the count becomes known. `ResolveForallOutcome`
+//! says which collections are `Deferred`.
 //!
 //! Captured for runtime re-elaboration: `Constraint` bodies without a
 //! where-clause, and `Connect` bodies whose endpoints parse as a `PortPath`
@@ -46,21 +51,21 @@
 //!
 //! **Criterion 6 — empty collection:** any collection that resolves to zero
 //! elements (a `ListLiteral([])` or a count-cell with value `0`) produces
-//! `Some(vec![])` from `resolve_forall_elements`. All callers iterate over
+//! `Resolved(vec![])` from `resolve_forall_elements`. All callers iterate over
 //! this empty Vec zero times, emitting no decls and no diagnostics. This
 //! property is upheld by the per-element `for` loops in
 //! `elaborate_forall_constraint` and `elaborate_forall_connect`; code that
 //! must only run per-element MUST stay inside those loops.
 //!
-//! **Criterion 7 first-half — undef count, compile time:** a collection sub
-//! whose count cell is missing or non-literal returns
-//! `ResolveForallOutcome::Deferred` from `resolve_forall_elements`. The
-//! callers emit zero decls, and capture a `CompiledForallTemplate`
-//! describing the per-element body so the runtime can re-elaborate when the
-//! count later becomes known — or, for a body that is not captured, emit its
-//! one info diagnostic. A well-formed body raises no error; a captured
-//! body's own errors (a connect endpoint check, a constraint body that does
-//! not compile) are reported once, at capture.
+//! **Criterion 7 first-half — undef count, compile time:** for a collection
+//! sub whose count is not known here, `resolve_forall_elements` returns
+//! `Deferred` or `Skip`, by the rule on `ResolveForallOutcome`. The callers
+//! emit zero decls for either. For `Deferred` they also capture a
+//! `CompiledForallTemplate` describing the per-element body so the runtime can
+//! re-elaborate when the count later becomes known — or, for a body that is
+//! not captured, emit its one info diagnostic. A well-formed body raises no
+//! error; a captured body's own errors (a connect endpoint check, a constraint
+//! body that does not compile) are reported once, at capture.
 //!
 //! **Criterion 7 second-half — runtime re-elaboration:** performed by
 //! `Engine::edit_param` for the captured body shapes listed above. The
@@ -71,8 +76,9 @@
 //! through `ForallDiagnosticSink`, which reports each distinct diagnostic once
 //! per declaration and only ever filters — so the zero-diagnostic guarantees
 //! above are unaffected. The window covers those loops and nothing else: the
-//! non-iterable-collection error, the over-set error and the deferred-path info
-//! diagnostics are emitted before it opens, each already exactly once.
+//! non-iterable-collection error, the unevaluated-range error and the
+//! deferred-path info diagnostics are emitted before it opens, each already
+//! exactly once.
 
 use std::collections::HashMap;
 
@@ -108,26 +114,75 @@ fn not_re_elaborated_info(construct: &str, emits: &str) -> Diagnostic {
     ))
 }
 
-/// The error for a `forall` block over a set, which this engine does not
+/// What a `forall` block ranges over when this engine does not elaborate it
+/// per element yet.
+#[derive(Clone, Copy)]
+pub(crate) enum UnevaluatedRange {
+    /// A set.
+    Set,
+    /// A list neither written in the block nor a list `sub` of the structure:
+    /// a `let`, a `param`, a call's result.
+    ListValue,
+}
+
+/// How a report codes and names an [`UnevaluatedRange`].
+struct RangeWording {
+    code: DiagnosticCode,
+    /// The range, where the report says what the block ranges over.
+    range: &'static str,
+    /// The range, where the report says what the engine does not evaluate.
+    unevaluated: &'static str,
+    /// The collection's place in the expression form the report offers.
+    placeholder: &'static str,
+}
+
+impl UnevaluatedRange {
+    fn wording(self) -> RangeWording {
+        match self {
+            Self::Set => RangeWording {
+                code: DiagnosticCode::ForallBlockOverSetNeedsNewEngine,
+                range: "a set",
+                unevaluated: "a set",
+                placeholder: "<set>",
+            },
+            Self::ListValue => RangeWording {
+                code: DiagnosticCode::ForallBlockOverListValueNeedsNewEngine,
+                range: "a list that is neither written in the block nor a list `sub` of the \
+                        structure",
+                unevaluated: "such a list",
+                placeholder: "<list>",
+            },
+        }
+    }
+}
+
+/// The error for a `forall` block over a `range` this engine does not
 /// elaborate per element yet. `consequence` says what the block loses;
 /// `meanwhile`, when given, names a form this engine does evaluate.
-fn over_set_not_evaluated(
+fn block_not_evaluated(
+    range: UnevaluatedRange,
     variable: &str,
     entity_name: &str,
     span: reify_core::SourceSpan,
     consequence: &str,
     meanwhile: Option<String>,
 ) -> Diagnostic {
+    let RangeWording {
+        code,
+        range,
+        unevaluated,
+        ..
+    } = range.wording();
     let base = format!(
-        "`forall {variable}` in `{entity_name}` ranges over a set, and this engine does not \
-         evaluate a `forall` block over a set yet, so {consequence}"
+        "`forall {variable}` in `{entity_name}` ranges over {range}, and this engine does not \
+         evaluate a `forall` block over {unevaluated} yet, so {consequence}"
     );
     let message = match meanwhile {
         Some(form) => format!("{base}; write it as {form}, which this engine does evaluate"),
         None => base,
     };
     Diagnostic::error(message)
-        .with_code(DiagnosticCode::ForallBlockOverSetNeedsNewEngine)
+        .with_code(code)
         .with_label(DiagnosticLabel::new(
             span,
             "not evaluated by this engine yet",
@@ -142,24 +197,29 @@ fn over_set_not_evaluated(
 ///   * `Deferred { count_cell, sub_name }` — count is not yet known (PRD
 ///     criterion 7 second-half); capture a runtime template and emit zero
 ///     compile-time decls.
-///   * `OverSet` — a set-typed collection: emit zero decls and report the block.
+///   * `NotElaborated(range)` — a range this engine does not elaborate yet:
+///     emit zero decls and report the block.
 ///   * `Skip` — non-iterable / type error (diagnostic already emitted, or
-///     anti-cascade), or a list whose count is not known: emit zero decls.
+///     anti-cascade), or a collection sub with no count cell: emit zero decls.
+///
+/// A collection sub's outcome follows its `SubComponentDecl::count_cell`:
+/// `None` gives `Skip`, a cell [`resolve_count_cell_literal`] reads as a
+/// literal gives `Resolved`, and any other cell gives `Deferred`.
 pub(crate) enum ResolveForallOutcome {
     Resolved(Vec<reify_ast::Expr>),
     Deferred {
         count_cell: ValueCellId,
         sub_name: String,
     },
-    /// A set-typed collection, which this engine does not elaborate per element.
-    OverSet,
+    /// A range this engine does not elaborate per element.
+    NotElaborated(UnevaluatedRange),
     Skip,
 }
 
-/// Resolve the collection expression of a `forall` decl to a Vec of
-/// per-element replacement ASTs.
+/// Resolve the collection expression of a `forall` decl, to per-element
+/// replacement ASTs when its elements are known at compile time.
 ///
-/// Returns `Some(elements)` when:
+/// Returns `Resolved(elements)` when:
 ///   * The collection is a `ListLiteral` (any length) — elements are the
 ///     literal items.
 ///   * The collection is an `Ident(name)` referring to a collection sub
@@ -171,22 +231,19 @@ pub(crate) enum ResolveForallOutcome {
 ///     `keyed_members` declaration order. Always `Resolved` at compile time
 ///     because keyed member sets are author-assigned and static.
 ///
-/// Returns `None` (caller emits zero decls) when:
-///   * The collection is an `Ident` for a collection sub whose count cell
-///     is missing or non-literal (PRD criterion 7's silent-skip half — defers
-///     re-elaboration to future SchemaNode work).
-///   * The collection is some other expression that type-checks to
-///     `Type::List(_)` (a List value whose count isn't statically known —
-///     same defer case).
-///   * The collection's compiled type is `Type::Error` (anti-cascade — the
-///     upstream error has already been emitted by `compile_expr`).
+/// Returns `Deferred` or `Skip`, by the rule on [`ResolveForallOutcome`], when
+/// the collection is an `Ident(name)` referring to any other collection sub.
 ///
-/// Returns `OverSet` (the caller reports the block) when the collection's
-/// compiled type is `Type::Set(_)`.
+/// A sub's name may be written `self.<name>` in every case here; the elements
+/// name it bare.
 ///
-/// Emits a diagnostic and returns `None` when:
-///   * The collection's compiled type is anything else (Int, Bool, Scalar,
-///     etc.) — a genuinely non-iterable collection expression.
+/// For any other expression the compiled type decides:
+///   * `Type::Set(_)` or `Type::List(_)` — `NotElaborated`; the caller reports
+///     the block.
+///   * `Type::Error` — `Skip` (anti-cascade — the upstream error has already
+///     been emitted by `compile_expr`).
+///   * anything else (Int, Bool, Scalar, etc.) — `Skip`, after emitting a
+///     diagnostic: a genuinely non-iterable collection expression.
 ///
 /// Diagnostic wording mirrors the expression-form forall/exists at
 /// `expr.rs:1791-1799` for symmetry: `cannot iterate over non-collection
@@ -199,131 +256,141 @@ fn resolve_forall_elements(
     scope: &CompilationScope,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> ResolveForallOutcome {
-    use reify_ast::{Expr, ExprKind};
+    if let reify_ast::ExprKind::ListLiteral(items) = &collection.kind {
+        return ResolveForallOutcome::Resolved(items.clone());
+    }
+    own_member_name(collection)
+        .and_then(|name| {
+            sub_collection_elements(name, collection.span, sub_components, value_cells)
+        })
+        // No sub of the structure is named, so the range's type decides: a list
+        // value or a set is reported, and a non-collection emits a
+        // non-iterable diagnostic.
+        .unwrap_or_else(|| classify_unresolved_collection(collection, scope, diagnostics))
+}
+
+/// The member of the enclosing structure that `collection` names, written
+/// `<name>` or `self.<name>` (spec §8.6), or `None` for any other expression.
+fn own_member_name(collection: &reify_ast::Expr) -> Option<&str> {
+    use reify_ast::ExprKind;
 
     match &collection.kind {
-        ExprKind::ListLiteral(items) => ResolveForallOutcome::Resolved(items.clone()),
-        ExprKind::Ident(name) => {
-            // Try to resolve as a collection sub first.
-            if let Some(sub) = sub_components
-                .iter()
-                .find(|s| s.name == *name && s.is_collection)
-            {
-                let count_opt = sub
-                    .count_cell
-                    .as_ref()
-                    .and_then(|count_id| resolve_count_cell_literal(value_cells, count_id));
-                if let Some(count) = count_opt {
-                    let coll_span = collection.span;
-                    // PRD criterion 6 — count-cell-zero path: when `count == 0`,
-                    // `(0..0).map(...).collect()` produces an empty Vec — the
-                    // caller iterates zero times and emits no decls.
-                    return ResolveForallOutcome::Resolved(
-                        (0..count)
-                            .map(|i| Expr {
-                                kind: ExprKind::IndexAccess {
-                                    object: Box::new(Expr {
-                                        kind: ExprKind::Ident(name.clone()),
-                                        span: coll_span,
-                                    }),
-                                    index: Box::new(Expr {
-                                        kind: ExprKind::NumberLiteral {
-                                            value: i as f64,
-                                            is_real: false,
-                                        },
-                                        span: coll_span,
-                                    }),
-                                },
-                                span: coll_span,
-                            })
-                            .collect(),
-                    );
-                }
-                // PRD criterion 7 second-half: count cell exists but is not
-                // statically resolvable. Defer to runtime; capture a template
-                // and emit zero compile-time decls.
-                if let Some(count_cell) = sub.count_cell.as_ref() {
-                    return ResolveForallOutcome::Deferred {
-                        count_cell: count_cell.clone(),
-                        sub_name: name.clone(),
-                    };
-                }
-                // Collection sub without a count cell at all — silent skip.
-                return ResolveForallOutcome::Skip;
-            }
-            // Keyed sub branch: detect by non-empty `keyed_members` (not
-            // `is_collection`, which is false for Keyed<T> subs). Placed before
-            // `classify_unresolved_collection` so keyed subs never emit a
-            // spurious "cannot iterate over non-collection type" diagnostic.
-            //
-            // Keyed member sets are author-assigned and static (PRD §6 — no
-            // runtime re-keying), so this is always `Resolved` at compile
-            // time; no Deferred/CompiledForallTemplate path is needed.
-            //
-            // Per-element AST mirrors the positional branch's
-            // `IndexAccess { Ident(name), NumberLiteral(i) }` — swapping
-            // `NumberLiteral(i)` for `StringLiteral(key.0)`. The bound-var
-            // substitution `v → vents["intake"]` then passes through γ's
-            // keyed-access lowering (expr.rs) transparently.
-            //
-            // Detection convention mirrors `entity.rs` ~lines 1679/1706 where
-            // keyed subs are similarly identified by `!keyed_members.is_empty()`.
-            //
-            // Edge-case note — empty keyed subs: a `Keyed<T>` sub with zero
-            // member declarations has `keyed_members.is_empty() == true`, so
-            // this branch does NOT match, and control falls through to
-            // `classify_unresolved_collection` which emits a "cannot iterate"
-            // diagnostic. This is asymmetric with the positional count==0 path
-            // (which resolves to an empty Vec and emits zero decls). The parser
-            // currently rejects empty keyed member blocks syntactically
-            // (`Keyed<T> { }` with no `"key" => { ... }` entries is a parse
-            // error), making this edge-case structurally unreachable. If that
-            // invariant is ever relaxed, switch to type-based detection (e.g.
-            // inspect the sub's declared type for a `Keyed<_>` shape) so that
-            // `forall v in empty_keyed: ...` resolves to zero constraints
-            // rather than a non-iterable diagnostic.
-            if let Some(sub) = sub_components
-                .iter()
-                .find(|s| s.name == *name && !s.keyed_members.is_empty())
-            {
-                let coll_span = collection.span;
-                return ResolveForallOutcome::Resolved(
-                    sub.keyed_members
-                        .iter()
-                        .map(|key| Expr {
-                            kind: ExprKind::IndexAccess {
-                                object: Box::new(Expr {
-                                    kind: ExprKind::Ident(name.clone()),
-                                    span: coll_span,
-                                }),
-                                index: Box::new(Expr {
-                                    kind: ExprKind::StringLiteral(key.0.clone()),
-                                    span: coll_span,
-                                }),
-                            },
-                            span: coll_span,
-                        })
-                        .collect(),
-                );
-            }
-            // Ident doesn't refer to a collection sub — fall through to the
-            // type-check path below so a List<T>-typed param defers silently,
-            // a set is reported, and a non-collection ident emits a
-            // non-iterable diagnostic.
-            classify_unresolved_collection(collection, scope, diagnostics)
+        ExprKind::Ident(name) => Some(name),
+        ExprKind::MemberAccess { object, member } => {
+            let of_self = matches!(&object.kind, ExprKind::Ident(root) if root == "self");
+            of_self.then_some(member.as_str())
         }
-        _ => classify_unresolved_collection(collection, scope, diagnostics),
+        _ => None,
     }
+}
+
+/// Resolve a `forall` over the structure's collection or keyed sub `name`, or
+/// `None` when it has no such sub. Every element is
+/// `IndexAccess { Ident(name), <index or key> }`, spanned at `coll_span`.
+fn sub_collection_elements(
+    name: &str,
+    coll_span: reify_core::SourceSpan,
+    sub_components: &[SubComponentDecl],
+    value_cells: &[ValueCellDecl],
+) -> Option<ResolveForallOutcome> {
+    use reify_ast::{Expr, ExprKind};
+
+    let element = |index: ExprKind| Expr {
+        kind: ExprKind::IndexAccess {
+            object: Box::new(Expr {
+                kind: ExprKind::Ident(name.to_string()),
+                span: coll_span,
+            }),
+            index: Box::new(Expr {
+                kind: index,
+                span: coll_span,
+            }),
+        },
+        span: coll_span,
+    };
+
+    if let Some(sub) = sub_components
+        .iter()
+        .find(|s| s.name == name && s.is_collection)
+    {
+        // No count cell at all — see `ResolveForallOutcome`.
+        let Some(count_cell) = sub.count_cell.as_ref() else {
+            return Some(ResolveForallOutcome::Skip);
+        };
+        return Some(match resolve_count_cell_literal(value_cells, count_cell) {
+            // PRD criterion 6 — count-cell-zero path: when `count == 0`,
+            // `(0..0).map(...).collect()` produces an empty Vec — the caller
+            // iterates zero times and emits no decls.
+            Some(count) => ResolveForallOutcome::Resolved(
+                (0..count)
+                    .map(|i| {
+                        element(ExprKind::NumberLiteral {
+                            value: i as f64,
+                            is_real: false,
+                        })
+                    })
+                    .collect(),
+            ),
+            // PRD criterion 7 second-half: count cell exists but is not
+            // statically resolvable. Defer to runtime; capture a template and
+            // emit zero compile-time decls.
+            None => ResolveForallOutcome::Deferred {
+                count_cell: count_cell.clone(),
+                sub_name: name.to_string(),
+            },
+        });
+    }
+
+    // Keyed sub branch: detect by non-empty `keyed_members` (not
+    // `is_collection`, which is false for Keyed<T> subs). Placed before
+    // `classify_unresolved_collection` so keyed subs never emit a
+    // spurious "cannot iterate over non-collection type" diagnostic.
+    //
+    // Keyed member sets are author-assigned and static (PRD §6 — no
+    // runtime re-keying), so this is always `Resolved` at compile
+    // time; no Deferred/CompiledForallTemplate path is needed.
+    //
+    // Per-element AST mirrors the positional branch's
+    // `IndexAccess { Ident(name), NumberLiteral(i) }` — swapping
+    // `NumberLiteral(i)` for `StringLiteral(key.0)`. The bound-var
+    // substitution `v → vents["intake"]` then passes through γ's
+    // keyed-access lowering (expr.rs) transparently.
+    //
+    // Detection convention mirrors `entity.rs` ~lines 1679/1706 where
+    // keyed subs are similarly identified by `!keyed_members.is_empty()`.
+    //
+    // Edge-case note — empty keyed subs: a `Keyed<T>` sub with zero
+    // member declarations has `keyed_members.is_empty() == true`, so
+    // this branch does NOT match, and control falls through to
+    // `classify_unresolved_collection` which emits a "cannot iterate"
+    // diagnostic. This is asymmetric with the positional count==0 path
+    // (which resolves to an empty Vec and emits zero decls). The parser
+    // currently rejects empty keyed member blocks syntactically
+    // (`Keyed<T> { }` with no `"key" => { ... }` entries is a parse
+    // error), making this edge-case structurally unreachable. If that
+    // invariant is ever relaxed, switch to type-based detection (e.g.
+    // inspect the sub's declared type for a `Keyed<_>` shape) so that
+    // `forall v in empty_keyed: ...` resolves to zero constraints
+    // rather than a non-iterable diagnostic.
+    sub_components
+        .iter()
+        .find(|s| s.name == name && !s.keyed_members.is_empty())
+        .map(|sub| {
+            ResolveForallOutcome::Resolved(
+                sub.keyed_members
+                    .iter()
+                    .map(|key| element(ExprKind::StringLiteral(key.0.clone())))
+                    .collect(),
+            )
+        })
 }
 
 /// Classify a non-statically-resolvable collection expression by its type.
 ///
-/// Called from `resolve_forall_elements` for the Ident-but-not-collection-sub
-/// and the catch-all branches:
-///   * `Set<_>` — `OverSet`, pushing nothing; the caller reports the block.
-///   * `List<_>` whose count isn't statically known — `Skip`, silently;
-///     re-elaboration on count change is future SchemaNode work (PRD
-///     criterion 7).
+/// Called from `resolve_forall_elements` for a collection that is neither a
+/// list literal nor a sub of the structure:
+///   * `Set<_>` and `List<_>` — `NotElaborated`, pushing nothing; the caller
+///     reports the block.
 ///   * `Type::Error` — `Skip` with no new diagnostic (anti-cascade: the
 ///     upstream error already surfaces the root cause).
 ///   * anything else — `Skip` after a `cannot iterate over non-collection
@@ -337,8 +404,8 @@ fn classify_unresolved_collection(
     match &compiled.result_type {
         // Upstream error already emitted; do not pile on.
         Type::Error => ResolveForallOutcome::Skip,
-        Type::Set(_) => ResolveForallOutcome::OverSet,
-        Type::List(_) => ResolveForallOutcome::Skip,
+        Type::Set(_) => ResolveForallOutcome::NotElaborated(UnevaluatedRange::Set),
+        Type::List(_) => ResolveForallOutcome::NotElaborated(UnevaluatedRange::ListValue),
         ty => {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -362,8 +429,8 @@ fn classify_unresolved_collection(
 ///     `default_expr` is `Some(Literal(Int(n)))` (one indirection hop).
 ///
 /// Returns `None` for missing cells, missing defaults, non-literal expressions,
-/// non-Int literals, multi-hop indirection, or any other shape. Callers treat
-/// `None` as "skip — emit zero decls, no diagnostic" per PRD criterion 7.
+/// non-Int literals, multi-hop indirection, or any other shape; the caller
+/// defers such a block.
 fn resolve_count_cell_literal(
     value_cells: &[ValueCellDecl],
     count_id: &ValueCellId,
@@ -486,8 +553,8 @@ pub(crate) fn elaborate_forall_constraint(
 
     // Resolve the collection expression. The shared helper now distinguishes
     // four shapes: Resolved (iterate elements), Deferred (capture runtime
-    // template), OverSet (report the block), and Skip (non-iterable / silent
-    // skip).
+    // template), NotElaborated (report the block), and Skip (non-iterable /
+    // silent skip).
     let outcome = resolve_forall_elements(
         &decl.collection,
         sub_components,
@@ -571,9 +638,12 @@ pub(crate) fn elaborate_forall_constraint(
             }
             return;
         }
-        ResolveForallOutcome::OverSet => {
+        ResolveForallOutcome::NotElaborated(range) => {
             let variable = &decl.variable;
-            let expression_form = format!("`constraint forall {variable} in <set>: <condition>`");
+            let expression_form = format!(
+                "`constraint forall {variable} in {}: <condition>`",
+                range.wording().placeholder
+            );
             // The expression form does not evaluate an instantiation (it reads
             // `Def(...)` as an unresolved function, so indeterminate), so for an
             // instantiation body the hint names the def whose conditions to
@@ -586,7 +656,8 @@ pub(crate) fn elaborate_forall_constraint(
                     ci.name
                 ),
             };
-            diagnostics.push(over_set_not_evaluated(
+            diagnostics.push(block_not_evaluated(
+                range,
                 variable,
                 entity_name,
                 decl.span,
@@ -767,8 +838,8 @@ pub(crate) fn elaborate_forall_connect(
 
     // Resolve the collection expression via the shared helper. See
     // `resolve_forall_elements` for the four-case semantics: Resolved,
-    // Deferred (task 2629 — capture runtime template), OverSet (report the
-    // block), and Skip.
+    // Deferred (task 2629 — capture runtime template), NotElaborated (report
+    // the block), and Skip.
     let outcome = resolve_forall_elements(
         &decl.collection,
         sub_components,
@@ -808,8 +879,9 @@ pub(crate) fn elaborate_forall_connect(
             }
             return;
         }
-        ResolveForallOutcome::OverSet => {
-            diagnostics.push(over_set_not_evaluated(
+        ResolveForallOutcome::NotElaborated(range) => {
+            diagnostics.push(block_not_evaluated(
+                range,
                 &decl.variable,
                 entity_name,
                 decl.span,
@@ -827,9 +899,8 @@ pub(crate) fn elaborate_forall_connect(
     // PRD criterion 6 — empty-collection path: when `elements` is empty (either
     // a `ListLiteral([])` or a count-cell-zero collection sub), this loop
     // iterates zero times and emits no connections and no diagnostics. The
-    // criterion-7-first-half deferred case (count not yet determined) is
-    // handled by the `let Some(elements) = … else { return; }` early-return
-    // above — it never reaches this loop.
+    // criterion-7-first-half deferred case (count not yet determined) returns
+    // from the `outcome` match above — it never reaches this loop.
     for (i, element) in elements.iter().enumerate() {
         let mut bindings: HashMap<String, reify_ast::Expr> = HashMap::new();
         bindings.insert(decl.variable.clone(), element.clone());
