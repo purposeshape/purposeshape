@@ -144,25 +144,39 @@ gp_Vec face_outward_unit_normal(const TopoDS_Face& face, const char* who) {
     return face_outward_unit_normal_at_uv(face, uv.X(), uv.Y(), who);
 }
 
+namespace {
+
+/// Bodies no further apart than this are in contact. It is the deflection the
+/// distance query runs with, and below it the query returns solver residue
+/// rather than a measured gap: crossing bodies read back anything from 1e-19 m
+/// on 100 mm parts to 1e-10 m on sub-millimetre ones, growing as parts shrink.
+/// That is why the floor is an absolute length, not a fraction of the size.
+/// Crossing spline surfaces on parts under about 0.2 mm can read above it, up to
+/// about 5e-7 m; a floor that covered them would swallow real gaps elsewhere.
+constexpr double CONTACT_FLOOR_M = Precision::Confusion();
+
+/// Minimum distance between two shapes, exactly 0.0 when they are in contact
+/// (overlapping, touching, or one inside the other). Every two-shape distance
+/// and interference query goes through here, so callers may compare with 0.0.
+double contact_snapped_distance(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    BRepExtrema_DistShapeShape dist(a, b, CONTACT_FLOOR_M);
+    if (!dist.IsDone()) {
+        throw std::runtime_error("BRepExtrema_DistShapeShape failed");
+    }
+    const double distance = dist.Value();
+    return distance <= CONTACT_FLOOR_M ? 0.0 : distance;
+}
+
+} // namespace
+
 bool shapes_intersect(const OcctShape& a, const OcctShape& b) {
     return wrap_occt_call("shapes_intersect", [&]() {
-        // Use BRepExtrema_DistShapeShape (same algorithm as min_clearance / query_distance)
-        // rather than BRepAlgoAPI_Common.  The boolean-Common approach computes full
+        // A distance query rather than BRepAlgoAPI_Common.  The boolean computes full
         // intersection geometry (face reconstruction, topology rebuild) and then discards
         // the result after a single More() check — O(N·M) face work thrown away.
-        // DistShapeShape computes the *distance* only, which can early-exit as soon as it
-        // finds any overlapping or touching pair; it is orders of magnitude cheaper for
-        // large assemblies.  Semantics are equivalent: dist.Value() == 0 iff the shapes
-        // touch or overlap (face-touching → distance 0 → intersecting, same as before).
-        BRepExtrema_DistShapeShape dist(a.shape, b.shape);
-        if (!dist.IsDone()) {
-            throw std::runtime_error("BRepExtrema_DistShapeShape failed");
-        }
-        // BRepExtrema_DistShapeShape::Value() is non-negative by construction; the
-        // `<=` (rather than `==`) is defensive against a future OCCT regression.
-        // Tolerance handling lives at task 2531's stdlib layer per the
-        // kinematic-constraints PRD — this FFI seam stays strict-zero.
-        return dist.Value() <= 0.0;
+        // The distance alone can early-exit as soon as an overlapping or touching pair
+        // is found; it is orders of magnitude cheaper for large assemblies.
+        return contact_snapped_distance(a.shape, b.shape) <= 0.0;
     });
 }
 
@@ -927,28 +941,20 @@ BBox query_bbox_conservative(const OcctShape& shape) {
 
 double query_distance(const OcctShape& shape1, const OcctShape& shape2) {
     return wrap_occt_call("query_distance", [&]() {
-        BRepExtrema_DistShapeShape dist(shape1.shape, shape2.shape);
-        if (!dist.IsDone()) {
-            throw std::runtime_error("BRepExtrema_DistShapeShape failed");
-        }
-        return dist.Value();
+        return contact_snapped_distance(shape1.shape, shape2.shape);
     });
 }
 
 double min_clearance(const OcctShape& a, const OcctShape& b) {
     return wrap_occt_call("min_clearance", [&]() {
-        BRepExtrema_DistShapeShape dist(a.shape, b.shape);
-        if (!dist.IsDone()) {
-            throw std::runtime_error("BRepExtrema_DistShapeShape failed");
-        }
-        return dist.Value();
+        return contact_snapped_distance(a.shape, b.shape);
     });
 }
 
 // Transform-aware distance / interference: kinematic-constraints PRD §6.2 + §9.2.
 
-/// Shared primitive: run `BRepExtrema_DistShapeShape` after pre-composing `t_rel`
-/// into the cheaper-by-topology side.
+/// Shared primitive: `contact_snapped_distance` after pre-composing `t_rel` into
+/// the cheaper-by-topology side.
 ///
 /// Topology-size metric: `face_map().Extent() + edge_map().Extent()`.
 /// When |a| ≤ |b| we transform a by t_rel; otherwise we transform b by t_rel.Inverted()
@@ -978,11 +984,7 @@ static double dist_with_pre_compose(
         rhs = apply_location_trsf(b.shape, trsf.Inverted());
     }
 
-    BRepExtrema_DistShapeShape dist(lhs, rhs);
-    if (!dist.IsDone()) {
-        throw std::runtime_error("BRepExtrema_DistShapeShape failed");
-    }
-    return dist.Value();
+    return contact_snapped_distance(lhs, rhs);
 }
 
 double distance_with_transform(
