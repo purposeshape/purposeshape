@@ -67,8 +67,8 @@ async function buildBundle(command: readonly [string, ...string[]], outDir: stri
   // be the sidecar package or a broken config could pass.
   const [executable, ...args] = command;
   try {
-    // Asynchronous: on a loaded host the two builds in a row take longer than vitest's 60 s worker
-    // RPC bound, and synchronous ones would block this worker's event loop throughout.
+    // Asynchronous: a synchronous build would block this worker's event loop until it exits, so the
+    // hook's or test's own timeout could not fire and the worker would report nothing meanwhile.
     await execFileAsync(executable, [...args, '--out-dir', outDir, '--metafile', '--silent'], {
       cwd: SIDECAR_ROOT,
       timeout: BUILD_TIMEOUT_MS,

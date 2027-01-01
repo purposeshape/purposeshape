@@ -8,7 +8,7 @@
  *
  * Uses vi.mock to stub createPermissionServer so tests never bind a real port.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type MockedObject } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { readFileSync } from 'node:fs';
@@ -46,14 +46,7 @@ import { main } from '../index.js';
 
 const TEST_PERMISSION_URL = 'http://127.0.0.1:12345/mcp';
 
-function makePermissionServerMock(): PermissionServer & {
-  start: ReturnType<typeof vi.fn>;
-  stop: ReturnType<typeof vi.fn>;
-  url: ReturnType<typeof vi.fn>;
-  onRequest: ReturnType<typeof vi.fn>;
-  decide: ReturnType<typeof vi.fn>;
-  setRemembered: ReturnType<typeof vi.fn>;
-  cancelAll: ReturnType<typeof vi.fn>;
+function makePermissionServerMock(): MockedObject<PermissionServer> & {
   readonly __testHooks: PermissionServerTestHooks;
 } {
   return {
