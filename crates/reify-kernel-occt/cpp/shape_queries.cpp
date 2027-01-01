@@ -147,10 +147,10 @@ gp_Vec face_outward_unit_normal(const TopoDS_Face& face, const char* who) {
 namespace {
 
 /// Bodies no further apart than this are in contact. It is the deflection the
-/// distance query runs with, and below it the query returns solver residue
-/// rather than a measured gap: crossing bodies read back anything from 1e-19 m
-/// on 100 mm parts to 1e-10 m on sub-millimetre ones, growing as parts shrink.
-/// That is why the floor is an absolute length, not a fraction of the size.
+/// distance query runs with, and a reading below it cannot be told from solver
+/// residue: crossing bodies read back anything from 1e-19 m on 100 mm parts to
+/// 1e-10 m on sub-millimetre ones, growing as parts shrink. That is why the
+/// floor is an absolute length, not a fraction of the size.
 /// Crossing spline surfaces on parts under about 0.2 mm can read above it, up to
 /// about 5e-7 m; a floor that covered them would swallow real gaps elsewhere.
 constexpr double CONTACT_FLOOR_M = Precision::Confusion();
