@@ -171,7 +171,7 @@ fn what_an_instance_is_written_says_whose_units_it_names() {
 
 /// Where nothing written has a unit, an `auto` alone say, no definition's
 /// units are named, so two definitions' subs written alike have one problem
-/// and share its planning node and solve.
+/// and share its planning node.
 #[test]
 fn what_an_instance_is_written_with_no_unit_is_one_whoever_writes_it() {
     let definitions = compiled(

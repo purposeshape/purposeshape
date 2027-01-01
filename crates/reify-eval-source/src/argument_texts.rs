@@ -29,6 +29,7 @@ pub struct ArgumentTexts {
 impl ArgumentTexts {
     /// The text of the argument whose expression is the unit `unit` of the
     /// same definition; `None` where that unit is no argument's.
+    // G-allow: this crate's tests read one argument's text by its unit; the instance crate takes them all with `iter`
     pub fn of(&self, unit: UnitId) -> Option<&Arc<str>> {
         self.by_unit.get(&unit)
     }

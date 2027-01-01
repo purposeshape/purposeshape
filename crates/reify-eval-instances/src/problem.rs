@@ -198,7 +198,7 @@ fn keyed_entry(at: &[PathStep], key: &PathKey) -> Vec<PathStep> {
 /// come from two, its own and the writer of its braces' connectors, whose
 /// units can have one number. Where nothing can, an `auto` alone say, it is
 /// left out, so subs two definitions write alike have one problem and share
-/// its planning node and solve.
+/// its planning node.
 pub(crate) fn written_content(
     writer: &DefinitionName,
     arguments: &[Argument],
