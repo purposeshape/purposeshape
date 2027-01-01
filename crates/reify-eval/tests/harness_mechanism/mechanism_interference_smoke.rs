@@ -358,6 +358,69 @@ fn fk_posed_cubes_no_interference_and_correct_clearance() {
     );
 }
 
+// ─── rotated crossing: a body inside a bar its joint turns off the axes ───────
+//
+// A 4×4×40 mm post stands through the middle of a 100×10×10 mm bar that its
+// revolute joint holds at 37°. The bodies overlap at every joint angle, so the
+// turn must not change any of the three answers.
+const ROTATED_CROSSING_SOURCE: &str = r#"
+structure def RotatedCrossing {
+    let bar = box(100mm, 10mm, 10mm)
+    let post = box(4mm, 4mm, 40mm)
+
+    let j = revolute(dir(0, 0, 1), 0deg .. 90deg)
+
+    let m0 = mechanism()
+    let m1 = body(m0, "bar", j)
+    let m2 = body(m1, "post", fixed())
+
+    let s = snapshot(m2, [bind(j, 37deg)])
+
+    let id_bar = body_id_of(m2, "bar")
+    let id_post = body_id_of(m2, "post")
+
+    let pairs = interferes(s)
+    let collide = interferes_with(s, id_bar, id_post)
+    let clearance = min_clearance(s, id_bar, id_post)
+}
+"#;
+
+/// Reproduces defect `explore:20261231T084856:3`: the turned bar read as clear
+/// of the post inside it.
+#[test]
+fn body_inside_a_bar_turned_by_its_joint_interferes() {
+    let compiled = compile_no_errors(ROTATED_CROSSING_SOURCE);
+    let mut engine = engine_with_occt();
+    let result = engine.build(&compiled, ExportFormat::Step);
+
+    let only_pair = Value::Map(
+        [("a", 0), ("b", 1)]
+            .into_iter()
+            .map(|(key, id)| (Value::String(key.to_string()), Value::Int(id)))
+            .collect(),
+    );
+    assert_eq!(
+        cell(&result.values, "RotatedCrossing", "pairs"),
+        &Value::List(vec![only_pair]),
+        "interferes(s) must list exactly the crossing pair"
+    );
+    assert_eq!(
+        cell(&result.values, "RotatedCrossing", "collide"),
+        &Value::Bool(true),
+        "interferes_with must be true for a body inside the turned bar"
+    );
+    // Exactly zero, not within a tolerance: `interferes_with` and a user's
+    // `min_clearance(...) > 0mm` both read any positive distance as clear.
+    let clearance_m = read_si_f64(
+        cell(&result.values, "RotatedCrossing", "clearance"),
+        "clearance",
+    );
+    assert_eq!(
+        clearance_m, 0.0,
+        "min_clearance must be exactly 0 for crossing bodies"
+    );
+}
+
 // ─── swept clearance: flat_map over FK-swept snapshots → monotonic to zero ───
 //
 // head: box(20mm,20mm,20mm) — centered; right face at x = v + 10mm (half-width 10mm).
