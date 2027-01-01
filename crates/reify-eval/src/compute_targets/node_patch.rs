@@ -1,10 +1,12 @@
 //! The resolution of a coordinate to the mesh nodes a coordinate-addressed
-//! target acts on (coordinate-target-fea C2), kind-agnostic: it names no
-//! stdlib kind, decodes no `Value` and builds no `Diagnostic`, so every
-//! coordinate kind and both the static and modal solve paths share one rule.
+//! target acts on (coordinate-target-fea C2) and to the share of its
+//! resultant each of them carries (C3), kind-agnostic: it names no stdlib
+//! kind, decodes no `Value` and builds no `Diagnostic`, so every coordinate
+//! kind and both the static and modal solve paths share one rule.
 //! Semantics and limits: docs/notes/fea-point-supports.md.
 
 use reify_core::SourceSpan;
+use reify_solver_elastic::tet_volume_p1;
 
 /// One decoded coordinate target (coordinate-target-fea C2): the SI point
 /// `at`, the SI patch `radius` (finite, non-negative), and the
@@ -45,6 +47,51 @@ pub(crate) fn patch_nodes(target: &PointTarget, coords: &[[f64; 3]]) -> Vec<usiz
     } else {
         patch
     }
+}
+
+/// The share of a resultant each node of `patch` carries, as `(node, weight)`
+/// in the patch's order, the weights summing to 1 (coordinate-target-fea C3).
+///
+/// A node's volume is the sum, over the tets containing it, of the tet's
+/// volume divided by its node count `N` (4, or 10 with midside nodes), and
+/// its weight is that volume over the patch's total. A resultant spread so is
+/// the one of a uniform body force over the patch, whatever the grading of
+/// the mesh (D9). The volume is the corner tet's, so the curvature of a
+/// tet10's edges is not seen.
+///
+/// # Panics
+///
+/// When a patch of two or more nodes has no positive, finite volume. Every
+/// node of a mesh that reaches a solve belongs to a non-degenerate tet, so
+/// that is a broken mesh, not a user's mistake.
+#[allow(dead_code)] // its first caller is the point-force assembly of step-8
+pub(crate) fn patch_weights<const N: usize>(
+    coords: &[[f64; 3]],
+    elements: &[[usize; N]],
+    patch: &[usize],
+) -> Vec<(usize, f64)> {
+    const { assert!(N == 4 || N == 10, "a tet has 4 or 10 nodes") };
+    if let [node] = patch {
+        return vec![(*node, 1.0)];
+    }
+    let mut volumes = vec![0.0; coords.len()];
+    for element in elements {
+        let corners = std::array::from_fn(|k| coords[element[k]]);
+        let share = tet_volume_p1(&corners) / N as f64;
+        for &node in element {
+            volumes[node] += share;
+        }
+    }
+    let total: f64 = patch.iter().map(|&node| volumes[node]).sum();
+    assert!(
+        total.is_finite() && total > 0.0,
+        "the patch {patch:?} has nodal volume {total}: each of its nodes must belong to a \
+         non-degenerate tet"
+    );
+    patch
+        .iter()
+        .map(|&node| (node, volumes[node] / total))
+        .collect()
 }
 
 /// The longest edge over the corner connectivity of `tets`.
