@@ -31,7 +31,7 @@ async function resolvedSettings(verifyRole: string) {
     testTimeout: vitestConfig.testTimeout,
     hookTimeout: vitestConfig.hookTimeout,
     teardownTimeout: vitestConfig.teardownTimeout,
-    maxForks: vitestConfig.poolOptions?.forks?.maxForks,
+    maxWorkers: vitestConfig.maxWorkers,
   };
 }
 
@@ -41,15 +41,15 @@ describe('gui/sidecar/vitest.config.ts', () => {
   });
 
   it.each([
-    { role: '', teardownTimeout: 10_000, maxForks: undefined },
-    { role: 'merge', teardownTimeout: 120_000, maxForks: 4 },
-    { role: 'offline', teardownTimeout: 120_000, maxForks: 4 },
-  ])('allows for a CPU-starved host when the verify role is $role', async ({ role, teardownTimeout, maxForks }) => {
+    { role: '', teardownTimeout: 10_000, maxWorkers: undefined },
+    { role: 'merge', teardownTimeout: 120_000, maxWorkers: 4 },
+    { role: 'offline', teardownTimeout: 120_000, maxWorkers: 4 },
+  ])('allows for a CPU-starved host when the verify role is $role', async ({ role, teardownTimeout, maxWorkers }) => {
     expect(await resolvedSettings(role)).toEqual({
       testTimeout: 15_000,
       hookTimeout: 90_000,
       teardownTimeout,
-      maxForks,
+      maxWorkers,
     });
   });
 
