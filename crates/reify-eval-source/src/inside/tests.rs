@@ -1,0 +1,218 @@
+//! What is inside each instance one level below, at any depth (#13325):
+//! whether it may hold a constraint, and which sources of the table that
+//! writes it an objective inside reads directly.
+
+use reify_core::{CallChain, InstancePath, PathElement, PathKey, PathStep};
+
+use crate::affects_test_support::{accepted, affects, handed_path, name};
+use crate::table_affects::{InstanceBelow, Source};
+
+const DEFINITIONS: &str = "trait Signal {}\n\
+     constraint def Positive { param v : Length   v > 0mm }\n\
+     structure def Plain { param t : Length = 1mm }\n\
+     structure def Goal { param t : Length = 1mm   maximize t }\n\
+     structure def Two { param t : Length = 1mm   param v : Length = 1mm   maximize t }\n\
+     structure def Guarded { param t : Length = 1mm   param g : Length = 1mm   \
+     maximize t where g > 2mm }\n\
+     structure def Held { param t : Length = 1mm   constraint t <= 9mm }\n\
+     structure def Applies { param t : Length = 1mm   constraint Positive(v: t) }\n\
+     structure def Joined { param t : Length = 1mm   port a : out Signal {}   \
+     port b : in Signal {}   connect a -> b }\n\
+     structure def HoldsGoal { param t : Length = 1mm   sub g : Goal { t = self.t } }\n\
+     structure def BracesGoal { param t : Length = 1mm   sub g : Plain { maximize self.t } }\n\
+     structure def HandsGoal { sub g : Goal }\n\
+     structure def HoldsHeld { param t : Length = 1mm   sub h : Held { t = self.t } }\n\
+     structure def Deeper { param t : Length = 1mm   sub d : HoldsHeld { t = self.t } }\n\
+     structure def Beam { param len : Length = 1mm   param k : Length = auto   \
+     constraint k <= len   minimize k }\n\
+     structure def Rec { param n : Int = 0   param t : Length = 1mm   maximize t   \
+     where n > 0 { sub r : Rec { n = self.n - 1   t = self.t } } }\n";
+
+/// What is recorded of each instance below `Top`, which has the inputs `a`,
+/// `b` and `n`, the unknown `u`, and `rest`.
+fn recorded(rest: &str) -> Vec<InstanceBelow> {
+    let output = accepted(&format!(
+        "{DEFINITIONS}structure def Top {{ param a : Length = 1mm   param b : Length = 1mm   \
+         param n : Int = 2   let u : Length = auto   {rest} }}\n"
+    ));
+    affects(&output, "Top").instances_below.clone()
+}
+
+/// What is recorded of the instance at `steps` of [`recorded`]'s, listed once.
+fn at(rest: &str, steps: &[PathStep]) -> InstanceBelow {
+    let recorded = recorded(rest);
+    let mut found = recorded.iter().filter(|below| below.steps == steps);
+    match (found.next(), found.next()) {
+        (Some(below), None) => below.clone(),
+        _ => panic!("`Top` lists {steps:?} once in\n{rest}\nnot in {recorded:#?}"),
+    }
+}
+
+fn step(text: &str) -> PathStep {
+    PathStep::Member(name(text))
+}
+
+fn entry(key: &str) -> Vec<PathStep> {
+    vec![step("o"), PathStep::Element(PathElement::Key(PathKey::new(key)))]
+}
+
+fn made(member: &str) -> Vec<PathStep> {
+    let chain = CallChain::new(vec![0]).expect("a chain");
+    vec![step(member), PathStep::Made(chain)]
+}
+
+fn members(list: &[&str]) -> Vec<Source> {
+    list.iter().map(|text| Source::Member(name(text))).collect()
+}
+
+/// A constraint anywhere inside is one the instance may hold: its
+/// definition's own, of any form that gives a verdict, one of an instance
+/// below it, and one of its braces. So is whatever the pass does not see into.
+#[test]
+fn an_instance_may_hold_the_constraints_of_its_definition_its_braces_and_what_is_below_it() {
+    let o = || vec![step("o")];
+    for (rest, steps) in [
+        ("sub o : Held", o()),
+        ("sub o : Applies", o()),
+        ("sub o : Joined", o()),
+        ("sub o : HoldsHeld", o()),
+        ("sub o : Deeper", o()),
+        ("sub o : Plain { constraint t <= 9mm }", o()),
+        ("sub o : Plain { constraint 1mm <= 2mm }", o()),
+        ("sub o : List<Held>   constraint o.count == 2", o()),
+        ("sub o : Keyed<Held> { \"k\" => {} }", entry("k")),
+        ("let d = Held(t: a)", made("d")),
+        ("let f = |i : Int| Plain(t: a + i * 1mm)   let ps = generate(2, f)", vec![step("ps")]),
+        ("let d = if a > 2mm then Plain(t: a) else Plain(t: b)", made("d")),
+    ] {
+        assert!(at(rest, &steps).may_hold_constraint, "{steps:?} in\n{rest}");
+    }
+}
+
+/// The braces of one keyed entry are that entry's alone.
+#[test]
+fn a_braces_constraint_is_in_the_entry_it_is_written_for() {
+    let rest = "sub o : Keyed<Plain> { \"k\" => { constraint t <= 9mm }   \"l\" => { t = self.a } }";
+    assert!(at(rest, &entry("k")).may_hold_constraint);
+    assert!(!at(rest, &entry("l")).may_hold_constraint);
+}
+
+/// An instance with parameters and objectives alone holds no constraint, at
+/// any depth, a recursive definition's included. The count constraint of a
+/// list gives no verdict, and is its owner's.
+#[test]
+fn an_instance_of_parameters_and_objectives_holds_no_constraint() {
+    let o = || vec![step("o")];
+    for (rest, steps) in [
+        ("sub o : Plain { t = self.a }", o()),
+        ("sub o : Goal { t = self.a }", o()),
+        ("sub o : Plain { maximize self.a }", o()),
+        ("sub o : HoldsGoal { t = self.a }", o()),
+        ("sub o : Rec { n = self.n   t = self.a }", o()),
+        ("sub o : List<Plain>   constraint o.count == 2", o()),
+        ("sub o : List<HoldsGoal>   constraint o.count == n", o()),
+        ("let d = Goal(t: a)", made("d")),
+        // A constraint of the table that writes it is not inside it.
+        ("sub o : Goal { t = self.a }   constraint self.o.t <= 9mm", o()),
+    ] {
+        assert!(!at(rest, &steps).may_hold_constraint, "{steps:?} in\n{rest}");
+    }
+}
+
+/// A source an objective inside reads is recorded whatever brings it there: a
+/// parameter by name, a value handed by path, what the braces read through
+/// `self`, one instance further down too; the guard the objective is under;
+/// and what decides whether the instance, or one on the way, is there.
+#[test]
+fn what_an_objective_inside_reads_directly_is_recorded() {
+    let o = || vec![step("o")];
+    for (rest, steps, expected) in [
+        ("sub o : Goal { t = self.a }", o(), &["a"][..]),
+        ("sub o : Goal { t = self.u }", o(), &["u"]),
+        ("sub o : HandsGoal { g.t = self.a }", o(), &["a"]),
+        ("sub o : Plain { maximize self.a }", o(), &["a"]),
+        ("sub o : Plain { t = self.a   maximize t }", o(), &["a"]),
+        ("sub o : Keyed<Plain> { \"k\" => { maximize self.a } }", entry("k"), &["a"]),
+        ("sub o : HoldsGoal { t = self.a }", o(), &["a"]),
+        ("sub o : BracesGoal { t = self.a }", o(), &["a"]),
+        ("let d = Goal(t: a)", made("d"), &["a"]),
+        ("sub o : Guarded { t = self.a   g = self.b }", o(), &["a", "b"]),
+        ("sub o : Goal where self.b > 2mm { t = self.a }", o(), &["a", "b"]),
+        ("where b > 2mm { sub o : Plain { maximize self.a } }", o(), &["a", "b"]),
+        ("sub o : List<Goal>   constraint o.count == n", o(), &["n"]),
+        ("sub o : Rec { n = self.n   t = self.a }", o(), &["a", "n"]),
+        // What the pass does not see into.
+        (
+            "let f = |i : Int| Plain(t: a + i * 1mm)   let ps = generate(2, f)",
+            vec![step("ps")],
+            &["a"],
+        ),
+    ] {
+        assert_eq!(
+            at(rest, &steps).objectives_read_directly_by,
+            members(expected),
+            "{steps:?} in\n{rest}"
+        );
+    }
+}
+
+/// The `auto` an objective inside reads, and the path its table is handed.
+#[test]
+fn an_auto_and_a_handed_path_an_objective_inside_reads_are_recorded() {
+    let site: InstancePath = "Top/auto[o.t]".parse().expect("a site's path");
+    let [PathStep::Auto(site)] = site.steps() else {
+        panic!("`o.t` names one site");
+    };
+    assert_eq!(
+        at("sub o : Goal { t = auto }", &[step("o")]).objectives_read_directly_by,
+        vec![Source::Auto(site.clone())]
+    );
+    let output = accepted(&format!(
+        "{DEFINITIONS}structure def Top {{ param a : Length = 1mm   sub o : HandsGoal {{ g.t = \
+         self.a }} }}\n"
+    ));
+    let inside_o = &affects(&output, "HandsGoal").instances_below[0];
+    assert_eq!(
+        inside_o.objectives_read_directly_by,
+        vec![Source::Handed(handed_path("g.t"))]
+    );
+}
+
+/// An argument no objective reads, the guard of an instance with no objective
+/// inside, and what reaches one only through the solve of the instance below.
+#[test]
+fn what_no_objective_inside_reads_directly_is_not_recorded() {
+    for (rest, expected) in [
+        ("sub o : Two { t = self.a   v = self.b }", &["a"][..]),
+        ("sub o : Plain where self.b > 2mm { t = self.a }", &[]),
+        ("sub o : Plain { t = self.b   maximize self.a }", &["a"]),
+        ("sub o : Held where self.b > 2mm { t = self.a }", &[]),
+        ("sub o : Beam { len = self.a }", &[]),
+    ] {
+        assert_eq!(
+            at(rest, &[step("o")]).objectives_read_directly_by,
+            members(expected),
+            "{rest}"
+        );
+    }
+}
+
+/// A sub declared in both branches of a `where` is one instance, which may
+/// hold what either declaration does.
+#[test]
+fn two_declarations_of_one_name_are_one_instance() {
+    let below = at(
+        "where b > 2mm { sub o : Plain { maximize self.a } } else { sub o : Plain { constraint t \
+         <= 9mm   maximize self.u } }",
+        &[step("o")],
+    );
+    assert!(below.may_hold_constraint);
+    assert_eq!(
+        below.objectives_read_directly_by,
+        members(&["a", "b", "u"])
+    );
+    assert_eq!(
+        below.braces_terms,
+        vec![members(&["a", "b"]), members(&["b", "u"])]
+    );
+}

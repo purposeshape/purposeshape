@@ -54,6 +54,7 @@ mod handed_in;
 mod handed_paths;
 mod hop_declarations;
 mod inherited_members;
+mod inside;
 mod instance_making;
 pub mod let_frame;
 mod link_groups;
