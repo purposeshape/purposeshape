@@ -2007,6 +2007,8 @@ mod tests {
         // Sum t^2 = (0.00015)^2 + (0.000225)^2 = 2.25e-8 + 5.0625e-8 = 7.3125e-8 m^2
         // rss_band  = sqrt(7.3125e-8) m  (sigma-invariant)
         // rss_sigma = rss_band / 3
+        // mean shift = (0.0002 - 0.0001)/2 - (0.0003 - 0.00015)/2 = -0.000025 m
+        // range      = (0.005 - 0.000025) -/+ rss_band
         let c1 = eval_stackup(
             "contributor_asym",
             &[len(0.010), len(0.0002), len(0.0001), Value::Int(1)],
@@ -2025,8 +2027,113 @@ mod tests {
         assert_rel_close(scalar_si(&m[&Value::String("nominal_gap".into())]),  0.005,               tol, "nominal_gap");
         assert_rel_close(scalar_si(&m[&Value::String("rss_band".into())]),     rss_band_expected,   tol, "rss_band");
         assert_rel_close(scalar_si(&m[&Value::String("rss_sigma".into())]),    rss_sigma_expected,  tol, "rss_sigma");
-        assert_rel_close(scalar_si(&m[&Value::String("rss_min".into())]),      0.005 - rss_band_expected, tol, "rss_min");
-        assert_rel_close(scalar_si(&m[&Value::String("rss_max".into())]),      0.005 + rss_band_expected, tol, "rss_max");
+        let centre_expected = 0.005 - 0.000025;
+        assert_rel_close(scalar_si(&m[&Value::String("rss_min".into())]),      centre_expected - rss_band_expected, tol, "rss_min");
+        assert_rel_close(scalar_si(&m[&Value::String("rss_max".into())]),      centre_expected + rss_band_expected, tol, "rss_max");
+    }
+
+    /// A `contributor_asym` value from SI metres: nominal, plus_tol, minus_tol, sign.
+    fn asym(nominal: f64, plus_tol: f64, minus_tol: f64, sign: i64) -> Value {
+        eval_stackup(
+            "contributor_asym",
+            &[len(nominal), len(plus_tol), len(minus_tol), Value::Int(sign)],
+        )
+        .unwrap()
+    }
+
+    /// One 20 mm H7/p6 fit (bore minus shaft) written three ways, each with its
+    /// nominal gap. The part limits are the same in all three: bore 20.000..20.021 mm,
+    /// shaft 20.022..20.035 mm.
+    fn h7_p6_spellings() -> [(&'static str, Value, f64); 3] {
+        let symmetric = |nominal: f64, tol: f64, sign: i64| {
+            eval_stackup("contributor", &[len(nominal), len(tol), Value::Int(sign)]).unwrap()
+        };
+        let bore = || asym(0.020, 0.000021, 0.0, 1);
+        [
+            (
+                "from its limits",
+                Value::List(vec![bore(), asym(0.020022, 0.000013, 0.0, -1)]),
+                -0.000022,
+            ),
+            (
+                "from deviations off the basic size",
+                Value::List(vec![bore(), asym(0.020, 0.000035, -0.000022, -1)]),
+                0.0,
+            ),
+            (
+                "about mid-tolerance",
+                Value::List(vec![
+                    symmetric(0.0200105, 0.0000105, 1),
+                    symmetric(0.0200285, 0.0000065, -1),
+                ]),
+                -0.000018,
+            ),
+        ]
+    }
+
+    /// Agreement bound for spellings of one fit, in metres. Absolute, because the gap
+    /// is a small difference of 20 mm terms; rounding alone spreads about 3e-18 m.
+    const SAME_FIT_TOL: f64 = 1e-15;
+
+    #[test]
+    fn rss_agrees_across_spellings_of_the_same_fit() {
+        // Centre: 20.0105 - 20.0285 = -0.018 mm. Band: sqrt(0.0105^2 + 0.0065^2) mm.
+        let centre = -0.000018_f64;
+        let band = (0.0000105_f64.powi(2) + 0.0000065_f64.powi(2)).sqrt();
+        for (spelling, chain, nominal_gap) in h7_p6_spellings() {
+            let m = expect_map(eval_stackup("stackup_rss", &[chain]));
+            for (key, expected) in [
+                ("nominal_gap", nominal_gap),
+                ("rss_min", centre - band),
+                ("rss_max", centre + band),
+                ("rss_band", band),
+                ("rss_sigma", band / 3.0),
+            ] {
+                let actual = scalar_si(&m[&Value::String(key.into())]);
+                assert!(
+                    (actual - expected).abs() <= SAME_FIT_TOL,
+                    "fit written {spelling}: {key}={actual:.9e}, expected {expected:.9e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rss_range_lies_inside_worst_case_range() {
+        // INV-1. Compared with no epsilon: a design's own constraint
+        // `wc["worst_case_min"] <= rss["rss_min"]` gets none either, and for one
+        // contributor the two ranges are the same interval.
+        let one_sided = 0.0001;
+        for (name, chain) in [
+            ("plus-only, sign +1", vec![asym(0.020, one_sided, 0.0, 1)]),
+            ("plus-only, sign -1", vec![asym(0.020, one_sided, 0.0, -1)]),
+            ("minus-only, sign +1", vec![asym(0.020, 0.0, one_sided, 1)]),
+            ("minus-only, sign -1", vec![asym(0.020, 0.0, one_sided, -1)]),
+            (
+                "two contributors",
+                vec![asym(0.010, 0.0002, 0.0001, 1), asym(0.005, 0.0003, 0.00015, -1)],
+            ),
+            (
+                "three contributors",
+                vec![
+                    asym(0.040, 0.00005, 0.0, 1),
+                    asym(0.025, 0.0, 0.0001, -1),
+                    asym(0.010, 0.00004, 0.00001, -1),
+                ],
+            ),
+        ] {
+            let chain = Value::List(chain);
+            let wc = expect_map(eval_stackup("stackup_worst_case", std::slice::from_ref(&chain)));
+            let rss = expect_map(eval_stackup("stackup_rss", &[chain]));
+            let wc_min = scalar_si(&wc[&Value::String("worst_case_min".into())]);
+            let wc_max = scalar_si(&wc[&Value::String("worst_case_max".into())]);
+            let rss_min = scalar_si(&rss[&Value::String("rss_min".into())]);
+            let rss_max = scalar_si(&rss[&Value::String("rss_max".into())]);
+            assert!(
+                wc_min <= rss_min && rss_max <= wc_max,
+                "{name}: rss [{rss_min:e}, {rss_max:e}] leaves worst case [{wc_min:e}, {wc_max:e}]"
+            );
+        }
     }
 
     // ─── diagnose() classifier tests (step-3 RED; GREEN after step-4) ────────

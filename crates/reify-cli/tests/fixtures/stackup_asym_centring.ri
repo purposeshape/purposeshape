@@ -1,0 +1,21 @@
+// The RSS range of an asymmetric tolerance lies inside its worst case, for a one-sided
+// bore and for an H7/p6 fit given by its limits. `reify check` must accept it.
+
+module stackup_asym_centring
+
+structure def StackupAsymCentring {
+    let bore = [contributor_asym(20mm, 0.1mm, 0mm)]
+    let bore_wc = stackup_worst_case(bore)
+    let bore_rss = stackup_rss(bore)
+    constraint bore_wc["worst_case_min"] <= bore_rss["rss_min"]
+    constraint bore_rss["rss_max"] <= bore_wc["worst_case_max"]
+
+    let fit = [
+        contributor_asym(20mm, 0.021mm, 0mm, 1),
+        contributor_asym(20.022mm, 0.013mm, 0mm, -1)
+    ]
+    let fit_wc = stackup_worst_case(fit)
+    let fit_rss = stackup_rss(fit)
+    constraint fit_wc["worst_case_min"] <= fit_rss["rss_min"]
+    constraint fit_rss["rss_max"] <= fit_wc["worst_case_max"]
+}
