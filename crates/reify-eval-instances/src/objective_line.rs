@@ -62,15 +62,40 @@ impl Writer {
 mod tests {
     use reify_core::{PathName, PathStep};
 
-    use super::Writer;
+    use reify_eval_source::Sense;
 
-    fn below(steps: &[&str]) -> Writer {
-        Writer::Below(
-            steps
-                .iter()
-                .map(|step| PathStep::Member(PathName::new(*step).expect("an identifier")))
-                .collect(),
-        )
+    use super::{ObjectiveLine, Writer};
+
+    fn steps(steps: &[&str]) -> Vec<PathStep> {
+        steps
+            .iter()
+            .map(|step| PathStep::Member(PathName::new(*step).expect("an identifier")))
+            .collect()
+    }
+
+    fn below(at: &[&str]) -> Writer {
+        Writer::Below(steps(at))
+    }
+
+    /// A line is a member of its writer where the definition holds it, and of
+    /// the instance whose braces hold it where the braces do, whoever wrote
+    /// them: no steps for the owner.
+    #[test]
+    fn a_line_is_a_member_of_the_instance_whose_definition_or_braces_hold_it() {
+        for (writer, in_braces_of, expected) in [
+            (below(&["a", "b"]), None, &["a", "b"][..]),
+            (below(&[]), None, &[]),
+            (below(&["a"]), Some(steps(&["a", "b"])), &["a", "b"]),
+            (Writer::OwnersWriter, Some(Vec::new()), &[]),
+        ] {
+            let line = ObjectiveLine {
+                writer,
+                line: "maximize t".into(),
+                sense: Sense::Maximize,
+                in_braces_of,
+            };
+            assert_eq!(line.instance(), steps(expected), "{line:?}");
+        }
     }
 
     #[test]

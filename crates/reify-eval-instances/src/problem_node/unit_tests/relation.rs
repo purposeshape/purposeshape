@@ -670,6 +670,50 @@ fn an_instance_made_with_values_by_path_relates_what_they_replace_to_nothing() {
     assert_eq!(written, of_the_sub, "the sub the value would be read from");
 }
 
+/// What is known of an instance below is named as the relation names
+/// everything (#13325): `x`, which decides whether `o` is there, and `p`,
+/// which its objective reads, are the affectors of it; and of its term, where
+/// `o`'s braces write it. At a root, where `p` is given nothing, `p` drops out.
+#[test]
+fn an_instance_below_names_what_an_objective_inside_it_reads() {
+    let x_and_p = Affectors {
+        unknowns: vec![member_unknown("x")],
+        inputs: vec![param("p")],
+    };
+    let x_alone = Affectors {
+        unknowns: vec![member_unknown("x")],
+        inputs: Vec::new(),
+    };
+    for (sub, in_braces) in [
+        ("sub o : Goal { t = self.p }", false),
+        ("sub o : Plain { maximize self.p }", true),
+    ] {
+        let definitions = compiled(&format!(
+            "structure def Plain {{ param t : Length = 1mm }}\n\
+             structure def Goal {{ param t : Length = 1mm   maximize t }}\n\
+             structure def Mid {{ param p : Length = 1mm   param x : Length = auto   \
+             where x > 6mm {{ {sub} }} }}\n\
+             structure def Top {{ sub m : Mid {{ p = 2mm }} }}\n"
+        ));
+        for (mid, expected) in [
+            (written_problem(&definitions, "Mid", "Top", "m"), &x_and_p),
+            (problem_in(&definitions, "Mid", None, None), &x_alone),
+        ] {
+            let [below] = mid.relation.instances_below.as_slice() else {
+                panic!("`o` alone is below `Mid`: {:#?}", mid.relation);
+            };
+            assert_eq!(below.steps, [PathStep::Member(name("o"))]);
+            assert!(!below.may_hold_constraint, "{sub}");
+            assert_eq!(&below.objectives_read_directly_by, expected, "{sub}");
+            let terms: &[Affectors] = match in_braces {
+                true => std::slice::from_ref(expected),
+                false => &[],
+            };
+            assert_eq!(below.braces_terms, terms, "{sub}");
+        }
+    }
+}
+
 /// Where M unknowns are joined, each place, constraint and term of the
 /// relation lists all M, so building the relation costs what it lists, M
 /// squared, and no scan of the M for each unknown of each of them.

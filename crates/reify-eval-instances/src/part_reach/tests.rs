@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use reify_core::{InstancePath, PathElement, PathName, PathStep};
+use reify_core::{PathElement, PathName, PathStep};
 
 use super::{Affects, DirectReach, PartReach, reach_at};
 use crate::affect::{
@@ -14,8 +14,7 @@ use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::relation_index::RelationIndex;
 use crate::relation_steps::{assert_costs_what_is_listed, taken_by};
 use crate::step_map;
-use crate::test_support::{Wide, compiled, in_entry, wide_group};
-use crate::{Host, HostAnswer, MemberKinds, Settings};
+use crate::test_support::{Wide, relation_in, wide_group};
 
 /// gap-cause-followed-through-let's LetForm and BracketLet, an `Asm`
 /// giving two Beams each its own unknown by a call-form argument, and a
@@ -41,26 +40,6 @@ fn name(text: &str) -> PathName {
 /// The relation the host answers with the problem at `path` of [`MODELS`].
 fn relation(root: &str, path: &str) -> ProblemRelation {
     relation_in(MODELS, root, path)
-}
-
-/// The relation the host answers with the problem at `path`, the root
-/// `root` of `source` loaded with no solve kind.
-fn relation_in(source: &str, root: &str, path: &str) -> ProblemRelation {
-    let definitions = compiled(source);
-    let mut host = Host::debugging();
-    let loaded = host.load(
-        &definitions,
-        &MemberKinds::built(),
-        &[in_entry(root)],
-        &Settings::default(),
-    );
-    let at: InstancePath = path
-        .parse()
-        .unwrap_or_else(|error| panic!("{path} is a path: {error}"));
-    match host.answer(&loaded, &at) {
-        Ok(HostAnswer::Problem(answer)) => answer.relation,
-        other => panic!("the host answers a problem at {path}: {other:?}"),
-    }
 }
 
 fn unknown(member: &str) -> UnknownName {
