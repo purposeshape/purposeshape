@@ -1,16 +1,24 @@
 # PRD — Solver crates: layering, shared element primitives, one predicate home
 
-> **Status:** decomposed 2026-10-12 — α #8614, β #8616, γ #8618, δ #8619, ε #8621, ζ #8626, η #8628, θ #8629, ι #8630, κ #8632 (cancelled 2026-10-14, subsumed by S10 β₁ #8935; R2), λ #8637, μ #8640, ν #8645, ξ #8653, ο #8656, π #8658, ρ #8660 (PRD close); adopted #8528; gap-fill 2026-10-16: ξ₂ #9267, ξ₃ #9268, η₂ #9271, η₃ #9272, φ-ff #9273, χ-ff #9274, ψ-ff #9275, adopted #7801. Retro-critic sitting 2026-10-19, ruling R2: see the closing amendments section. Authored 2026-10-12 (pass 1). Stream **S14** of the review-all
-> program `plans/review-all-program-reify-20261012.md` (run `review-all-reify-20261010`), ruled in
-> that doc's "Uncontested block" decision. Authored via `/prd` by a wave-1 seat; the lead commits it.
->
-> **Milestone:** v0.6. **Approach:** B + H. FEA is a high-stakes seam per the overlay, and the
-> stream spans reify-solver-elastic, reify-constraints, reify-eval, reify-ir, reify-kernel-gmsh and
-> reify-mesh-morph. The contract is in §5 and the boundary tests in §6.
->
-> **Code anchors** verified against main `8e6ffcac9d` (2026-10-12). The finding anchors were
-> verified at `a030ee7528` (2026-10-10). Main moves fast: cite by symbol and re-locate lines at
-> implementation time.
+**Status:** **SHIPPED (v0.6)** — all decomposition leaves **landed**: α #8614, β #8616, γ #8618, δ #8619, ε #8621, ζ #8626, η #8628, θ #8629, ι #8630, λ #8637, μ #8640, ν #8645, ξ #8653, ο #8656, π #8658; gap-fill ξ₂ #9267, ξ₃ #9268, η₂ #9271, η₃ #9272, φ-ff #9273, χ-ff #9274, ψ-ff #9275; adopted #8528 and #7801. κ #8632 was cancelled, subsumed by S10 β₁ #8935. This close leaf is ρ #8660. Authored 2026-10-12 (pass 1); shipped-status recorded 2027-01-01.
+
+Stream **S14** of the review-all program `plans/review-all-program-reify-20261012.md` (run `review-all-reify-20261010`), ruled in that doc's "Uncontested block" decision. Retro-critic sitting 2026-10-19, ruling R2: see the closing amendments section. Authored via `/prd` by a wave-1 seat.
+
+**Milestone:** v0.6. **Approach:** B + H. FEA is a high-stakes seam per the overlay, and the stream spans reify-solver-elastic, reify-constraints, reify-eval, reify-ir, reify-kernel-gmsh and reify-mesh-morph. The contract is in §5 and the boundary tests in §6.
+
+**The body below is the AS-AUTHORED design record.** Its measurements, counts, code anchors, "today" and "at main" statements and in-flight task lists are dated 2026-10-12 to 2026-10-20; they are not current statements of fact.
+
+**Which half of this document is live.**
+
+- **LIVE — maintained, must stay true:** §4 rows D1–D11, D13, D15–D18 and D20, and §5 clauses C1–C6, C8 and C9, as amended in place. What binds is the decision or clause text; the "why" column, and descriptions inside those rows of the code before this PRD, are decision history. Code defers to them: both crates' `tests/adoption_ratchets.rs`, `form_find.rs`, `elements/shell_frame.rs`, `assembly/stiffness_matrix.rs`, `mpc.rs`, and reify-constraints' `predicates.rs` and `inequality.rs`.
+- **AS-AUTHORED RECORD — everything else,** including D12, D14, D19, C7, §6, §9 and both amendments sections. The boundary-test labels (§6, `BT…`) and leaf labels (§9) that tests cite are provenance pointers. Current ratchet baselines are in the two `adoption_ratchets.rs` hosts.
+- **One open residue:** the `solve_core` `unique: true` placeholder that §8 leaves out of scope is a question of #11864.
+
+**Do not "refresh" the as-authored half.** It is a snapshot, and retroactively editing it destroys its value as a record.
+
+**Leaf rows cite task ids, never task status.**
+
+**Code anchors** were verified against main `8e6ffcac9d` (2026-10-12), and the finding anchors at `a030ee7528` (2026-10-10). Cite by symbol and re-locate lines.
 
 ## 1. Goal
 
