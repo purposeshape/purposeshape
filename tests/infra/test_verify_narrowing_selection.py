@@ -148,6 +148,29 @@ class TestNarrowingMatchesPlanText(InClone):
         narrowing, _, _ = self.assert_narrowing("branch", change)
         self.assertEqual(narrowing["narrow_active"], 1)
 
+    def branch_closure(self, change):
+        """The affected closure of the branch `change` builds, as a set; it must be a crate list, not ALL."""
+        self.clone.reset()
+        narrowing, _, _ = self.assert_narrowing("branch", change)
+        self.assertEqual((narrowing["from_diff"], narrowing["narrow_active"]), (1, 1), narrowing)
+        return set(narrowing["closure"])
+
+    def test_a_branch_rename_keeps_the_crate_that_lost_the_file(self):
+        moved = "crates/reify-gcode/src/zz_probe.rs"
+        self.assertNotIn(
+            "reify-doc", self.branch_closure(branch_commit(moved)),
+            "premise: a file added to reify-gcode does not reach reify-doc",
+        )
+        self.assertIn("reify-doc", self.branch_closure(branch_rename("crates/reify-doc/src/util.rs", moved)))
+
+    def test_a_branch_spec_rename_keeps_the_crates_that_read_the_spec(self):
+        def change(clone):
+            branch_rename("docs/reify-language-spec.md", ALLOWLISTED_PATH)(clone)
+            clone.commit_change(CLOSURE_WITHOUT_GUI)
+
+        readers = {"reify-spec-conformance", "tree-sitter-reify", "reify-syntax"}
+        self.assertLessEqual({"reify-doc", *readers}, self.branch_closure(change))
+
     def test_computed_empty_closure(self):
         narrowing, _, _ = self.assert_narrowing("staged", lambda c: c.stage("tests/infra/test_helpers.sh"))
         self.assertEqual((narrowing["from_diff"], narrowing["closure"]), (1, []))
