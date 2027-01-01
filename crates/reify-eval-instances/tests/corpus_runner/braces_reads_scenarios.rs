@@ -1387,14 +1387,17 @@ fn a_sub_that_can_hold_no_constraint_turns_no_value_down_where_its_presence_is_u
     const REC: &str = "structure def Rec { param n : Int = 0  param t : Length = 1mm  maximize t  \
                        where n > 0 { sub r : Rec { n = self.n - 1  t = self.t } } }";
     const OWN: &str = "maximize self.p where self.x > 3mm";
+    // A sub with no line; and one a constraint reads, which holds without it.
+    let no_line = format!("{OWN}  sub o : LeafD where self.x > 6mm {{ t = self.p }}");
+    let read = format!("{no_line}  constraint self.p <= 9mm || self.o.t > 1mm");
     let (definitions, lines) = at_each_place("maximize #");
     let others = [
         ("where self.x > 6mm { sub o : Keyed<Goal> { \"k\" => { t = self.p } } }", "p = self.u", ""),
         ("where self.x > 6mm { let d = Goal(t: self.p) }", "p = self.u", ""),
         ("where self.x > 6mm { sub o : Rec { n = 2  t = self.p } }", "p = self.u", ""),
         ("where self.x > 6mm { sub o : Holds }", "o.g.t = self.u", ""),
-        // A sub with no line.
-        (&format!("{OWN}  sub o : LeafD where self.x > 6mm {{ t = self.p }}"), "p = self.u", ""),
+        (&no_line, "p = self.u", ""),
+        (&read, "p = self.u", ""),
         (OWN, "p = self.u", "where self.m.x > 6mm { sub o : LeafD }"),
         (
             OWN,

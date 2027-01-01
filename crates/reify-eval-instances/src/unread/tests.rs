@@ -64,7 +64,8 @@ fn unread(guarded: &str, part: &[&str], steps: &[PathStep]) -> Unread {
 }
 
 /// What was not there may hold a constraint where an instance the relation
-/// lists at or below it may: the collection's own steps take in every entry.
+/// lists at or below it may, or one that holds it: the collection's own steps
+/// take in every entry, and what a cell of a sub makes is inside the sub.
 /// Where the relation lists none there, it may hold one.
 #[test]
 fn what_could_not_be_read_may_hold_a_constraint_where_an_instance_there_may() {
@@ -78,6 +79,16 @@ fn what_could_not_be_read_may_hold_a_constraint_where_an_instance_there_may() {
         (keyed, vec![step("o")], true),
         (keyed, entry("k"), false),
         (keyed, entry("l"), true),
+        (
+            "sub o : Goal { t = self.p }",
+            vec![step("o"), step("t")],
+            false,
+        ),
+        (
+            "sub o : Held { t = self.p }",
+            vec![step("o"), step("t")],
+            true,
+        ),
         ("sub o : Goal { t = self.p }", vec![step("nowhere")], true),
     ] {
         let found = unread(guarded, &["u"], &steps);

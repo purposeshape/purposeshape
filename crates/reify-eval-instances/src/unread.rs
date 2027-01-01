@@ -50,10 +50,11 @@ pub struct UnreadTerms {
 impl Unread {
     /// What may be at `steps` below the instance at `from`, below the owner,
     /// that gave the walk nothing: what `relation`, the relation of the
-    /// instance at `from`, records of every instance at or below `steps`
-    /// together, for a part that reaches that instance as `reach` and
-    /// directly as `direct`. Where it records none there, a constraint may
-    /// be inside: where it cannot tell, it counts.
+    /// instance at `from`, records of every instance at or below `steps`, and
+    /// of one that holds them (a cell of an absent sub), together, for a part
+    /// that reaches the instance at `from` as `reach` and directly as
+    /// `direct`. Where it records none there, a constraint may be inside:
+    /// where it cannot tell, it counts.
     pub(crate) fn of(
         relation: &ProblemRelation,
         from: &[PathStep],
@@ -64,7 +65,7 @@ impl Unread {
         let inside: Vec<&InstanceBelow> = relation
             .instances_below
             .iter()
-            .filter(|below| below.steps.starts_with(steps))
+            .filter(|below| below.steps.starts_with(steps) || steps.starts_with(&below.steps))
             .collect();
         let read = inside
             .iter()
