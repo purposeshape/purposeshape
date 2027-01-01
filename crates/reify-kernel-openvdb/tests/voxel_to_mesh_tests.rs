@@ -340,9 +340,11 @@ fn isosurface_of_a_cube_encloses_the_cubes_volume() {
 // (i) isosurface_faces_wind_outward_in_uniform_and_adaptive_meshing
 // ---------------------------------------------------------------------------
 
-/// Uniform and adaptive meshes of an SDF sphere are closed, consistently wound
-/// and outward. The mesh contract alone passes a wholly inward surface, and the
-/// sign of the volume alone passes one with a few faces reversed.
+/// Uniform and adaptive meshes of a sphere are closed, consistently wound and
+/// outward, both from its level set (inside below the isovalue) and from a fog
+/// volume of it (inside above the isovalue). The mesh contract alone passes a
+/// wholly inward surface, and the sign of the volume alone passes one with a
+/// few faces reversed.
 ///
 /// Reproducer for defect `followup:6104:e6ceba84f54e3a89`.
 #[test]
@@ -350,9 +352,10 @@ fn isosurface_faces_wind_outward_in_uniform_and_adaptive_meshing() {
     use reify_ir::{ImplicitOptions, Voxelization};
     use reify_kernel_openvdb::{MarchingCubesOptions, OpenVdbKernel, test_fixtures};
 
-    // Meshed adaptively, this sphere makes OpenVDB return both of its face kinds (30 triangles
-    // and 139 quads, measured). The cube and other radii can return quads only, which would leave
-    // the triangle branch of `volume_to_mesh_ffi` untested.
+    // Meshed adaptively, this sphere makes OpenVDB return both of its face kinds (measured: 30
+    // triangles and 139 quads from the level set, 10 and 114 from the fog volume). The cube and
+    // other radii can return quads only, which would leave the triangle branch of
+    // `volume_to_mesh_ffi` untested.
     let h = 5e-4;
     let grid = test_fixtures::sphere_sdf_grid(
         [0.010, -0.020, 0.005],
@@ -362,36 +365,44 @@ fn isosurface_faces_wind_outward_in_uniform_and_adaptive_meshing() {
         h,
     );
     let mut kernel = OpenVdbKernel::new();
-    let handle = kernel
+    let level_set = kernel
         .ingest_dense_sdf(
             &grid,
             &ImplicitOptions::new(h, 3).expect("valid fixture options"),
         )
         .expect("ingest_dense_sdf must accept the fixture sphere")
         .id;
+    let fog_volume = kernel
+        .register_fog_volume_for_test(level_set)
+        .expect("register_fog_volume_for_test on a registered level set");
 
-    for adaptive in [false, true] {
-        let mesh = kernel
-            .realize_mesh_from_voxel_with_options(
-                handle,
-                &MarchingCubesOptions {
-                    iso_level: 0.0,
-                    adaptive,
-                },
-            )
-            .expect("marching cubes must succeed for a valid grid");
+    for (class, handle, iso_level) in [
+        ("level set", level_set, 0.0),
+        ("fog volume", fog_volume, 0.5),
+    ] {
+        for adaptive in [false, true] {
+            let mesh = kernel
+                .realize_mesh_from_voxel_with_options(
+                    handle,
+                    &MarchingCubesOptions {
+                        iso_level,
+                        adaptive,
+                    },
+                )
+                .expect("marching cubes must succeed for a valid grid");
 
-        let contract = mesh.check_mesh_contract(0.0);
-        assert!(
-            contract.is_ok(),
-            "adaptive={adaptive}: the sphere's isosurface must be closed and consistently wound; \
-             got {contract:?}",
-        );
-        let volume = signed_volume_m3(&mesh);
-        assert!(
-            volume > 0.0,
-            "adaptive={adaptive}: the sphere's isosurface must wind outward, got a signed volume \
-             of {volume} m³",
-        );
+            let contract = mesh.check_mesh_contract(0.0);
+            assert!(
+                contract.is_ok(),
+                "{class}, adaptive={adaptive}: the sphere's isosurface must be closed and \
+                 consistently wound; got {contract:?}",
+            );
+            let volume = signed_volume_m3(&mesh);
+            assert!(
+                volume > 0.0,
+                "{class}, adaptive={adaptive}: the sphere's isosurface must wind outward, got a \
+                 signed volume of {volume} m³",
+            );
+        }
     }
 }
