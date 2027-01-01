@@ -180,6 +180,23 @@ pub(crate) const ELASTIC_STATIC_POINT_FORCE_HONORED_SET: HonoredSetDeclaration =
     not_applicable: &[],
 };
 
+/// INV-PD-1's C1 declaration for a `PointForce` in a `solver::multi_case`
+/// case's loads: each case solves through `solver::elastic_static`, which
+/// honors every param.
+#[rustfmt::skip]
+#[allow(dead_code)] // all-honored: nothing to check at run time, so only PDROP and its partition test read it
+pub(crate) const MULTI_CASE_POINT_FORCE_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::multi_case",
+    structure: "PointForce",
+    honored: &[
+        "at",
+        "force",
+        "radius",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
+
 /// A `PointMass`: `mass` (kg) over the node patch `target` resolves to.
 #[allow(dead_code)] // constructed by the PointMass decoder of #8255
 #[derive(Debug, Clone, PartialEq)]
@@ -651,8 +668,9 @@ mod tests {
     }
 
     #[test]
-    fn the_point_force_declaration_partitions_point_force() {
+    fn each_point_force_declaration_partitions_point_force() {
         assert_partitions_its_structure(&ELASTIC_STATIC_POINT_FORCE_HONORED_SET);
+        assert_partitions_its_structure(&MULTI_CASE_POINT_FORCE_HONORED_SET);
     }
 
     /// The decoder types the face; whether it is applicable is the solver's.

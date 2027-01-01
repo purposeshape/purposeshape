@@ -1,6 +1,7 @@
-//! The harness of the coordinate-target FEA e2e binaries: evaluate a `.ri`
-//! scene through the real engine with the compute functions registered, and
-//! read its cells, diagnostics and sampled displacement.
+//! The harness of the coordinate-target FEA e2e binaries: compile a `.ri`
+//! scene as `reify check` does, evaluate it through the real engine with the
+//! compute functions registered, and read its cells, diagnostics and sampled
+//! displacement.
 //!
 //! Not a test binary. A consumer includes it with
 //! `#[path = "common/point_target_scenes.rs"] mod point_target_scenes;`.
@@ -8,15 +9,45 @@
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::EvalResult;
 use reify_ir::{FieldSourceKind, SampledField, Value};
-use reify_test_support::{bootstrap_parse_and_compile_with_stdlib, make_simple_engine};
+use reify_test_support::check_faithful::{FaithfulCheck, check_file, check_source_as};
+use reify_test_support::make_simple_engine;
+use reify_test_support::test_package::manifest_dir;
 
-pub fn eval_source(source: &str) -> EvalResult {
-    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
+/// The stdlib modules an inline scene uses, as [`eval_scene`] imports them.
+const SCENE_IMPORTS: &str = "\
+import std.fea.multi_case
+import std.materials.fea
+import std.modal.analysis
+import std.si_units
+import std.solver.buckling
+import std.solver.elastic
+import std.units
+";
+
+/// The evaluation of the committed `tests/fixtures/<stem>.ri`.
+pub fn eval_fixture(stem: &str) -> EvalResult {
+    let path = format!("tests/fixtures/{stem}.ri");
+    evaluate(&check_file(&manifest_dir().join(path)))
+}
+
+/// The evaluation of the inline scene `structures`, written without its
+/// imports.
+pub fn eval_scene(structures: &str) -> EvalResult {
+    evaluate(&check_source_as(
+        "scene",
+        &format!("{SCENE_IMPORTS}{structures}"),
+    ))
+}
+
+/// What `reify check` accepted, evaluated with every compute function the
+/// static, modal, buckling and shell solves need.
+fn evaluate(check: &FaithfulCheck) -> EvalResult {
+    assert!(check.errors().is_empty(), "{:#?}", check.errors());
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     // The shell route inserts an upstream shell-extract node (shell_solve_e2e.rs).
     reify_eval::register_shell_extract_compute_fns(&mut engine);
-    engine.eval(&compiled)
+    engine.eval(check.entry())
 }
 
 pub fn cell<'a>(eval: &'a EvalResult, structure: &str, name: &str) -> &'a Value {

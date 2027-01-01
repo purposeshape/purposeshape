@@ -13,8 +13,8 @@ use reify_ir::Value;
 mod point_target_scenes;
 
 use point_target_scenes::{
-    Displacement, assert_converged, assert_failed_with, assert_no_errors, cell, eval_source,
-    result_field,
+    Displacement, assert_converged, assert_failed_with, assert_no_errors, cell, eval_fixture,
+    eval_scene, result_field,
 };
 
 /// How many of the diagnostics of `eval` carry `code`.
@@ -32,7 +32,7 @@ fn count_of(eval: &EvalResult, code: DiagnosticCode) -> usize {
 /// in it, so 10 % is two orders above the discretisation error.
 #[test]
 fn a_gantry_head_deflects_the_beam_by_where_it_stands() {
-    let eval = eval_source(include_str!("fixtures/gantry_head_force.ri"));
+    let eval = eval_fixture("gantry_head_force");
     assert_no_errors(&eval);
     assert_eq!(
         count_of(&eval, DiagnosticCode::FeaNoLoads),
@@ -64,7 +64,7 @@ fn a_gantry_head_deflects_the_beam_by_where_it_stands() {
 /// the direct solve's displacement and peak stress exactly.
 #[test]
 fn a_point_force_in_a_load_case_equals_the_direct_solve() {
-    let eval = eval_source(
+    let eval = eval_scene(
         r#"
 structure PointForceCase {
     let beam = box(200mm, 20mm, 10mm)
@@ -141,7 +141,7 @@ fn static_point_force_field_errors_name_the_list_index_and_field() {
     ];
     for (name, loads, path) in cases {
         assert_failed_with(
-            &eval_source(&beam_under(name, loads)),
+            &eval_scene(&beam_under(name, loads)),
             name,
             DiagnosticCode::FeaPointTargetFieldInvalid,
             &[path],
@@ -155,7 +155,7 @@ fn static_point_force_field_errors_name_the_list_index_and_field() {
 fn static_off_body_point_force_is_an_error() {
     let loads = "PointForce(at: point3(100mm, 10mm, 500mm), force: vec3(0N, 0N, -75N))";
     assert_failed_with(
-        &eval_source(&beam_under("PointForceOffBody", loads)),
+        &eval_scene(&beam_under("PointForceOffBody", loads)),
         "PointForceOffBody",
         DiagnosticCode::FeaPointOffBody,
         &["PointForce", "[0.1, 0.01, 0.5]"],
@@ -165,7 +165,7 @@ fn static_off_body_point_force_is_an_error() {
 /// point_support_e2e's 180 × 180 × 30 mm plate (shell-classified; 36 × 36 × 6
 /// C8 grid), clamped at its root under one force inside its area.
 fn plate_under_a_force(options: &str) -> EvalResult {
-    eval_source(&format!(
+    eval_scene(&format!(
         r#"
 structure PlateUnderForce {{
     let plate = box(180mm, 180mm, 30mm)
@@ -224,7 +224,7 @@ fn static_point_force_on_a_forced_shell_route_is_an_error() {
 /// declining them is the subject.
 #[test]
 fn static_point_force_declines_adaptive_refinement_with_a_warning() {
-    let eval = eval_source(
+    let eval = eval_scene(
         r#"
 structure AdaptivePointForce {
     let beam = box(200mm, 20mm, 10mm)
@@ -249,7 +249,7 @@ structure AdaptivePointForce {
 #[test]
 fn a_radius_0_point_force_is_noted_as_a_singularity() {
     let loads = "PointForce(at: point3(200mm, 10mm, 5mm), force: vec3(0N, 0N, -75N))";
-    let eval = eval_source(&beam_under("PointForceSingle", loads));
+    let eval = eval_scene(&beam_under("PointForceSingle", loads));
     assert_no_errors(&eval);
     assert_converged("radius 0", cell(&eval, "PointForceSingle", "result"));
     assert_one_naming_point_force(&eval, DiagnosticCode::FeaPointSingularity);
@@ -276,7 +276,7 @@ structure BucklingPointForce {
          [LoadCase(name: \"tip\", loads: loads, supports: supports)])",
     ];
     for solve in solves {
-        let eval = eval_source(&source.replace("SOLVE", solve));
+        let eval = eval_scene(&source.replace("SOLVE", solve));
         assert_failed_with(
             &eval,
             "BucklingPointForce",

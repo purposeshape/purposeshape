@@ -155,7 +155,6 @@ impl SolveBoundary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compute_targets::stdlib_inputs::PointMassSpec;
 
     fn target() -> PointTarget {
         PointTarget {

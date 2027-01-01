@@ -16,7 +16,7 @@ mod point_target_scenes;
 
 use point_target_scenes::{
     Displacement, assert_converged, assert_failed_with, assert_no_errors, cell, errors,
-    eval_source, result_field,
+    eval_fixture, eval_scene, result_field,
 };
 
 impl Displacement<'_> {
@@ -59,7 +59,7 @@ fn both_edges(x: f64) -> [[f64; 3]; 2] {
 /// The peak stress sits at the point supports, a singularity that grows as
 /// the finer y spacing resolves it, so it is never asserted.
 fn beam_static() -> EvalResult {
-    eval_source(include_str!("fixtures/point_support_beam_static.ri"))
+    eval_fixture("point_support_beam_static")
 }
 
 /// The named static result of the beam fixture, checked converged.
@@ -174,7 +174,7 @@ fn static_face_and_point_supports_add_into_a_propped_cantilever() {
 /// 120 × 1 × 6 grid the nearest node sat on a y edge, 0.490102 m away.
 #[test]
 fn static_off_body_point_support_is_an_error() {
-    let eval = eval_source(include_str!("fixtures/point_support_off_body.ri"));
+    let eval = eval_fixture("point_support_off_body");
     assert_failed_with(
         &eval,
         "PointSupportOffBody",
@@ -185,7 +185,7 @@ fn static_off_body_point_support_is_an_error() {
 
 #[test]
 fn static_collinear_point_supports_are_an_error() {
-    let eval = eval_source(include_str!("fixtures/point_support_collinear.ri"));
+    let eval = eval_fixture("point_support_collinear");
     assert_failed_with(
         &eval,
         "PointSupportCollinear",
@@ -200,7 +200,7 @@ fn static_collinear_point_supports_are_an_error() {
 /// declares no radius constraint).
 #[test]
 fn static_negative_radius_point_support_is_a_field_error() {
-    let eval = eval_source(
+    let eval = eval_scene(
         r#"
 structure PointSupportNegativeRadius {
     param length : Length = 200mm
@@ -234,7 +234,7 @@ structure PointSupportNegativeRadius {
 /// tests only.
 #[test]
 fn static_overflowing_at_point_support_stays_unresolved() {
-    let eval = eval_source(
+    let eval = eval_scene(
         r#"
 structure PointSupportOverflowingAt {
     param length : Length = 200mm
@@ -309,7 +309,7 @@ structure PlateOnPoints {{
 
 #[test]
 fn static_point_supports_fall_back_from_the_auto_shell_route_to_tets() {
-    let eval = eval_source(&plate_on_points_source(
+    let eval = eval_scene(&plate_on_points_source(
         "ElasticOptions(deterministic: true)",
     ));
     assert_no_errors(&eval);
@@ -334,7 +334,7 @@ fn static_point_supports_fall_back_from_the_auto_shell_route_to_tets() {
 
 #[test]
 fn static_point_supports_on_a_forced_shell_route_are_an_error() {
-    let eval = eval_source(&plate_on_points_source(
+    let eval = eval_scene(&plate_on_points_source(
         "ElasticOptions(shell_force: ShellForce.On, deterministic: true)",
     ));
     assert!(
@@ -375,7 +375,7 @@ structure ThickBlockOnPoints {
     )
 }
 "#;
-    let eval = eval_source(source);
+    let eval = eval_scene(source);
     let error_codes: Vec<_> = errors(&eval).iter().map(|d| d.code).collect();
     for code in [
         DiagnosticCode::FeaPointTargetRequiresTet,
@@ -424,7 +424,7 @@ structure AdaptiveOutboard {
 /// CG iterations (release, pre-ζ → ζ), the outboard solve of the beam fixture.
 #[test]
 fn static_point_supports_decline_adaptive_refinement_with_a_warning() {
-    let eval = eval_source(ADAPTIVE_OUTBOARD_SOURCE);
+    let eval = eval_scene(ADAPTIVE_OUTBOARD_SOURCE);
     assert_no_errors(&eval);
     let declined: Vec<_> = eval
         .diagnostics
@@ -471,7 +471,7 @@ fn frequency(eval: &EvalResult, structure: &str, name: &str) -> f64 {
 #[cfg_attr(debug_assertions, ignore = "heavy modal solve; release-only")]
 #[test]
 fn modal_point_supports_match_their_face_realizations() {
-    let eval = eval_source(include_str!("fixtures/point_support_beam_modes.ri"));
+    let eval = eval_fixture("point_support_beam_modes");
     assert_no_errors(&eval);
     let f1 = |name: &str| frequency(&eval, "PointSupportBeamModes", name);
     let (face_pinned, point_pinned) = (f1("f1_face_pinned"), f1("f1_point_pinned"));
@@ -502,7 +502,7 @@ fn modal_point_supports_match_their_face_realizations() {
 fn modal_plate_on_three_points_reports_each_support_s_resolution() {
     use reify_compute_contract::{FeaDetail, PointTargetKind, StructuredComputeDetail};
 
-    let eval = eval_source(include_str!("fixtures/plate_three_point_modes.ri"));
+    let eval = eval_fixture("plate_three_point_modes");
     assert_no_errors(&eval);
     assert!(
         eval.diagnostics
@@ -577,7 +577,7 @@ fn modal_plate_on_three_points_reports_each_support_s_resolution() {
 
 #[test]
 fn modal_off_body_point_support_is_an_error() {
-    let eval = eval_source(
+    let eval = eval_scene(
         r#"
 structure ModalOffBody {
     param span : Length = 40mm
@@ -616,7 +616,7 @@ structure ModalOffBody {
 
 #[test]
 fn modal_negative_radius_point_support_is_a_field_error() {
-    let eval = eval_source(
+    let eval = eval_scene(
         r#"
 structure ModalNegativeRadius {
     param span : Length = 40mm
