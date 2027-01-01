@@ -2046,11 +2046,27 @@ mod tests {
         assert_rel_close(scalar_si(&m[&Value::String("rss_max".into())]),      centre_expected + rss_band_expected, tol, "rss_max");
     }
 
-    /// A `contributor_asym` value from SI metres: nominal, plus_tol, minus_tol, sign.
+    /// A Normal `contributor_asym` value from SI metres: nominal, plus_tol, minus_tol, sign.
     fn asym(nominal: f64, plus_tol: f64, minus_tol: f64, sign: i64) -> Value {
+        asym_drawn_from(Distribution::Normal, nominal, plus_tol, minus_tol, sign)
+    }
+
+    fn asym_drawn_from(
+        distribution: Distribution,
+        nominal: f64,
+        plus_tol: f64,
+        minus_tol: f64,
+        sign: i64,
+    ) -> Value {
         eval_stackup(
             "contributor_asym",
-            &[len(nominal), len(plus_tol), len(minus_tol), Value::Int(sign)],
+            &[
+                len(nominal),
+                len(plus_tol),
+                len(minus_tol),
+                Value::Int(sign),
+                distribution.to_value(),
+            ],
         )
         .unwrap()
     }
@@ -2148,6 +2164,111 @@ mod tests {
                 "{name}: rss [{rss_min:e}, {rss_max:e}] leaves worst case [{wc_min:e}, {wc_max:e}]"
             );
         }
+    }
+
+    #[test]
+    fn monte_carlo_one_sided_normal_is_centred_on_mid_tolerance() {
+        // 20 mm +0.1/-0: mean 20.05 mm, sigma 0.05/3 mm, accepted over its own limits.
+        let n = 100_000_i64;
+        let m = expect_map(eval_stackup("monte_carlo_stackup", &[
+            Value::List(vec![asym(0.020, 0.0001, 0.0, 1)]),
+            Value::Int(n), Value::Int(42), len(0.020), len(0.0201),
+        ]));
+        let get = |key: &str| scalar_si(&m[&Value::String(key.into())]);
+
+        let mean_se = (0.00005 / 3.0) / (n as f64).sqrt();
+        let mc_mean = get("mc_mean");
+        assert!((mc_mean - 0.02005).abs() <= 5.0 * mean_se,
+            "mc_mean={mc_mean:.9e}, expected 2.005e-2 within {:.2e}", 5.0 * mean_se);
+
+        let p = 0.997_300_2_f64; // P(|Z| <= 3)
+        let yield_se = (p * (1.0 - p) / n as f64).sqrt();
+        let yield_fraction = match m[&Value::String("mc_yield_fraction".into())] {
+            Value::Real(y) => y,
+            ref other => panic!("expected a Real yield, got {other:?}"),
+        };
+        assert!((yield_fraction - p).abs() <= 5.0 * yield_se,
+            "yield={yield_fraction}, expected {p} within {:.2e}", 5.0 * yield_se);
+
+        assert_eq!(get("nominal_gap"), 0.020);
+    }
+
+    #[test]
+    fn monte_carlo_bounded_distributions_stay_inside_worst_case() {
+        // A Uniform or Triangular contributor spans exactly its limits, so no sample
+        // leaves the worst case and every part is accepted over it.
+        let n = 100_000_i64;
+        let half_band = 0.00005_f64;
+        for (distribution, sigma) in [
+            (Distribution::Uniform, half_band / 3.0_f64.sqrt()),
+            (Distribution::Triangular, half_band / 6.0_f64.sqrt()),
+        ] {
+            for (plus_tol, minus_tol) in [(0.0001, 0.0), (0.0, 0.0001)] {
+                for sign in [1, -1] {
+                    let name = format!("{distribution:?} +{plus_tol}/-{minus_tol} sign {sign}");
+                    let chain = Value::List(vec![asym_drawn_from(
+                        distribution, 0.020, plus_tol, minus_tol, sign,
+                    )]);
+                    let wc = expect_map(
+                        eval_stackup("stackup_worst_case", std::slice::from_ref(&chain)),
+                    );
+                    let wc_min = scalar_si(&wc[&Value::String("worst_case_min".into())]);
+                    let wc_max = scalar_si(&wc[&Value::String("worst_case_max".into())]);
+                    let mc = expect_map(eval_stackup("monte_carlo_stackup", &[
+                        chain, Value::Int(n), Value::Int(42), len(wc_min), len(wc_max),
+                    ]));
+                    let get = |key: &str| scalar_si(&mc[&Value::String(key.into())]);
+
+                    let (mc_min, mc_max) = (get("mc_min"), get("mc_max"));
+                    assert!(wc_min <= mc_min && mc_max <= wc_max,
+                        "{name}: samples [{mc_min:e}, {mc_max:e}] leave [{wc_min:e}, {wc_max:e}]");
+                    assert_eq!(mc[&Value::String("mc_yield_fraction".into())], Value::Real(1.0),
+                        "{name}");
+                    let middle = (wc_min + wc_max) / 2.0;
+                    let five_se = 5.0 * sigma / (n as f64).sqrt();
+                    let mc_mean = get("mc_mean");
+                    assert!((mc_mean - middle).abs() <= five_se,
+                        "{name}: mc_mean={mc_mean:.9e}, expected {middle:.9e} within {five_se:.2e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn monte_carlo_agrees_across_spellings_of_the_same_fit() {
+        let sampled = h7_p6_spellings().map(|(spelling, chain, _)| {
+            let m = expect_map(eval_stackup("monte_carlo_stackup", &[
+                chain, Value::Int(10_000), Value::Int(42),
+            ]));
+            (spelling, m)
+        });
+        let (_, reference) = &sampled[2];
+        for (spelling, m) in &sampled {
+            for key in ["mc_mean", "mc_sigma", "mc_min", "mc_max", "mc_p_low", "mc_p_high"] {
+                let actual = scalar_si(&m[&Value::String(key.into())]);
+                let expected = scalar_si(&reference[&Value::String(key.into())]);
+                assert!((actual - expected).abs() <= SAME_FIT_TOL,
+                    "fit written {spelling}: {key}={actual:.9e}, about mid-tolerance {expected:.9e}");
+            }
+        }
+    }
+
+    #[test]
+    fn zero_width_band_away_from_nominal_is_exact() {
+        // Limits +0.01/+0.01 mm on 20 mm: the only possible value is 20.01 mm.
+        let chain = Value::List(vec![asym(0.020, 0.00001, -0.00001, 1)]);
+        let wc = expect_map(eval_stackup("stackup_worst_case", std::slice::from_ref(&chain)));
+        let only_value = scalar_si(&wc[&Value::String("worst_case_min".into())]);
+        assert_eq!(only_value, scalar_si(&wc[&Value::String("worst_case_max".into())]));
+
+        let m = expect_map(eval_stackup("monte_carlo_stackup", &[
+            chain, Value::Int(500), Value::Int(42), len(0.020005), len(0.020015),
+        ]));
+        for key in ["mc_mean", "mc_min", "mc_max", "mc_p_low", "mc_p_high"] {
+            assert_eq!(scalar_si(&m[&Value::String(key.into())]), only_value, "{key}");
+        }
+        assert_eq!(scalar_si(&m[&Value::String("mc_sigma".into())]), 0.0);
+        assert_eq!(m[&Value::String("mc_yield_fraction".into())], Value::Real(1.0));
     }
 
     // ─── diagnose() classifier tests (step-3 RED; GREEN after step-4) ────────
