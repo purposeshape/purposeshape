@@ -39,16 +39,12 @@ export default defineConfig({
   test: {
     ...STARVATION_TIMEOUTS,
     ...verifyLanePool(process.env.DF_VERIFY_ROLE),
-    // ADDITIONAL to 'default', so human-readable output is unchanged. Registered
-    // unconditionally rather than only under verify (vitest-verify-lane.ts): it
-    // is inert unless the worker->host RPC starvation signature matches, and a
-    // local reproduction should classify identically (task 7630). The
+    // ADDITIONAL to 'default', so human-readable output is unchanged. The
     // test-counts reporter is inert unless verify names REIFY_VITEST_TEST_COUNTS
     // (task 11975), and the confirm-failed reporter unless verify names
     // REIFY_VITEST_CONFIRM_EVENTS (task 12227).
     reporters: [
       'default',
-      './vitest-worker-rpc-flake-reporter.ts',
       './vitest-test-counts-reporter.ts',
       './vitest-confirm-failed-reporter.ts',
     ],

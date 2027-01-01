@@ -19,10 +19,7 @@ import functools
 import json
 import os
 import re
-import shutil
 import signal
-import string
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -102,7 +99,6 @@ GUI_FULL_SUITE = f"../{GUI_RUNNER}"
 GUI_SPECS = "REIFY_GUI_RETRY_SPECS"
 GUI_SPECS_REJECTED = f"verify.sh: WARNING — {GUI_SPECS} contains characters outside "
 TWO_SPECS = ("src/__tests__/a.test.ts", "src/__tests__/b.test.ts")
-FLAKE_ARTIFACT = "node_modules/.reify-gui-rpc-flake.json"
 
 
 def tearDownModule():
@@ -408,104 +404,6 @@ class TestGuiVitestArm(unittest.TestCase):
         self.assertEqual(gui_run(records), " ".join((GUI_FULL_SUITE, *TWO_SPECS)), "premise: the retry narrows")
         (marker,) = [record for record in records if record["record"] == "retry_scope"]
         self.assertEqual(marker["gui"], len(TWO_SPECS))
-
-
-NPM_FLAKE_ONCE = """#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "$NPM_ARGV_LOG"
-if [ -f "$NPM_FIRST_ARTIFACT" ]; then
-    mv "$NPM_FIRST_ARTIFACT" "$NPM_ARTIFACT_DEST"
-    exit 1
-fi
-exit 0
-"""
-
-
-def runner_npm_calls(runner: Path, scratch: Path, suites: list[str]) -> list[str]:
-    """The argv of each npm call gui-vitest-run.sh makes when its first vitest run fails and the
-    flake reporter's artifact names `suites`, in a fixture laid out like the repo."""
-    fix = Path(tempfile.mkdtemp(dir=scratch))
-    for directory in ("scripts", "gui/node_modules", "bin"):
-        (fix / directory).mkdir(parents=True)
-    shutil.copy2(runner, fix / GUI_RUNNER)
-    npm = fix / "bin" / "npm"
-    npm.write_text(NPM_FLAKE_ONCE, encoding="utf-8")
-    npm.chmod(0o755)
-    artifact = fix / "artifact.json"
-    artifact.write_text(
-        json.dumps({"kind": "worker_rpc_timeout", "suites": suites, "methods": ["fetch"]}), encoding="utf-8"
-    )
-    argv_log = fix / "npm-argv.log"
-    env = base_env(
-        PATH=os.pathsep.join((str(fix / "bin"), os.environ.get("PATH", os.defpath))),
-        NPM_ARGV_LOG=str(argv_log),
-        NPM_FIRST_ARTIFACT=str(artifact),
-        NPM_ARTIFACT_DEST=str(fix / "gui" / FLAKE_ARTIFACT),
-    )
-    subprocess.run(
-        ["bash", str(fix / GUI_RUNNER)],
-        cwd=fix, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=HANG_GUARD_SECS,
-    )
-    return _read_lines(argv_log)
-
-
-def runner_verdict(calls: list[str], token: str) -> bool | None:
-    """True: the runner retried exactly `token`; False: it refused to retry; None: neither."""
-    if calls == ["test", f"test -- {token}"]:
-        return True
-    return False if calls == ["test"] else None
-
-
-def verify_verdict(outcome: Outcome, token: str) -> bool | None:
-    """True: verify narrowed the gui runner to `token`; False: it ran the full suite; None: neither."""
-    run = gui_run(plan_records(outcome))
-    if run == f"{GUI_FULL_SUITE} {token}":
-        return True
-    return False if run == GUI_FULL_SUITE else None
-
-
-class TestGuiSpecAllowlistAgreement(unittest.TestCase):
-    """verify's REIFY_GUI_RETRY_SPECS check and the runner's artifact check accept the same spec
-    tokens: a deliberate duplicate (one string of specs, one JSON array of them) that must not drift.
-
-    The runner's path rules (no absolute path, no `..`) apply to file sources only and are
-    outside this corpus by design."""
-
-    TOKENS = (
-        *(f"a{char}b.test.ts" for char in string.punctuation),
-        *(f"a{char}b.test.ts" for char in "Az09"),
-        "-a.test.ts",
-    )
-
-    @classmethod
-    def setUpClass(cls):
-        if shutil.which("node") is None:
-            raise unittest.SkipTest("the runner parses its flake artifact with node, absent here")
-        clone = the_clone()
-        clone.reset()
-        scratch = tempfile.TemporaryDirectory(prefix="verify-plan-structure-allowlist-")
-        cls.addClassCleanup(scratch.cleanup)
-        cls.clone, cls.runner, cls.scratch = clone, clone.root / GUI_RUNNER, Path(scratch.name)
-        with ThreadPoolExecutor(max_workers=CONCURRENT_READS) as pool:
-            plans = pool.map(lambda token: gui_test_plan(clone, **{GUI_SPECS: token}), cls.TOKENS)
-            calls = pool.map(lambda token: runner_npm_calls(cls.runner, cls.scratch, [token]), cls.TOKENS)
-            cls.verdicts = {
-                token: (verify_verdict(plan, token), runner_verdict(call, token))
-                for token, plan, call in zip(cls.TOKENS, plans, calls)
-            }
-
-    def test_verify_and_the_runner_accept_the_same_tokens(self):
-        undecided = {token: verdicts for token, verdicts in self.verdicts.items() if None in verdicts}
-        self.assertEqual(undecided, {}, "tokens a side neither narrowed to nor refused")
-        disagreements = {token: verdicts for token, verdicts in self.verdicts.items() if len(set(verdicts)) != 1}
-        self.assertEqual(disagreements, {}, "(verify, runner) verdicts that differ")
-        accepted = {verify for verify, _ in self.verdicts.values()}
-        self.assertEqual(accepted, {True, False}, "non-vacuity: the corpus holds accepted and rejected tokens")
-
-    def test_verify_also_splits_a_space_separated_list(self):
-        pair = " ".join(TWO_SPECS)
-        self.assertEqual(verify_verdict(gui_test_plan(self.clone, **{GUI_SPECS: pair}), pair), True)
-        calls = runner_npm_calls(self.runner, self.scratch, [pair])
-        self.assertEqual(runner_verdict(calls, pair), False, "the runner's token is one spec: a space rejects it")
 
 
 ADMISSION_GATE_FAMILIES = ("REIFY_PSI_GATE_", "REIFY_COMPILE_GATE_")
@@ -962,7 +860,7 @@ class TestStepEnvironment(unittest.TestCase):
             with self.subTest(side=side):
                 seen = stub_values(run, "DF_VERIFY_ROLE", {GUI_RUNNER})
                 self.assertTrue(seen, f"non-vacuity: {GUI_RUNNER} ran")
-                self.assertEqual(set(seen), {"task"}, "gui/vitest.config.ts's isVerifyLane cap reads the role")
+                self.assertEqual(set(seen), {"task"}, "gui/vitest-verify-lane.ts's verifyLanePool reads the role")
 
     def test_no_step_inherits_the_cli_test_threads_knob(self):
         knob = "REIFY_NEXTEST_CLI_TEST_THREADS"

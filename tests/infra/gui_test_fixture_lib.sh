@@ -2,11 +2,10 @@
 # tests/infra/gui_test_fixture_lib.sh — run a copy of a gui-test.sh-shaped script
 # against recording stubs and query the calls it made.
 #
-# Consumers: tests/infra/test_gui_test_script.sh (Tests 3 and 6, whose impostor
-# pins prove each predicate tells an invocation from a mention) and
-# tests/infra/test_gui_vitest_rpc_hardening.sh (C2).
+# Consumer: tests/infra/test_gui_test_script.sh (Tests 3 and 6, whose impostor
+# pins prove each predicate tells an invocation from a mention).
 #
-# PREDICATE CONTRACT. Every script_* check, here and in its consumers, returns
+# PREDICATE CONTRACT. Every script_* check, here and in its consumer, returns
 # 0 when the property holds, 1 when it is violated, and 2 when the stubbed run
 # failed, so nothing was judged.
 #

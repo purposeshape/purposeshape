@@ -54,9 +54,9 @@ echo "--- Test 2: test plan runs gui via 'npm test' not 'npx vitest run' ---"
 # unified plan reaches vitest through `npm test`, which fires the pretest hook.
 #
 # Task 7630 moved that `npm test` ONE INDIRECTION DEEPER: the plan's gui leaf is
-# now ../scripts/gui-vitest-run.sh (which adds the bounded worker-RPC retry), and
-# the runner is what invokes `npm test`. 3766's guarantee is unchanged but is no
-# longer visible in the plan string alone, so it is asserted across BOTH hops --
+# now ../scripts/gui-vitest-run.sh, and the runner is what invokes `npm test`.
+# 3766's guarantee is unchanged but is no longer visible in the plan string
+# alone, so it is asserted across BOTH hops --
 # plan -> runner, and runner -> npm test. Asserting only the first hop would let
 # the runner be rewritten to `npx vitest run` with this guard still green.
 assert "test plan gui block runs the vitest runner" \

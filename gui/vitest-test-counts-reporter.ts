@@ -22,17 +22,17 @@ import type { Reporter } from 'vitest/node'
 // reported: its test count is unknowable, so the reader withholds the
 // attestation rather than guess it.
 //
-// One line per run, appended, never truncated: scripts/gui-vitest-run.sh may
-// re-run a narrowed set of suites after a classified RPC-starvation flake, and
-// the reader lets the latest line naming a module win.
+// One line per run, appended, never truncated: in a background lane the gui and
+// sidecar suites write to the same file. The reader lets the latest line naming
+// a module win.
 
 /** The variable verify sets to the path the lines go to. */
 export const TEST_COUNTS_ENV = 'REIFY_VITEST_TEST_COUNTS'
 
 /**
- * The part of vitest's TestProject this reporter reads. Declared structurally,
- * as the RPC-flake reporter declares its parts; `implements Reporter` below is
- * what makes tsc check vitest's real types against these declarations.
+ * The part of vitest's TestProject this reporter reads. Declared structurally;
+ * `implements Reporter` below is what makes tsc check vitest's real types
+ * against these declarations.
  */
 export interface CountedProject {
   readonly name: string

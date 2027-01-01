@@ -49,7 +49,6 @@ test_run_all_pool.sh 31
 test_task_branch_contamination_sweep.sh 29
 test_tree_sitter_generate_stamp.sh 28
 test_verify_env_ambient_isolation.sh 28
-test_gui_vitest_rpc_hardening.sh 24
 test_portable_timeout.sh 24
 test_run_all_phase_log.sh 23
 test_no_prebuilt_reify_bin_spawn.sh 22
