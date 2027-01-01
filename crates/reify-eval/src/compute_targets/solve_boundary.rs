@@ -8,7 +8,7 @@
 use reify_solver_elastic::ElementOrder;
 
 use super::node_patch::PointTarget;
-use super::stdlib_inputs::PressureDirection;
+use super::stdlib_inputs::{PointForceSpec, PressureDirection};
 use super::synthetic_grid::{SyntheticGrid, SyntheticSolve, synthetic_grid};
 
 /// Per-side selector-resolved node sets, `(clamp, load)` (task 4092): a
@@ -38,6 +38,8 @@ pub(crate) struct SolveBoundary {
     pub(crate) apply_face_clamp: bool,
     /// Coordinate-addressed supports, united with the face clamp.
     pub(crate) point_supports: Vec<PointTarget>,
+    /// Coordinate-addressed forces.
+    pub(crate) point_forces: Vec<PointForceSpec>,
     /// `Σ force · direction` over the legacy point loads (N), a resultant
     /// spread over the tip face. I5: transitional until #5313.
     pub(crate) tip_force: [f64; 3],
@@ -53,6 +55,7 @@ impl Default for SolveBoundary {
             node_override: None,
             apply_face_clamp: true,
             point_supports: Vec::new(),
+            point_forces: Vec::new(),
             tip_force: [0.0; 3],
             pressures: Vec::new(),
             gravity: [0.0; 3],

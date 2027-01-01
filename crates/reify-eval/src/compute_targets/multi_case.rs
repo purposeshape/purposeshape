@@ -99,6 +99,22 @@ pub(crate) const MULTI_CASE_LOAD_CASE_HONORED_SET: HonoredSetDeclaration = Honor
     not_applicable: &[],
 };
 
+/// INV-PD-1's C1 declaration for a `PointForce` in a case's loads: each case
+/// solves through `solver::elastic_static`, which honors every param.
+#[rustfmt::skip]
+#[allow(dead_code)] // all-honored: nothing to check at run time, so only PDROP and its partition test read it
+pub(crate) const MULTI_CASE_POINT_FORCE_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::multi_case",
+    structure: "PointForce",
+    honored: &[
+        "at",
+        "force",
+        "radius",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
+
 const SWEEP: LoadCaseSweep = LoadCaseSweep {
     label: "solve_load_cases (solver::multi_case)",
     empty_cases_message: "Multi-load case analysis requires at least one LoadCase. \

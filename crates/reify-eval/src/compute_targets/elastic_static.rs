@@ -671,6 +671,8 @@ fn decode_elastic_inputs<'a>(
     //
     //   PointLoad    — force · direction → boundary.tip_force (a resultant
     //                  spread as a uniform traction over the tip face).
+    //   PointForce   — force at a coordinate → boundary.point_forces,
+    //                  resolved against each mesh that is solved.
     //   PressureLoad — magnitude on a box face (x_min … z_max) → a
     //                  PressureSpec, assembled via apply_traction_load into
     //                  the same f vector. A face the box lacks is not applied
@@ -685,7 +687,7 @@ fn decode_elastic_inputs<'a>(
     //                  no uniform ρ: its Gravity loads apply no body force,
     //                  and the advisory says so.
     //
-    // All three compose: a scene may mix them in the same LoadCase.
+    // They all compose: a scene may mix them in the same LoadCase.
     // The realized tet mesh, and the handle that carries it, are selected
     // here so the decode knows which path it reads the loads for (task
     // 4091/4092): the per-node boundary used for selector-resolved BCs rides
@@ -4727,6 +4729,7 @@ fn collect_loads(loads: &[LoadSpec]) -> (SolveBoundary, Vec<Diagnostic>) {
             LoadSpec::Point(PointLoadSpec {
                 force, direction, ..
             }) => add_along(&mut boundary.tip_force, *force, direction),
+            LoadSpec::PointForce(force) => boundary.point_forces.push(force.clone()),
             LoadSpec::Pressure(pressure) => match box_face_pressure(pressure) {
                 Ok(Some(spec)) => boundary.pressures.push(spec),
                 Ok(None) => {}

@@ -48,8 +48,8 @@ pub(crate) use fdm::{
 pub(crate) use honored_set::{check_honored_set, with_honored_set_warnings};
 pub(crate) use load_case::{LoadCaseParts, NamedLoadCase, decode_load_cases};
 pub(crate) use loads::{
-    DecodedLoads, GravitySpec, LoadPath, LoadSpec, PointLoadSpec, PressureDirection,
-    PressureLoadSpec, decode_loads,
+    DecodedLoads, GravitySpec, LoadPath, LoadSpec, PointForceSpec, PointLoadSpec,
+    PressureDirection, PressureLoadSpec, decode_loads,
 };
 pub(crate) use supports::{
     FaceSupportSpec, PartitionedSupports, SupportSpec, decode_supports, partition_supports,
@@ -155,10 +155,9 @@ pub(crate) enum DecodeFailure {
     /// INV-PD-1 C2: a declared param the trampoline ignores, set off its
     /// declared default.
     NotHonored(Box<reify_ir::honored_set::ParamNotHonored>),
-    /// A coordinate kind's placement field that cannot place it
+    /// A coordinate kind's field that cannot place or apply it
     /// (coordinate-target-fea C9): `fault` at the item `index` (0-based) of
-    /// its list, built at `span`. Built only by `point_target`'s placement
-    /// read.
+    /// its list, built at `span`. Built only by `point_target`'s reads.
     PointTargetFieldInvalid {
         index: usize,
         span: Option<SourceSpan>,
@@ -166,7 +165,7 @@ pub(crate) enum DecodeFailure {
     },
 }
 
-/// Why a coordinate kind's placement field cannot place it: the closed pair
+/// Why a coordinate kind's field cannot place or apply it: the closed pair
 /// of faults a [`DecodeFailure::PointTargetFieldInvalid`] carries. Each
 /// renders as the reason of the unwrapped `Missing` / `WrongShape` it
 /// replaces.

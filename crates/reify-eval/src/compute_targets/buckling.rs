@@ -672,9 +672,9 @@ fn reference_load(val: &Value) -> Result<f64, InputDecodeError> {
         .iter()
         .map(|load| match load {
             LoadSpec::Point(point) => point.force,
-            LoadSpec::Pressure(_) | LoadSpec::Gravity(_) => unreachable!(
-                "the BucklingColumn row of stdlib_inputs::loads::honoured_kind refuses \
-                 PressureLoad and Gravity; a row that honours one must apply it here"
+            LoadSpec::Pressure(_) | LoadSpec::Gravity(_) | LoadSpec::PointForce(_) => unreachable!(
+                "the BucklingColumn rows of stdlib_inputs::loads::honoured_kind refuse \
+                 PressureLoad, Gravity and PointForce; a row that honours one must apply it here"
             ),
         })
         .sum();
