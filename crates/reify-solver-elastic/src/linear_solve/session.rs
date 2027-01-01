@@ -1,18 +1,21 @@
 //! A solve session: one system, its tier decision, and the tier's state
 //! across solves — a factor, cached or built by the first solve that needs
-//! it, or nothing for Jacobi-PCG.
+//! it, or the AMG hierarchy that solve built.
 
 use std::sync::Arc;
 
 use faer::sparse::SparseColMat;
 
+use super::amg::SmoothedAggregation;
 use super::cached::{CachedFactor, Served};
 use super::control::{SolveControl, SolvePhase};
 use super::direct::{self, DirectTier, analyse_failure, column_major_bytes};
-use super::outcome::{FactorReuse, Solution, SolveFailure, SolveLimits, SolveReport, SolveStop};
+use super::outcome::{
+    FactorReuse, HierarchyShape, Solution, SolveFailure, SolveLimits, SolveReport, SolveStop,
+};
 use super::pcg::{self, PcgOutcome};
 use super::policy::{
-    FactorEstimate, LinearSolverChoice, PreconditionerKind, SolvePolicy, Strategy,
+    AmgParams, FactorEstimate, LinearSolverChoice, PreconditionerKind, SolvePolicy, Strategy,
     StrategyDecision, choose_strategy,
 };
 use super::system::SpdSystem;
@@ -28,23 +31,31 @@ pub struct SpdSolver {
 
 enum Tier {
     Direct(Box<DirectTier>),
-    Jacobi,
+    Amg(AmgTier),
+}
+
+/// PCG under an AMG hierarchy, built by the first solve that needs it and
+/// kept for later ones. A cancelled or failed setup leaves it unbuilt, so a
+/// retry starts afresh.
+struct AmgTier {
+    params: AmgParams,
+    hierarchy: Option<Box<SmoothedAggregation>>,
 }
 
 impl Tier {
     /// The tier `strategy` names — the decision is the only source of the
     /// tier on every path. `direct` is there when an analysis was.
-    fn for_strategy(strategy: Strategy, direct: Option<DirectTier>) -> Self {
+    fn for_strategy(strategy: Strategy, direct: Option<DirectTier>, amg: AmgParams) -> Self {
         match strategy {
             Strategy::Direct => {
                 let direct =
                     direct.expect("choose_strategy names Direct only from a symbolic estimate");
                 Self::Direct(Box::new(direct))
             }
-            Strategy::Pcg(PreconditionerKind::Jacobi) => Self::Jacobi,
-            Strategy::Pcg(PreconditionerKind::SmoothedAggregation) => {
-                unreachable!("choose_strategy names SmoothedAggregation only once its tier exists")
-            }
+            Strategy::Pcg(PreconditionerKind::SmoothedAggregation) => Self::Amg(AmgTier {
+                params: amg,
+                hierarchy: None,
+            }),
         }
     }
 }
@@ -101,7 +112,7 @@ impl SpdSolver {
             choice,
             decision,
             estimate,
-            tier: Tier::for_strategy(decision.strategy, direct),
+            tier: Tier::for_strategy(decision.strategy, direct, policy.amg),
         })
     }
 
@@ -112,7 +123,7 @@ impl SpdSolver {
             Tier::Direct(direct) => direct
                 .into_factor()
                 .map(|factor| CachedFactor::new(&self.system, self.choice, factor)),
-            Tier::Jacobi => None,
+            Tier::Amg(_) => None,
         }
     }
 
@@ -126,18 +137,19 @@ impl SpdSolver {
     pub fn has_factor(&self) -> bool {
         match &self.tier {
             Tier::Direct(direct) => direct.is_factored(),
-            Tier::Jacobi => false,
+            Tier::Amg(_) => false,
         }
     }
 
-    /// What keeping this session costs in memory: its `K`, and the factor
-    /// its tier predicts, counted whether or not a solve has built it yet.
+    /// What keeping this session costs in memory: its `K`; on Direct the
+    /// factor its analysis predicts, counted whether or not a solve has built
+    /// it yet; on the iterative tier the hierarchy, once a solve has built it.
     pub fn held_bytes(&self) -> u64 {
-        let factor_bytes = match (&self.tier, self.estimate) {
-            (Tier::Direct(_), Some(estimate)) => estimate.factor_bytes,
-            _ => 0,
+        let tier_bytes = match &self.tier {
+            Tier::Direct(direct) => direct.estimate().factor_bytes,
+            Tier::Amg(amg) => amg.hierarchy.as_ref().map_or(0, |built| built.held_bytes()),
         };
-        matrix_bytes(&self.system).saturating_add(factor_bytes)
+        matrix_bytes(&self.system).saturating_add(tier_bytes)
     }
 
     /// Solves `K·u = rhs`. A zero `rhs` returns `u = 0` without touching the
@@ -180,9 +192,9 @@ impl SpdSolver {
         if norm2_squared(rhs) == 0.0 {
             let iterations = match self.tier {
                 Tier::Direct(_) => None,
-                Tier::Jacobi => Some(0),
+                Tier::Amg(_) => Some(0),
             };
-            return Ok(self.solution(vec![0.0; n], iterations, 0.0, FactorReuse::None));
+            return Ok(self.solution(vec![0.0; n], 0.0, iterations, FactorReuse::None, None));
         }
         match &mut self.tier {
             Tier::Direct(direct) => {
@@ -190,7 +202,7 @@ impl SpdSolver {
                 ctl.enter(SolvePhase::Verify)?;
                 let true_rel_residual = self.system.relative_residual(rhs, &u);
                 if true_rel_residual <= limits.tolerance {
-                    Ok(self.solution(u, None, true_rel_residual, reuse))
+                    Ok(self.solution(u, true_rel_residual, None, reuse, None))
                 } else {
                     Err(SolveStop::ResidualAboveTolerance {
                         true_rel_residual,
@@ -198,24 +210,31 @@ impl SpdSolver {
                     })
                 }
             }
-            Tier::Jacobi => {
+            Tier::Amg(AmgTier { params, hierarchy }) => {
                 assert!(
                     limits.max_iter >= 1,
                     "SpdSolver::solve: max_iter = 0 on the iterative tier; must be >= 1"
                 );
-                let outcome = pcg::solve(&self.system, rhs, limits, warm, ctl)?;
+                let hierarchy = match hierarchy {
+                    Some(built) => built,
+                    None => {
+                        let built = SmoothedAggregation::setup(&self.system, params, ctl)?;
+                        hierarchy.insert(Box::new(built))
+                    }
+                };
+                let shape = hierarchy.shape();
+                let outcome = pcg::solve(&self.system, hierarchy.as_mut(), rhs, limits, warm, ctl)?;
                 ctl.enter(SolvePhase::Verify)?;
                 match outcome {
                     PcgOutcome::Converged { u, iterations } => {
                         let true_rel_residual = self.system.relative_residual(rhs, &u);
-                        Ok(
-                            self.solution(
-                                u,
-                                Some(iterations),
-                                true_rel_residual,
-                                FactorReuse::None,
-                            ),
-                        )
+                        Ok(self.solution(
+                            u,
+                            true_rel_residual,
+                            Some(iterations),
+                            FactorReuse::None,
+                            Some(shape),
+                        ))
                     }
                     PcgOutcome::CapReached { u, cap } => Err(SolveStop::NotConverged {
                         iterations: cap,
@@ -231,9 +250,10 @@ impl SpdSolver {
     fn solution(
         &self,
         u: Vec<f64>,
-        iterations: Option<u32>,
         true_rel_residual: f64,
+        iterations: Option<u32>,
         reuse: FactorReuse,
+        hierarchy: Option<HierarchyShape>,
     ) -> Solution {
         Solution {
             u: Arc::new(u),
@@ -244,6 +264,7 @@ impl SpdSolver {
                 iterations,
                 true_rel_residual,
                 reuse,
+                hierarchy,
             },
         }
     }

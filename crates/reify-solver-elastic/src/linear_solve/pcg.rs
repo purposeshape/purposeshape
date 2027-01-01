@@ -258,10 +258,11 @@ pub(crate) enum PcgOutcome {
     },
 }
 
-/// PCG on `system` from `warm` (or zero) to `limits`. Requires a non-zero
-/// `rhs` (the session owns the zero-RHS rule).
+/// PCG on `system`, preconditioned by `preconditioner`, from `warm` (or zero)
+/// to `limits`. Requires a non-zero `rhs` (the session owns the zero-RHS rule).
 pub(crate) fn solve(
     system: &SpdSystem,
+    preconditioner: &mut impl Preconditioner,
     rhs: &[f64],
     limits: SolveLimits,
     warm: Option<&[f64]>,
@@ -279,7 +280,7 @@ pub(crate) fn solve(
         system.matrix(),
         rhs,
         warm,
-        &mut Jacobi::new(system.matrix()),
+        preconditioner,
         limits.tolerance,
         limits.max_iter,
         &mut report,

@@ -32,9 +32,13 @@ pub struct SolveReport {
     /// `‖f − K·u‖/‖f‖` on every tier; 0 for a zero right-hand side.
     pub true_rel_residual: f64,
     pub reuse: FactorReuse,
+    /// The AMG hierarchy PCG ran on; `None` for Direct and for a zero
+    /// right-hand side.
+    pub hierarchy: Option<HierarchyShape>,
 }
 
-/// Which earlier work a solve reused.
+/// Which earlier factorisation work a solve reused. A session that keeps its
+/// AMG hierarchy for a later solve reports `None`: that is no factor of `K`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FactorReuse {
     None,

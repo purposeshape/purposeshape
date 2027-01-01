@@ -423,7 +423,6 @@ fn warm_start_beneficial(
 fn strategy_name(strategy: Strategy) -> &'static str {
     match strategy {
         Strategy::Direct => "direct",
-        Strategy::Pcg(PreconditionerKind::Jacobi) => "jacobi-pcg",
         Strategy::Pcg(PreconditionerKind::SmoothedAggregation) => "amg-pcg",
     }
 }
@@ -959,7 +958,7 @@ mod tests {
         let report = &solution.report;
         assert_eq!(
             report.decision.strategy,
-            Strategy::Pcg(PreconditionerKind::Jacobi)
+            Strategy::Pcg(PreconditionerKind::SmoothedAggregation)
         );
         assert_eq!(report.decision.reason, StrategyReason::Requested);
         let iterations = report.iterations.expect("PCG counts its iterations");

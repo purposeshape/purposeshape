@@ -6,9 +6,8 @@ use super::outcome::SolveFailure;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
-/// The tier every iterative decision names. γ flips this one line to
-/// `SmoothedAggregation`.
-const ITERATIVE_TIER: Strategy = Strategy::Pcg(PreconditionerKind::Jacobi);
+/// The tier every iterative decision names.
+const ITERATIVE_TIER: Strategy = Strategy::Pcg(PreconditionerKind::SmoothedAggregation);
 
 /// The caller's tier request (`ElasticOptions.linear_solver`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -18,16 +17,19 @@ pub enum LinearSolverChoice {
     Iterative,
 }
 
-/// Engine-configured budgets, in bytes of the predicted factor.
+/// The engine's configuration of a solve: the budgets that pick its tier, and
+/// how the iterative one coarsens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SolvePolicy {
-    /// Auto picks Direct only when the factor fits in this many bytes.
+    /// Auto picks Direct only when the predicted factor fits in this many
+    /// bytes.
     pub auto_direct_budget: u64,
     /// An explicit Direct request fails when the factor exceeds this.
     pub direct_ceiling: u64,
     /// Auto picks Direct only when the predicted factorisation flops fit
     /// in this; `None` leaves the work term off.
     pub auto_direct_work_budget: Option<f64>,
+    pub amg: AmgParams,
 }
 
 impl Default for SolvePolicy {
@@ -36,6 +38,7 @@ impl Default for SolvePolicy {
             auto_direct_budget: 2 * GIB,
             direct_ceiling: 8 * GIB,
             auto_direct_work_budget: None,
+            amg: AmgParams::default(),
         }
     }
 }
@@ -80,7 +83,6 @@ pub struct FactorEstimate {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PreconditionerKind {
-    Jacobi,
     SmoothedAggregation,
 }
 
