@@ -159,9 +159,9 @@ task verifies too, which skip it today. Otherwise a program it refuses could be 
 **The GUI unit.** As it stands it could never be recorded. `npm test` first regenerates the parser, a tracked
 file; vitest can write a cache under `node_modules`; and two reporters append to files whose paths change with
 every run. So δ makes generating the grammar a step of its own before the unit, sends vitest's cache to the
-unit's temporary directory, and passes as `--output` every file the reporters write for a caller: the counts, the
-confirm events, and the mark the runner's own retry reads. A replay then writes the recorded test counts again,
-and the attestation reads them as it does today.
+unit's temporary directory, and passes as `--output` every file the reporters write for a caller: the counts and
+the confirm events. The runner has no retry of its own since #9248, so the unit holds one vitest run. A replay
+then writes the recorded test counts again, and the attestation reads them as it does today.
 
 ## Decisions
 
@@ -252,7 +252,7 @@ stand-in executable with canned answers, so that the gate needs no dark-factory 
 | nextest's listing calls, and `cargo run` | pass through without the prefix |
 | a replayed test | appears in nextest's report and in the attested counts |
 | a replayed GUI run | its test counts are attested |
-| a member retried by `run_all.sh`, a GUI retry, a failed-only retry | the second attempt runs, and carries its attempt number or its session's retry flag |
+| a member retried by `run_all.sh`, a failed-only retry (narrowed GUI specs included) | the second attempt runs, and carries its attempt number or its session's retry flag |
 | `infra` on, a member that runs `run_all.sh` itself | the inner run's content skip behaves as today |
 
 ## Decomposition

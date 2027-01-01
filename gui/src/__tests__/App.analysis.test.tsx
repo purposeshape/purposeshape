@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@solidjs/testing-library';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 import type { EntityTreeNode, DisplayDirective } from '../types';
 import { flushMacrotasks, deferred, withSuppressedRejectionsAndErrorSpy, expectNoUnhandledRejections, makeNode } from './test-utils';
 import { published } from './test_utils/publishedState';
@@ -400,7 +401,7 @@ describe('App SolverProgressOverlay integration', () => {
 
 describe('App buckling mode-shape-frame subscription (task 6035)', () => {
   let modeShapeCallback: ((f: any) => void) | undefined;
-  let modeShapeUnlisten: ReturnType<typeof vi.fn>;
+  let modeShapeUnlisten: Mock<UnlistenFn>;
   // Structural type: `ReturnType<typeof vi.spyOn>` erases the generic to
   // `unknown` args and does not accept the HTMLCanvasElement.getContext
   // overload set. We only ever call mockRestore on it.

@@ -32,7 +32,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { createClaudeStore, type AssistantMessage } from '../stores/claudeStore';
 import {
   claudeSendMessage,
@@ -145,7 +145,7 @@ describe('claude bridge integration', () => {
     const capturedHandlers: Record<string, (event: { payload: unknown }) => void> = {};
     mockListen.mockImplementation(async (eventName, handler) => {
       capturedHandlers[eventName as string] = handler as (event: { payload: unknown }) => void;
-      return vi.fn();
+      return vi.fn<UnlistenFn>();
     });
 
     const store = createAppWiredStore();
@@ -192,7 +192,7 @@ describe('claude bridge integration', () => {
     const capturedHandlers: Record<string, (event: { payload: unknown }) => void> = {};
     mockListen.mockImplementation(async (eventName, handler) => {
       capturedHandlers[eventName as string] = handler as (event: { payload: unknown }) => void;
-      return vi.fn();
+      return vi.fn<UnlistenFn>();
     });
 
     const store = createAppWiredStore();
@@ -234,7 +234,7 @@ describe('claude bridge integration', () => {
     const capturedHandlers: Record<string, (event: { payload: unknown }) => void> = {};
     mockListen.mockImplementation(async (eventName, handler) => {
       capturedHandlers[eventName as string] = handler as (event: { payload: unknown }) => void;
-      return vi.fn();
+      return vi.fn<UnlistenFn>();
     });
 
     const store = createAppWiredStore();
@@ -289,7 +289,7 @@ describe('claude bridge integration', () => {
     const capturedHandlers: Record<string, (event: { payload: unknown }) => void> = {};
     mockListen.mockImplementation(async (eventName, handler) => {
       capturedHandlers[eventName as string] = handler as (event: { payload: unknown }) => void;
-      return vi.fn();
+      return vi.fn<UnlistenFn>();
     });
 
     const store = createAppWiredStore();
@@ -333,7 +333,7 @@ describe('claude bridge integration', () => {
     const capturedHandlers: Record<string, (event: { payload: unknown }) => void> = {};
     mockListen.mockImplementation(async (eventName, handler) => {
       capturedHandlers[eventName as string] = handler as (event: { payload: unknown }) => void;
-      return vi.fn();
+      return vi.fn<UnlistenFn>();
     });
 
     const store = createAppWiredStore();
@@ -365,7 +365,7 @@ describe('claude bridge integration', () => {
     const capturedHandlers: Record<string, (event: { payload: unknown }) => void> = {};
     mockListen.mockImplementation(async (eventName, handler) => {
       capturedHandlers[eventName as string] = handler as (event: { payload: unknown }) => void;
-      return vi.fn();
+      return vi.fn<UnlistenFn>();
     });
 
     const store = createAppWiredStore();

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach, type Mock } from 'vitest';
 import { render, screen, fireEvent, within, waitFor } from '@solidjs/testing-library';
 import { createRoot, createSignal } from 'solid-js';
 import { DesignTree } from '../panels/DesignTree';
@@ -1212,7 +1212,7 @@ describe('DesignTree — hover sync', () => {
 });
 
 describe('DesignTree — selected-row reveal', () => {
-  let scrollSpy: ReturnType<typeof vi.fn>;
+  let scrollSpy: Mock<Element['scrollIntoView']>;
 
   afterEach(() => {
     // Restore the original (no-op or undefined) prototype method after each test.

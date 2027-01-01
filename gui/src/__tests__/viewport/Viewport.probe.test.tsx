@@ -106,7 +106,7 @@ vi.stubGlobal(
   },
 );
 
-import { Viewport } from '../../viewport/Viewport';
+import { Viewport, type ViewportProps } from '../../viewport/Viewport';
 
 beforeEach(() => {
   rafCallbacks = [];
@@ -186,7 +186,7 @@ function flushFrame(): void {
 function renderViewport(
   opts: {
     feaModeStore?: FeaModeStore;
-    onSelect?: ReturnType<typeof vi.fn>;
+    onSelect?: ViewportProps['onSelect'];
     meshes?: () => Record<string, MeshData>;
   } = {},
 ) {

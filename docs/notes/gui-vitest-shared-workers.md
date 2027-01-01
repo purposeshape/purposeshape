@@ -1,25 +1,29 @@
 # GUI vitest: shared fork workers (task 7642)
 
-The gui suite (`gui/vitest.config.ts`) reuses a handful of fork workers across
-test files instead of spawning one cold fork per file. This note covers the
-mechanism, why a per-file hook is needed, and the rules for gui test authors.
-Measured against vitest **3.2.4**; a vitest major upgrade (v4 reworks pools and
-`isolate`) must revisit all of it.
+The gui suite (`gui/vitest.config.ts`) runs the test files that can share a
+fork worker in a handful of reused ones, and every other file in a fork of its
+own. This note covers the mechanism, why a per-file hook is needed, and the
+rules for gui test authors. Measured against vitest **4.1.12** (#9248); a vitest
+major upgrade must revisit all of it.
 
 ## Mechanism
 
-- **Root `poolOptions.forks.isolate: false`.** Workers are reused. vitest's
-  forks pool then groups files by project and environment, and recycles the
-  workers between groups (its non-isolated branch:
-  `groupBy(… project.name + environment.name …)`, then
-  `pool.recycleWorkers()`). A worker therefore never serves two projects.
-- **Two projects decide whether a file also shares the worker's module graph.**
-  - `shared-modules` (project `isolate: false`): an explicit `include` list of
-    test files with no module-registry `vi` call. They share cached modules.
-  - `fresh-modules` (project `isolate: true`): every other test file. vitest
-    resets the mocker and the module cache before each file, inside the reused
-    worker (`runBaseTests`: `executor.mocker.reset();
-    resetModules(moduleCache, true)`).
+- **Two projects, and `isolate` is set on each.** vitest 4 has no worker reuse
+  for isolated files: an isolated file never takes over another file's worker
+  (`isEqualRunner` in the pool throws on one).
+  - `shared-modules` (`isolate: false`): an explicit `include` list of test
+    files with no module-registry `vi` call. Files that run in one worker share
+    its cached modules **and its jsdom**: one `window`, one `document`. vitest
+    sets a worker's environment up once, when the worker starts.
+  - `fresh-modules` (`isolate: true`): every other test file. Each gets its own
+    fork, with its own module graph and its own jsdom.
+- **A worker is kept only while the next queued file is a `shared-modules`
+  one.** vitest's default order groups files by project, so the shared workers
+  serve the whole project. An order that interleaves the projects ends a worker
+  after a few files.
+- **`maxWorkers` is set at the root, and both projects inherit it**: 4 under any
+  verify role (`gui/vitest-verify-lane.ts`), nCPU-1 otherwise. A verify run
+  therefore starts 4 shared workers and one fork per `fresh-modules` file.
 - **The routing rule is `MODULE_REGISTRY_CALL` in
   `gui/vitest-project-partition.ts`**: a file goes to `shared-modules` only if
   its own source matches none of the `vi` APIs listed there. The fail-safe
@@ -41,37 +45,32 @@ Measured against vitest **3.2.4**; a vitest major upgrade (v4 reworks pools and
   does not glob the whole partition and skips the check; positional file
   filters do not narrow it. On failure vitest first prints `No test files
   found`, because no file ran, and then the guard's error listing each file.
-- **Even with `isolate: false`, jsdom is fresh per file.** The pool still calls
-  `runFiles([file])` per file, and each call builds a new environment.
 
 ## Why the per-file hook exists
 
-A reused worker keeps externalized libraries cached, and three of them capture
-the FIRST file's `document` at import time:
+A reused worker needs two things done for every file that runs in it, which a
+fresh fork gets for free:
 
-1. `@testing-library/dom` builds its exported `screen` from `document.body`
-   when that module is evaluated.
-2. `@solidjs/testing-library` registers `afterEach(cleanup)` when its entry
-   module is evaluated, so only the first file in a worker would get it.
-   `gui/vitest.config.ts` sets `STL_SKIP_AUTO_CLEANUP` in `test.env` to turn
-   that hook off, which leaves the setup body's registration as the only one.
-3. Every compiled component calls `solid-js/web`'s
-   `delegateEvents(eventNames, document = window.document)` at module
-   evaluation, which binds that file's document. Clicks in later files would
-   never reach their handlers.
+1. **Cleanup after each test.** `@solidjs/testing-library` registers
+   `afterEach(cleanup)` when its entry module is evaluated, so only the first
+   file in a worker would get it. `gui/vitest.config.ts` sets
+   `STL_SKIP_AUTO_CLEANUP` in `test.env` to turn that hook off, which leaves
+   the setup file's registration as the only one.
+2. **The mock and global baseline.** `restoreGlobalBaseline`
+   (`gui/vitest-shared-worker.ts`) undoes what a file left behind through
+   vitest's own APIs: fake timers, `vi.stubGlobal`, `vi.stubEnv`, `vi.spyOn`
+   spies, and the calls and configured implementations of every `vi.fn()`.
 
-`gui/vitest.setup.ts` undoes these in its **body**, because vitest re-runs a
+`gui/vitest.setup.ts` registers both, as `afterEach(cleanup)` and
+`afterAll(restoreGlobalBaseline)`, in its **body**, because vitest re-runs a
 setup file once per test file but keeps the setup file's imports cached
-(`VitestTestRunner.importFile`: `if (source === "setup")
-moduleCache.delete(filepath)`, which drops only the setup file itself). It
-calls `rebindDomCapturesTo(document)` (re-point `screen`, delegate every one
-of solid's `DelegatedEvents` on this document), registers
-`afterEach(cleanup)`, and registers `afterAll(restoreGlobalBaseline)` (real
-timers, `vi.unstubAllGlobals()`, `vi.unstubAllEnvs()`,
-`vi.restoreAllMocks()`). Both functions live in `gui/vitest-shared-worker.ts`
-and have no module-scope side effects. `restoreGlobalBaseline` runs in
-`afterAll`, not at the next file's start: unstubbing then would write the
-previous jsdom's values over the new environment.
+(`importFile` in vitest's test runner invalidates only the setup file itself).
+
+Nothing re-points code that captured `document` at import, such as
+testing-library's `screen` or solid's delegated events, because the worker's one
+document is the one they captured. If a later vitest builds an environment per
+file again, as 3.2.4 did, clicks in every file after a worker's first stop
+reaching their handlers.
 
 ## Rules for gui test authors
 
@@ -134,15 +133,27 @@ previous jsdom's values over the new environment.
   alternating runs rather than expecting a fixed verdict.
 - **In `shared-modules`, do not rely on fresh module-level state.** A module
   imported by an earlier file in the same worker is already evaluated.
+- **In `shared-modules`, undo DOM you add outside `render()`.** A node,
+  attribute, style or listener you put on `document`, `document.body` or
+  `window` outlives the file: the next one runs in the same document.
 - **Remove globals you set yourself** (`window.foo = …`, `globalThis.bar = …`)
   in teardown. Under vitest's jsdom environment `window` is Node's
   `globalThis`, so it outlives the file. `vi.stubGlobal` / `vi.stubEnv` /
   fake timers / `vi.spyOn` spies are restored for you.
 - **Create `vi.fn()` mocks inside a factory or a test, never at module scope
-  of a shared helper.** In vitest 3.2.4 `vi.restoreAllMocks()` resets every
-  `vi.fn()`, not only spies, to the implementation it was created with. A
-  cached helper's module-scope mock would reach the next file without the
-  `mockReturnValue` / `mockImplementation` it was configured with.
+  of a shared helper.** `restoreGlobalBaseline` resets every `vi.fn()` to the
+  implementation it was created with. A cached helper's module-scope mock
+  reaches the next file without the `mockReturnValue` / `mockImplementation` it
+  was configured with.
+- **`vi.restoreAllMocks()` restores only `vi.spyOn` spies in vitest 4.** To
+  clear a `vi.fn()` between tests, call `vi.resetAllMocks()` or the mock's own
+  `mockReset()`.
+- **Give a mock that is called with `new` a `function` implementation**, as
+  `Viewport.test.tsx` does for three's `Box3`. vitest 4 calls the
+  implementation with `new` too, and an arrow function throws there.
+- **Type a mock held in a variable by the slot it fills**, as in
+  `Mock<CommandPaletteProps['onClose']>`. `ReturnType<typeof vi.fn>` is a type
+  no callback slot accepts in vitest 4, and `npm run typecheck` rejects it.
 - **A synthetic event's overridden `target` must be `configurable: true`.**
   solid's delegated document listener redefines `target` during dispatch and
   restores it afterwards; a non-configurable override throws
@@ -155,11 +166,14 @@ previous jsdom's values over the new environment.
 
 ## Residual risk
 
-Setup files are still fetched once per test file, and `fresh-modules` files
-still re-fetch their module graphs, so worker→host fetch-RPC volume falls only
-modestly. The 60 s birpc bound described in `docs/notes/verify-pipeline-knobs.md`
-(GUI worker-RPC starvation marker) still applies; reused workers only shrink
-its exposure window.
+Each `fresh-modules` file boots a fork and a jsdom, so a run costs about 1.7
+times the CPU it did on vitest 3.2.4, which reset a reused worker's modules
+instead. A starved host therefore makes the suite slower, and can still push a
+single test past its own `testTimeout`. It no longer fails whole suites, because
+vitest 4 puts no time bound on a worker's calls to the vitest process. vitest
+still hardcodes how long a worker may take to start and to stop. Figures and
+bounds:
+`docs/notes/verify-pipeline-knobs.md` § "GUI vitest under host starvation".
 
 ## Re-validating (after a vitest upgrade or a change to the config wiring)
 
@@ -169,8 +183,14 @@ its exposure window.
    the `shared-modules` `include` to `SHARED_MODULE_TEST_FILES.slice(1)`, and
    run `./node_modules/.bin/vitest run --config <scratch>` from `gui/`. The run
    must fail, naming the dropped file as running in no project.
-2. **Order independence.** Run the suite in default order, with five
-   `--sequence.shuffle.files` seeds, with `maxForks=1` plus shuffling (maximal
-   sharing), and with `DF_VERIFY_ROLE` unset. Any order-dependent failure is a
-   real cross-file leak: fix it at its source, never by weakening the routing
-   rule.
+2. **Order independence.** Run, with `DF_VERIFY_ROLE` unset except where noted:
+   - the full suite in default order, and again with `DF_VERIFY_ROLE=task`;
+   - `--project shared-modules --sequence.shuffle.files --sequence.seed=<n>`
+     with five seeds. Keep `--project`: a full-suite shuffle interleaves the
+     projects, so few files share a worker and it tests little;
+   - the same with `--maxWorkers=1`, two seeds: all files in one worker, the
+     most sharing there can be. A verify role's own cap overrides that flag,
+     which is why the role must be unset.
+
+   An order-dependent failure is a real cross-file leak: fix it at its source,
+   never by weakening the routing rule.

@@ -105,8 +105,7 @@ fi
 # 3. Vitest, via the SHARED runner that verify.sh's gui block also calls, so
 #    the two cannot drift (task 7630). The runner wraps `npm test` (= `vitest
 #    run`, whose `pretest` hook regenerates the lezer parser via build:grammar —
-#    which is why node_modules must exist first) and adds the bounded,
-#    signature-gated retry of the worker->host RPC starvation flake. It resolves
-#    its own paths, so calling it from here needs no cwd assumption.
+#    which is why node_modules must exist first). It resolves its own paths, so
+#    calling it from here needs no cwd assumption.
 echo "==> gui-test: vitest run (via scripts/gui-vitest-run.sh)..."
 "$SCRIPT_DIR/gui-vitest-run.sh" "${VITEST_ARGS[@]+"${VITEST_ARGS[@]}"}"
