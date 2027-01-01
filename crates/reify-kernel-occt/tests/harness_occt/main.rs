@@ -2,6 +2,7 @@
 
 mod apply_transform_integration;
 mod conformance_integration;
+mod contact_floor_integration;
 mod contains;
 mod curated_selection_membership;
 mod curve_constructors_integration;
