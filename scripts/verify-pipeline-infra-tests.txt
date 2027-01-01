@@ -1616,6 +1616,8 @@ scripts/reify_verify/attestation.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/attestation.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/testcounts.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/testcounts.py    tests/infra/test_verify_policy.sh
+# Task 12930: the real cargo member, outside that glob, reads real nextest reports through nextest_counts.
+scripts/reify_verify/testcounts.py    tests/infra/test_test_programs_build.sh
 # Task 12227: the gui vitest confirm record. Its package module takes the glob rows, as every
 # package module above; the recorder CLI the offline plan's gui step runs, and the member's own
 # .py, select the recorder member.
