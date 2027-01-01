@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::sync::Arc;
 
 use reify_core::DefinitionName;
 use reify_eval_core::{Input, InputKey, Limit};
@@ -94,6 +95,21 @@ pub(crate) fn inputs(
         ))
     }));
     inputs
+}
+
+/// The source text of each argument `definitions` write, by the input key
+/// of its unit. It is no input: no node reads it, and the host attaches it
+/// when it shows a report (docs/evaluation-core-contract.md 3.1, 5.4).
+pub(crate) fn argument_texts(definitions: &DefinitionList) -> BTreeMap<InputKey, Arc<str>> {
+    definitions
+        .iter()
+        .flat_map(|definition| {
+            definition
+                .argument_texts
+                .iter()
+                .map(|(unit, text)| (unit_key::of(&definition.name, unit), Arc::clone(text)))
+        })
+        .collect()
 }
 
 /// `inputs`, with each input of `extra` set beside them. Panics if a key

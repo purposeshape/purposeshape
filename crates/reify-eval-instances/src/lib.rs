@@ -128,7 +128,7 @@ pub use problem::{PlacementAuto, PlacementParameter, UnknownSort};
 pub use rank_record::{PartRanks, RankDid, RankRecord};
 pub use solve_failure::{SolveFailure, UnbuiltSolve};
 pub use solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
-pub use solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};
+pub use solve_results::{Group, LoopReport, Planning, ReadSource, SolveReport, SolveResult};
 pub use structure_value::{SETTLED_VALUES_FIELD, is_reserved_field};
 pub use summary_check::Check;
 pub use trial_verdict::{BestPoint, TrialState, TrialVerdict};

@@ -2,10 +2,11 @@
 //! engine type leaks into these.
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use reify_core::{DefinitionName, PathKey, PathName, PathStep};
-use reify_eval_core::{Erased, Value};
+use reify_eval_core::{Erased, InputKey, Value};
 use reify_eval_source::{Argument, MemberTable, Sense};
 use reify_expr::kleene::KBool;
 
@@ -33,7 +34,7 @@ use crate::problem::{
 use crate::rank_record::{PartRanks, RankRecord};
 use crate::solve_failure::SolveFailure;
 use crate::solve_reason::{Reason, StoppedBy};
-use crate::solve_results::{Planning, SolveReport, SolveResult};
+use crate::solve_results::{Planning, ReadSource, SolveReport, SolveResult};
 use crate::step_map;
 use crate::summary_result::{Group, SummaryResult};
 use crate::tolerance_class::ToleranceClass;
@@ -488,7 +489,8 @@ pub enum AnswerFailure {
     Fault(String),
 }
 
-/// The answer a value gives.
+/// The answer a value gives. A report node's is [`report_answer`]'s, since
+/// showing it takes the program's argument texts.
 pub(crate) fn of_value(value: &Erased) -> HostAnswer {
     let any: &dyn Any = value;
     if any.is::<PresentInstance>()
@@ -551,14 +553,6 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
                 .collect(),
             parts: result.parts.iter().map(part_ranks_answer).collect(),
         })
-    } else if let Some(report) = any.downcast_ref::<SolveReport>() {
-        HostAnswer::Report(ReportAnswer {
-            for_loop: report.for_loop.as_ref().map(|report| LoopReportAnswer {
-                solves: report.solves.clone(),
-                closing_reads: report.closing_reads.clone(),
-                auto_at: report.auto_at.clone(),
-            }),
-        })
     } else {
         HostAnswer::Internal(<Erased as Value>::type_name(value))
     }
@@ -600,6 +594,38 @@ pub(crate) fn measure_answer(measured: &Measured) -> MeasureAnswer {
                 KBool::Undef => ImpliedState::Undetermined,
             },
         },
+    }
+}
+
+/// The answer a report gives: each closing read by its source text, which
+/// `texts` holds for an argument by the input key of its unit, and a
+/// writer's name by the name. A read whose source is not named, or whose
+/// argument has no text in `texts`, is shown as having none. Each text is
+/// shown once, where it is first: two arguments written alike are two
+/// sources, which the report names apart.
+pub(crate) fn report_answer(
+    report: &SolveReport,
+    texts: &BTreeMap<InputKey, Arc<str>>,
+) -> ReportAnswer {
+    let shown = |source: &ReadSource| match source {
+        ReadSource::Argument(unit) => texts.get(unit).map(|text| text.to_string()),
+        ReadSource::WriterName(name) => Some(name.as_str().to_string()),
+    };
+    ReportAnswer {
+        for_loop: report.for_loop.as_ref().map(|report| {
+            let mut closing_reads = Vec::new();
+            for source in &report.closing_reads {
+                let text = source.as_ref().and_then(shown);
+                if !closing_reads.contains(&text) {
+                    closing_reads.push(text);
+                }
+            }
+            LoopReportAnswer {
+                solves: report.solves.clone(),
+                closing_reads,
+                auto_at: report.auto_at.clone(),
+            }
+        }),
     }
 }
 

@@ -45,7 +45,7 @@ pub(crate) struct ReportKind;
 impl Kind for ReportKind {
     type Out = SolveReport;
     const ID: KindId = kind_ids::REPORT;
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 
     async fn run(cx: &Cx) -> Produced<SolveReport> {
         let solve = Ref::binding(SOLVE);
@@ -96,7 +96,8 @@ impl CycleProbe for SeamProbe {
 
 /// The report for a loop seen from one solve's side of it (PRD 5.8): the
 /// solves, each instance a closing read is written for or leads to, then
-/// its own instance; each closing read's text; and where an `auto` would
+/// its own instance; each closing read's source, whose text the host
+/// attaches when it shows the report; and where an `auto` would
 /// decide the loop in one place, each unknown the closing reads read, then
 /// the group's own unknowns; each once, in the order the side gives its
 /// reads (the writer's), so the two solves of a ring of two give one
@@ -117,7 +118,7 @@ pub(crate) fn loop_report(side: &LoopSide) -> LoopReport {
         for instance in &read.leads_to {
             once(&mut solves, instance);
         }
-        once(&mut closing_reads, &read.text);
+        once(&mut closing_reads, &read.source);
         for unknown in &read.unknowns {
             once(&mut auto_at, unknown);
         }

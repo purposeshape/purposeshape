@@ -22,6 +22,7 @@ use crate::formulas::Formulas;
 use crate::guards::GuardTest;
 use crate::step_map;
 use crate::table_site::TableSite;
+use crate::unit_key;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub(crate) struct Problem {
@@ -141,23 +142,36 @@ impl Problem {
         }
     }
 
-    /// The arguments its children's declarer wrote for the instance at
-    /// `steps` below: a sub's, a connector's or a keyed entry's; none where
-    /// no child declares an instance there with arguments of its own.
-    pub(crate) fn arguments_written_for(&self, steps: &[PathStep]) -> Option<&[Argument]> {
-        self.children.iter().find_map(|child| {
+    /// The input key of the unit that is the first argument written for
+    /// `parameter` of the instance at `steps` below, a sub, a connector or a
+    /// keyed entry: the one the instance takes (decision D19 of
+    /// docs/prds/solve-on-the-core.md, specification 4.9). None where that
+    /// argument has no unit, as one written `auto` has none, where none is
+    /// written for the parameter, and where no child declares an instance
+    /// there with arguments of its own.
+    pub(crate) fn argument_unit(
+        &self,
+        steps: &[PathStep],
+        parameter: &PathName,
+    ) -> Option<InputKey> {
+        let (writer, arguments) = self.children.iter().find_map(|child| {
             let at = step_map::typed(&child.at);
-            match &child.instances {
+            let arguments = match &child.instances {
                 ChildInstances::One { arguments, .. } => {
-                    (at.as_slice() == steps).then_some(arguments.as_slice())
+                    (at.as_slice() == steps).then_some(arguments)
                 }
                 ChildInstances::Counted { .. } => None,
                 ChildInstances::Keyed(entries) => entries
                     .iter()
                     .find(|entry| keyed_entry(&at, &entry.key).as_slice() == steps)
-                    .map(|entry| entry.arguments.as_slice()),
-            }
-        })
+                    .map(|entry| &entry.arguments),
+            };
+            Some((&child.writer, arguments?))
+        })?;
+        let first = arguments
+            .iter()
+            .find(|argument| argument.parameter == *parameter)?;
+        Some(unit_key::of(writer, first.unit?))
     }
 }
 
@@ -415,7 +429,12 @@ pub(crate) struct ProblemChild {
     /// The child's step below the instance: a member's, or a connector's
     /// `/connect[k]`.
     pub(crate) at: Step,
+    /// The definition it is an instance of.
     pub(crate) definition: DefinitionName,
+    /// The definition whose text writes it, whose units its arguments' unit
+    /// ids are: the instance's own, or, for a connector written in the
+    /// instance's braces, the braces' writer.
+    pub(crate) writer: DefinitionName,
     pub(crate) guards: Vec<GuardAt>,
     pub(crate) instances: ChildInstances,
 }

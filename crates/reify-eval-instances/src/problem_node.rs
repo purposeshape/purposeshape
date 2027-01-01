@@ -98,7 +98,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 26;
+    const VERSION: u32 = 27;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -328,6 +328,7 @@ impl Listing<'_> {
             self.problem.children.push(ProblemChild {
                 at: site.connect_step(connection.index),
                 definition: connector.definition.clone(),
+                writer: site.owner().clone(),
                 guards: guards.clone(),
                 instances: ChildInstances::One {
                     arguments: connector.arguments.clone(),
@@ -348,7 +349,7 @@ impl Listing<'_> {
             self.named_unknown(member, name, guards.clone())?;
         }
         if child {
-            self.child(member, name, guards)?;
+            self.child(member, name, site, guards)?;
         }
         self.problem
             .unknowns
@@ -416,11 +417,13 @@ impl Listing<'_> {
         Ok(())
     }
 
-    /// The child `member`, a sub or a collection called `name`, as data.
+    /// The child `member`, a sub or a collection called `name` written at
+    /// `site`, as data.
     fn child(
         &mut self,
         member: &Member,
         name: &PathName,
+        site: TableSite<'_>,
         guards: Vec<GuardAt>,
     ) -> Result<(), InstanceFailure> {
         let no_kind = InstanceFailure::NoKindSupplied {
@@ -453,6 +456,7 @@ impl Listing<'_> {
         self.problem.children.push(ProblemChild {
             at: step_map::member(name),
             definition: definition.clone(),
+            writer: site.owner().clone(),
             guards,
             instances,
         });
