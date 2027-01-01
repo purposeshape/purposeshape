@@ -241,14 +241,14 @@ The six `LD_LIBRARY_PATH="" sqlite3` workarounds in `tests/infra/test_reify_audi
 
 ## Selective-infra leaf walls (task 10313)
 
-Every selective-infra member runs as `timeout --kill-after=60 10m ... bash <member>` except the ones named here. `tests/infra/test_tree_sitter_build_rs.sh`, `tests/infra/test_tree_sitter_generate_stamp.sh`, `tests/infra/test_verify_plan_cases.sh`, `tests/infra/test_verify_scope.sh` and `tests/infra/test_verify_semaphore_e2e_slot.sh` get **30m**. Three wildcard infra-map globs select the `test_verify_*` three:
-- `tests/infra/test_verify_*.sh`, the family wildcard, selects all three, so that loop runs at 30m while any of those entries stands.
+Every selective-infra member runs as `timeout --kill-after=60 10m ... bash <member>` except the ones named here. `tests/infra/test_tree_sitter_build_rs.sh`, `tests/infra/test_tree_sitter_generate_stamp.sh`, `tests/infra/test_verify_plan_cases.sh`, `tests/infra/test_verify_scope.sh`, `tests/infra/test_verify_semaphore_e2e_slot.sh` and `tests/infra/test_verify_test_units.sh` get **30m**. Three wildcard infra-map globs select `test_verify_*` members among them:
+- `tests/infra/test_verify_*.sh`, the family wildcard, selects all four, so that loop runs at 30m while any of those entries stands.
 - `tests/infra/test_verify_scope*.sh`, the row of the fixture lib `tests/infra/verify_scope_fixture_lib.sh`, has 30m through `test_verify_scope.sh`'s entry alone.
 - `tests/infra/test_verify_semaphore_e2e*.sh`, the row of the fixture lib `tests/infra/verify_semaphore_e2e_lib.sh`, has 30m through `test_verify_semaphore_e2e_slot.sh`'s entry alone.
 
 So retiring `test_verify_scope.sh`'s entry returns only the `test_verify_scope*.sh` loop to 10m.
 
-The wall is per member, chosen by `scripts/reify_verify/selection.py::LONG_LEAF_WALLS` / `_leaf_wall`. It matches the member against the leaf's glob, not the glob against a list of exact paths: a map row selecting the member through a wildcard (say `tests/infra/test_tree_sitter_*.sh`) gives that whole loop the member's wall, so a new row can never quietly cut the member at 10m. `tests/infra/test_verify_plan_cases.py::TestSelectiveInfraLeafWalls` pins the two tree-sitter members and `test_verify_plan_cases.sh` on their exact-path rows beside a 10m sibling, `test_verify_scope.sh` and `test_verify_semaphore_e2e_slot.sh` each through its fixture lib's glob, which no other 30m member matches, and the 30m of a wildcard row. A member cut by its wall exits 124, and `verify.sh` reports that as `FAILED (exit 124)` (each plan line keeps its own status; see `docs/notes/orphaned-test-binary-reaper.md`, Layer A).
+The wall is per member, chosen by `scripts/reify_verify/selection.py::LONG_LEAF_WALLS` / `_leaf_wall`. It matches the member against the leaf's glob, not the glob against a list of exact paths: a map row selecting the member through a wildcard (say `tests/infra/test_tree_sitter_*.sh`) gives that whole loop the member's wall, so a new row can never quietly cut the member at 10m. `tests/infra/test_verify_plan_cases.py::TestSelectiveInfraLeafWalls` pins the two tree-sitter members, `test_verify_plan_cases.sh` and `test_verify_test_units.sh` on their exact-path rows beside a 10m sibling, `test_verify_scope.sh` and `test_verify_semaphore_e2e_slot.sh` each through its fixture lib's glob, which no other 30m member matches, and the 30m of a wildcard row. A member cut by its wall exits 124, and `verify.sh` reports that as `FAILED (exit 124)` (each plan line keeps its own status; see `docs/notes/orphaned-test-binary-reaper.md`, Layer A).
 
 **Derivation of the 30m.** Measured on `test_tree_sitter_pipeline.sh` before #8725 split it into members; `test_tree_sitter_build_rs.sh` inherited all 9 cold builds and the 300s per-build bound, so it inherits the wall.
 - Standalone in a task lane, the suite took 183s for 49/49 cases, with the loadavg falling from 167 to 97. Its 9 `mk_ts_build_fixture` cold builds were about 80s of that.
@@ -284,6 +284,12 @@ The entry is a bridge until #9113 partitions the member over a fixture lib. By #
 - One short run does not show that the member got cheaper. On task/12032 the leaf took 145s, then 466s about two and a half hours later, with the member and the planner unchanged in between.
 
 Task #13105 covers its census of one full plan per infra-map source. Once that lands, measure the member again standalone at loadavg 100 or more, as in the standalone runs above. If that run is under 150s, remove the entry and this paragraph.
+
+**test_verify_test_units.sh (task 12930).** What verify does with dark-factory's test-unit cache: the calls in process, and 25 whole verify runs over a stub farm in a shared clone. They share one set of pass files, so they run one at a time.
+- Standalone in a task lane on 32 cores, 2027-01-01, before task 12930's cases (60 tests): 794s, rc=0, loadavg about 220. A run just before it, at loadavg about 185 to 210, was still going when its caller ended it at 900s.
+- The same day with task 12930's cases (77 tests, three more whole runs): 569s, rc=0, loadavg 88 at the start and 141 at the end.
+- In 8 merge pools from 2026-12-30 to 2027-01-01: 160s to 289s, median 206s (`data/verify-logs/verify-runs.jsonl`, the `run_all` members).
+- Every one of those is over the 150s rule, and the standalone runs at the higher loads are past the 10m wall itself. 30m is 2x the run that was ended at 900s.
 
 ## Merge-gate breadth: `merge_verify_workspace` (task 9871)
 

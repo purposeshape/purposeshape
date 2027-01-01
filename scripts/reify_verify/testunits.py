@@ -23,7 +23,16 @@ Per pass:
   its tests' shortest limit and the policy's path, which only
   .cargo/run-with-occt.sh reads, and drops before it starts anything.
 
-close ends the session, once, and keeps the report it prints in REPORT.
+close ends the session, once, and keeps what it prints in REPORT. It reads
+the report the session then leaves, SESSION_REPORT (unitdocuments), and
+prints one closing line for each class the report names. Two queries answer
+from those counts: counts_by_step gives the ledger those of each step that
+was handed the session, and left_out_tests gives the attestation the tests
+of the programs each pass went without, which nextest's own report cannot
+hold. Until a close has ended, after one that failed, and when its report
+cannot be counted or names other programs as left out than open vouched for,
+both answer Uncounted, with the reason; a program built after all is none of
+them.
 
 No call can fail the run (A8 R1): a call that fails, is late or answers what
 this module does not know prints one line, and everything is built and run.
@@ -39,7 +48,6 @@ and each step has a session of its own (stepproc). Importing this module
 starts nothing.
 """
 
-import json
 import os
 import subprocess
 import tempfile
@@ -55,6 +63,7 @@ from reify_verify.childproc import CallResult
 from reify_verify.diagnostics import WARNING, emit
 from reify_verify.plan import NextestRun, Step, TestUnitsBegin, TestUnitsOpen, pass_body
 from reify_verify.programs import PassFiles, PassName, Program
+from reify_verify.unitdocuments import BuildAnswer, SessionCounts, Uncounted, UnitCounts, read_session_counts
 
 CLIENT_ENV = "DF_VERIFY_UNITS"
 SESSION_DIR_ENV = "DF_VERIFY_UNITS_SESSION"
@@ -65,55 +74,10 @@ POLICY_ENV = "REIFY_TEST_UNITS_POLICY"
 POLICY_FILE = "verify-units.toml"
 REPORT = f"{PassFiles.ROOT}/test-units.txt"
 SESSION_REPORT = "report.json"
-BUILD_SCHEMA = "df.verify-build/1"
 NO_TESTS_ALLOWED = "--no-tests=pass"
 SAYS = f"{WARNING}test-unit cache: "
 NOT_PUT_BACK = 1
 FAILED = f"verify.sh: FAILED (exit {NOT_PUT_BACK}): test-unit cache: "
-_ANSWER_KEYS = frozenset({"schema", "build", "left_out", "would_leave_out"})
-
-
-@dataclass(frozen=True)
-class BuildAnswer:
-    """begin's or open's answer (df.verify-build/1): the programs to build, and those left out with their tests."""
-
-    build: tuple[str, ...]
-    left_out: Mapping[str, tuple[str, ...]]
-
-    @classmethod
-    def from_json(cls, text: str) -> "BuildAnswer":
-        """The answer `text` holds; a ValueError naming the field for anything it does not know."""
-        try:
-            wire = json.loads(text)
-        except ValueError as error:
-            raise ValueError(f"the answer is no JSON: {error}") from None
-        if not isinstance(wire, dict):
-            raise ValueError("the answer is no JSON object")
-        if wire.get("schema") != BUILD_SCHEMA:
-            raise ValueError(f"the answer's schema is {wire.get('schema')!r}, not {BUILD_SCHEMA!r}")
-        odd = sorted(_ANSWER_KEYS ^ set(wire))
-        if odd:
-            raise ValueError(f"the answer's {odd[0]!r} is {'unknown' if odd[0] in wire else 'missing'}")
-        _program_tests(wire, "would_leave_out")
-        return cls(_names(wire["build"], "build"), _program_tests(wire, "left_out"))
-
-
-def _names(value: object, field: str) -> tuple[str, ...]:
-    if not isinstance(value, list) or not all(isinstance(name, str) and name for name in value):
-        raise ValueError(f"the answer's {field!r} is no list of names")
-    return tuple(value)
-
-
-def _program_tests(wire: Mapping, field: str) -> dict[str, tuple[str, ...]]:
-    entries = wire[field]
-    if not isinstance(entries, list):
-        raise ValueError(f"the answer's {field!r} is no list")
-    found = {}
-    for entry in entries:
-        if not isinstance(entry, dict) or set(entry) != {"program", "tests"} or not isinstance(entry["program"], str):
-            raise ValueError(f"the answer's {field!r} holds {entry!r}, not a program with its tests")
-        found[entry["program"]] = _names(entry["tests"], field)
-    return found
 
 
 @dataclass(frozen=True)
@@ -134,11 +98,17 @@ class NoTestUnits:
     def open(self, command: TestUnitsOpen, env: Mapping[str, str], rebuild: Callable[[], int]) -> int:
         return 0
 
-    def step_env(self, step: Step, env: Mapping[str, str]) -> Mapping[str, str]:
+    def step_env(self, _index: int, _step: Step, env: Mapping[str, str]) -> Mapping[str, str]:
         return env
 
     def close(self) -> None:
         pass
+
+    def counts_by_step(self) -> Mapping[int, UnitCounts | Uncounted]:
+        return {}
+
+    def left_out_tests(self) -> Mapping[PassName, int | Uncounted]:
+        return {}
 
 
 def open_units(
@@ -155,7 +125,8 @@ def open_units(
 
 
 class TestUnits:
-    """The calls of one run's session, and between a pass's begin and its open, what begin left out."""
+    """The calls of one run's session; between a pass's begin and its open, what begin left out; and, for the two
+    queries, which step ran which pass, what each pass went without, and the session's counts."""
 
     def __init__(self, env: Mapping[str, str], repo_root: Path, spawning: AbstractContextManager):
         self._env = env
@@ -164,8 +135,11 @@ class TestUnits:
         self._session = {name: env[name] for name in SESSION_ENV if name in env}
         self._policy = str(self._root / POLICY_FILE)
         self._left_out: dict[PassName, LeftOut] = {}
+        self._vouched: dict[PassName, Mapping[str, frozenset[str]]] = {}
+        self._handed: dict[int, PassName] = {}
         self._limits: dict[str, str | None] = {}
         self._closed = False
+        self._counts: SessionCounts | Uncounted = Uncounted("the session was not closed when the run was recorded")
         call, close = (knobs.resolve(knob, env) for knob in (knobs.TEST_UNITS_CALL_SECS, knobs.TEST_UNITS_CLOSE_SECS))
         emit(tuple(filter(None, (call.warning, close.warning))))
         self._call_secs, self._close_secs = knobs.duration_secs(call.value), knobs.duration_secs(close.value)
@@ -220,6 +194,7 @@ class TestUnits:
             return 0
         why = self._unvouched(files, left, answer)
         if why is None:
+            self._vouched[files.pass_name] = {name: frozenset(answer.left_out[name]) for name in left.names}
             return 0
         after_all = f"{call} {why}; what begin left out ({len(left.names)})"
         try:
@@ -257,11 +232,13 @@ class TestUnits:
         programs.write_programs(self._root / files.left_out, left_out)
         programs.write_programs(self._root / files.programs, built)
 
-    def step_env(self, step: Step, env: Mapping[str, str]) -> Mapping[str, str]:
-        """`env`, with the session and what the runner needs beside it when `step` runs a pass's tests."""
+    def step_env(self, index: int, step: Step, env: Mapping[str, str]) -> Mapping[str, str]:
+        """`env`, with the session and what the runner needs beside it when `step`, the plan's `index`th, runs a
+        pass's tests."""
         run = pass_body(step.command)
         if not isinstance(run, NextestRun):
             return env
+        self._handed[index] = run.files.pass_name
         limit = self._limit(run.config_file)
         return {
             **env,
@@ -284,26 +261,69 @@ class TestUnits:
         return self._limits[config]
 
     def close(self) -> None:
-        """End the session: the call every way out of the run makes, once."""
+        """End the session, count what its report says and print that; a second call does nothing.
+
+        The run makes it after its last step, and the cleanup on every way out, for a run that stopped before."""
         if self._closed:
             return
         self._closed = True
+        self._counts = self._ended()
+
+    def _ended(self) -> SessionCounts | Uncounted:
+        """Make the close call, keep what it printed and say how it went; the session's counts."""
         result = self._call(("close",), self._env, self._close_secs)
         if isinstance(result, str):
             emit((f"{SAYS}close {result}",))
-            return
+            return Uncounted(f"close {result}")
+        kept = self._keep(result)
+        if result.returncode != 0:
+            why = f"close {_failure(result)}"
+            if kept:
+                emit((f"{SAYS}{why}; what it printed: {REPORT}",))
+            return Uncounted(why)
+        report = os.path.join(self._session.get(SESSION_DIR_ENV, ""), SESSION_REPORT)
+        if kept:
+            emit((f"verify.sh: test-unit cache: each test's outcome: {REPORT}, {report}",))
+        try:
+            counts = self._read(Path(report))
+        except (OSError, ValueError) as error:
+            why = f"{report} cannot be counted: {error}"
+            emit((f"{SAYS}{why}",))
+            return Uncounted(why)
+        emit(tuple(map(_closing_line, counts.by_class)))
+        return counts
+
+    def _keep(self, result: CallResult) -> bool:
+        """Keep what close printed at REPORT; False, after one line, when it cannot be written."""
         report = self._root / REPORT
         try:
             report.parent.mkdir(parents=True, exist_ok=True)
             atomicfile.write_text(report, result.stdout + (result.stderr if result.returncode else ""))
         except OSError as error:
             emit((f"{SAYS}close: its report cannot be kept at {REPORT}: {error}",))
-            return
-        if result.returncode != 0:
-            emit((f"{SAYS}close {_failure(result)}; what it printed: {REPORT}",))
-            return
-        session_report = os.path.join(self._session.get(SESSION_DIR_ENV, ""), SESSION_REPORT)
-        emit((f"verify.sh: test-unit cache: each test's outcome: {REPORT}, {session_report}",))
+            return False
+        return True
+
+    def _read(self, report: Path) -> SessionCounts:
+        """The report's counts; a ValueError when what it says was left out is not what the run went without."""
+        counts = read_session_counts(report)
+        vouched = {name: tests for of_pass in self._vouched.values() for name, tests in of_pass.items()}
+        for name in sorted({*vouched, *counts.left_out}):
+            if vouched.get(name) != counts.left_out.get(name):
+                raise ValueError(f"its 'left_out' and open's answer disagree about {name!r}")
+        return counts
+
+    def counts_by_step(self) -> Mapping[int, UnitCounts | Uncounted]:
+        """What the session's report counts of each step that was handed the session, by the step's index."""
+        if isinstance(self._counts, Uncounted):
+            return dict.fromkeys(self._handed, self._counts)
+        return {index: self._counts.by_pass[name] for index, name in self._handed.items()}
+
+    def left_out_tests(self) -> Mapping[PassName, int | Uncounted]:
+        """How many tests the programs each pass went without hold, for the passes that went without any."""
+        if isinstance(self._counts, Uncounted):
+            return dict.fromkeys(self._vouched, self._counts)
+        return {name: self._counts.by_pass[name].tests_left_out for name in self._vouched}
 
     def _ask(self, call: str, document: str, env: Mapping[str, str]) -> BuildAnswer | str:
         """The answer of begin or open to `document`, or why there is none.
@@ -355,3 +375,12 @@ def _failure(result: CallResult) -> str:
     """A failed call on one line: its status and what it said first."""
     first, *more = result.stderr_lines or ("no stderr",)
     return f"exited {result.returncode} ({first}{f'; {len(more)} more lines' if more else ''})"
+
+
+def _closing_line(counts: UnitCounts) -> str:
+    """What the session did with one class's tests; the first three numbers add up to all of them."""
+    return (
+        f"verify.sh: test-unit cache: {counts.unit_class.value}: {counts.replayed} tests replayed, "
+        f"{counts.would_replay} would have replayed but ran, {counts.ran} others ran, "
+        f"{counts.programs_left_out} programs not built"
+    )

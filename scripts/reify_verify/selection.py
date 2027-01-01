@@ -95,6 +95,7 @@ LONG_LEAF_WALLS = MappingProxyType({
     "tests/infra/test_verify_plan_cases.sh": "30m",
     "tests/infra/test_verify_scope.sh": "30m",
     "tests/infra/test_verify_semaphore_e2e_slot.sh": "30m",
+    "tests/infra/test_verify_test_units.sh": "30m",
 })
 
 _MAP_SKIPPED = re.compile(r"\s*(#.*)?", re.ASCII)

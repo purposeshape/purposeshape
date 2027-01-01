@@ -295,6 +295,41 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(record["steps"][0]["began_at"], 1000.0)
         self.assertIsNone(record["steps"][0]["ended_at"])
 
+    def assert_only_the_debug_pass_has(self, test_units, **event):
+        """A run whose journal holds the `test_units` event `event` for its debug pass records `test_units` there,
+        and the key on no other step."""
+        journal = JournalFixture(self, BASE_PLAN)
+        (debug,) = [index for index, step in enumerate(BASE_PLAN) if step.phase is Phase.DEBUG_NEXTEST]
+        journal.run_steps(len(BASE_PLAN))
+        journal.event(ev="test_units", index=debug, **event)
+        ledger = Path(tempfile.mkdtemp(prefix="vl-ledger-"))
+        self.addCleanup(shutil.rmtree, ledger, True)
+        proc = journal.finalize(ledger, 0)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        (record,) = ledger_records(ledger)
+        found = {step["index"]: step["test_units"] for step in record["steps"] if "test_units" in step}
+        self.assertEqual(found, {debug: test_units})
+
+    def test_a_steps_test_unit_counts(self):
+        """Task 12930: what the test-unit cache did with the tests of the pass the step ran."""
+        counts = {
+            "class": "rust", "replayed": 3, "would_replay": 2, "ran": 5, "programs_left_out": 1, "tests_left_out": 2,
+        }
+        self.assert_only_the_debug_pass_has(counts, **counts)
+
+    def test_a_steps_test_units_that_nobody_counted(self):
+        unavailable = {"available": False, "reason": "close exited 1"}
+        self.assert_only_the_debug_pass_has(unavailable, **unavailable)
+
+    def test_test_unit_counts_of_no_planned_step_change_nothing(self):
+        journal = JournalFixture(self, BASE_PLAN)
+        journal.run_steps(len(BASE_PLAN))
+        journal.event(ev="test_units", index=len(BASE_PLAN), available=False, reason="close exited 1")
+        proc = journal.finalize(self.ledger, 0)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        (record,) = ledger_records(self.ledger)
+        self.assertEqual([step for step in record["steps"] if "test_units" in step], [])
+
     def test_step_file_records_fold_into_the_run_all_block(self):
         journal = JournalFixture(self, BASE_PLAN)
         journal.run_steps(8)

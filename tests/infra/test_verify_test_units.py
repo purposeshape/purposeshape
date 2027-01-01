@@ -10,6 +10,7 @@ Every client here is the stand-in of units_client_stand_in.py.
 - TestOpenUnits to TestCleanUp drive reify_verify.testunits, and the cleanup
   that makes its close call, in process, over a temporary repo root and pass
   files written by hand as the naming and describe steps write them;
+- TestStubEnvironmentRecord runs one stub of executor_harness's farm alone;
 - TestWholeRuns to TestQueries run verify.py in executor_harness's shared clone
   on its stub farm. Every repo script a step runs is a stub; the naming,
   describe and build stubs exec PASS_STEPS, which writes the pass files those
@@ -26,7 +27,9 @@ import itertools
 import json
 import os
 import shlex
+import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -45,10 +48,12 @@ from executor_harness import (  # noqa: E402
     ALL_PASS_JUNIT,
     BUILD_SCRIPT,
     DESCRIBE_SCRIPT,
+    LEDGER_DIR,
     NAMING_SCRIPT,
     NEXTEST_BUILD_CALL,
     NEXTEST_CALL,
     NEXTEST_LIST_CALL,
+    NODE_RUNNER,
     Outcome,
     Scenario,
     apply_overlay,
@@ -58,19 +63,30 @@ from executor_harness import (  # noqa: E402
     confirm_state,
     discard_farm,
     failed_lines,
+    junit_of,
     launch,
     nextest_reports,
     open_fifo,
     plant_release_artifacts,
+    program_knob,
     run_py,
     stubbed,
+    the_farm,
     tool_knob,
 )
 from scope_record_harness import discard_clone, the_clone  # noqa: E402
-from units_client_stand_in import CLIENT_VARIABLE, SESSION_VARIABLES, Call, StandIn, build_answer  # noqa: E402
+from units_client_stand_in import (  # noqa: E402
+    CLIENT_VARIABLE,
+    SESSION_VARIABLES,
+    Call,
+    StandIn,
+    build_answer,
+    session_report,
+)
 from verify_plan_builders import debug_spec, nextest_run, recording_runner  # noqa: E402
+from verify_scenarios import write_stub  # noqa: E402
 
-from reify_verify import atomicfile, execute, nextest, programs, testunits  # noqa: E402
+from reify_verify import atomicfile, attestation, execute, nextest, programs, testunits  # noqa: E402
 from reify_verify.detectrecord import Recorder  # noqa: E402
 from reify_verify.gatepaths import GUI_CRATE_GUARD  # noqa: E402
 from reify_verify.journal import Journal  # noqa: E402
@@ -88,6 +104,7 @@ from reify_verify.plan import (  # noqa: E402
 from reify_verify.programs import PassFiles, PassName, Program  # noqa: E402
 from reify_verify.sweep import BackgroundVerdict  # noqa: E402
 from reify_verify.testcounts import TestTally  # noqa: E402
+from reify_verify.unitdocuments import Uncounted, UnitClass, UnitCounts  # noqa: E402
 
 FILES = PassFiles(PassName.DEBUG)
 # A pass over a workspace of two packages that share the test name `common`, less gamma, which it does not cover.
@@ -112,6 +129,14 @@ def deadlines(canned: Mapping[str, object]) -> dict[str, str]:
 def printable(text: str) -> str:
     """`text` as verify prints it: a byte Python could not decode from the environment as its escape."""
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def class_line(unit_class: str, replayed: int, would_replay: int, ran: int, programs_left_out: int) -> str:
+    """What a closed session's run prints of one class."""
+    return (
+        f"verify.sh: test-unit cache: {unit_class}: {replayed} tests replayed, {would_replay} would have replayed "
+        f"but ran, {ran} others ran, {programs_left_out} programs not built"
+    )
 
 
 @contextlib.contextmanager
@@ -147,6 +172,8 @@ def document(binary_ids) -> str:
 
 class InProcess(unittest.TestCase):
     """A repo root holding the debug pass's files as its naming and describe begin leave them, and a stand-in."""
+
+    RUN = 7
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix="verify-test-units-")
@@ -225,6 +252,28 @@ class InProcess(unittest.TestCase):
         self.write(FILES.open_document, document(built))
         return session.open(TestUnitsOpen(FILES), STEP_ENV, self.rebuild)
 
+    def narrowed(self, *binary_ids, tests=("t",), **extra) -> testunits.TestUnits:
+        """A session whose begin left `binary_ids` out."""
+        self.stand_in.leaves_out(dict.fromkeys(units(*binary_ids), tests))
+        session = self.opened(**extra)
+        with self.lines(0):
+            self.begin(session)
+        return session
+
+    def config(self, text: str) -> str:
+        """A nextest config holding `text`; its path."""
+        path = self.root / "nextest.toml"
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def ran(self, session: testunits.TestUnits) -> testunits.TestUnits:
+        """`session`, which has handed itself to the debug pass's run, step RUN, and not to the step before it."""
+        config = self.config("[profile.default]\nretries = 0\n")
+        before = Step(StepKind.SENTINEL, Phase.BOOKKEEPING, TestUnitsOpen(FILES), None, None)
+        for index, step in ((self.RUN - 1, before), (self.RUN, run_step(config_file=config))):
+            session.step_env(index, step, STEP_ENV)
+        return session
+
 
 class TestOpenUnits(InProcess):
     """(1) Whether this verify makes calls at all is $DF_VERIFY_UNITS's to say."""
@@ -234,8 +283,9 @@ class TestOpenUnits(InProcess):
         with self.lines(0):
             found.begin(TestUnitsBegin(FILES), STEP_ENV)
             self.assertEqual(found.open(TestUnitsOpen(FILES), STEP_ENV, self.rebuild), 0)
-            self.assertIs(found.step_env(run_step(), STEP_ENV), STEP_ENV)
+            self.assertIs(found.step_env(0, run_step(), STEP_ENV), STEP_ENV)
             found.close()
+            self.assertEqual((found.counts_by_step(), found.left_out_tests()), ({}, {}))
         self.assertEqual((self.stand_in.calls(), self.rebuilds, self.pass_files()), ((), 0, self.named_files))
 
     def test_no_session_makes_no_call_and_prints_nothing(self):
@@ -399,14 +449,6 @@ class TestOpenCall(InProcess):
          {"status": 1, "stderr": f"no journal at /x/{RAW}\n"}, f"/x/{RAW_SHOWN}"),
     )
 
-    def narrowed(self, *binary_ids, tests=("t",), **extra) -> testunits.TestUnits:
-        """A session whose begin left `binary_ids` out."""
-        self.stand_in.leaves_out(dict.fromkeys(units(*binary_ids), tests))
-        session = self.opened(**extra)
-        with self.lines(0):
-            self.begin(session)
-        return session
-
     def test_the_call_as_the_contract_states_it(self):
         session = self.opened()
         with self.lines(0):
@@ -514,18 +556,13 @@ class TestOpenCall(InProcess):
 class TestStepEnv(InProcess):
     """(7) Only a pass's run is handed the session, and what the runner needs beside it."""
 
-    def config(self, text: str) -> str:
-        path = self.root / "nextest.toml"
-        path.write_text(text, encoding="utf-8")
-        return str(path)
-
     def test_a_run_step_and_no_other_is_handed_the_session(self):
         config = self.config('[profile.default]\nslow-timeout = { period = "60s", terminate-after = 2 }\n')
         runner = recording_runner(config=NextestConfig(config, ConfigOrigin.OVERRIDE))
         session = self.opened()
-        for step in nextest.emit_steps(debug_spec(), runner):
+        for index, step in enumerate(nextest.emit_steps(debug_spec(), runner)):
             with self.subTest(command=type(step.command).__name__), self.lines(0):
-                given = session.step_env(step, STEP_ENV)
+                given = session.step_env(index, step, STEP_ENV)
                 if not isinstance(pass_body(step.command), NextestRun):
                     self.assertIs(given, STEP_ENV)
                     continue
@@ -544,12 +581,12 @@ class TestStepEnv(InProcess):
         session = self.opened()
         with self.lines(1, config, "a while"):
             for _ in range(2):
-                self.assertNotIn("REIFY_TEST_UNITS_LIMIT_SECS", session.step_env(run, STEP_ENV))
+                self.assertNotIn("REIFY_TEST_UNITS_LIMIT_SECS", session.step_env(0, run, STEP_ENV))
 
     def test_a_config_without_a_limit_gives_none_and_says_nothing(self):
         run = run_step(config_file=self.config("[profile.default]\nretries = 0\n"))
         with self.lines(0):
-            self.assertNotIn("REIFY_TEST_UNITS_LIMIT_SECS", self.opened().step_env(run, STEP_ENV))
+            self.assertNotIn("REIFY_TEST_UNITS_LIMIT_SECS", self.opened().step_env(0, run, STEP_ENV))
 
 
 class TestSmallestTestLimit(unittest.TestCase):
@@ -653,8 +690,161 @@ class TestClose(InProcess):
             session.close()
 
 
+class TestSessionCounts(InProcess):
+    """(10) A closed session's report says what ran, was replayed or would have been: on the closing lines, per step
+    for the ledger, and per pass for the attestation (task 12930)."""
+
+    # Two passes: 2 replays, 2 would-be replays and 5 others; with the one test of alpha::only left out, 3 replays.
+    DECIDED = {
+        "alpha@debug$a": "replay", "alpha@debug$b": "replay", "alpha@debug$c": "would_replay", "alpha@debug$d": "run",
+        "beta@debug+gui$a": "would_replay", **{f"beta@debug+gui${test}": "run" for test in "bcde"},
+    }
+    LEFT = {"alpha::only@debug": ("t",)}
+    OF_DEBUG = UnitCounts(UnitClass.RUST, replayed=3, would_replay=1, ran=1, programs_left_out=1, tests_left_out=1)
+
+    def left_out(self, *binary_ids, **extra) -> testunits.TestUnits:
+        """A session that has run its debug pass without `binary_ids`, each holding the one test `t`."""
+        session = self.narrowed(*binary_ids, **extra)
+        with self.lines(0):
+            self.assertEqual(self.open(session), 0)
+        return self.ran(session)
+
+    def closed(self, session: testunits.TestUnits) -> list[str]:
+        """What closing `session` prints."""
+        with tempfile.TemporaryFile() as captured:
+            with stderr_to(captured.fileno()):
+                session.close()
+            captured.seek(0)
+            return captured.read().decode("utf-8").splitlines()
+
+    def assert_uncounted(self, session: testunits.TestUnits, *parts: str) -> None:
+        """Every query answers that there are no counts, and why."""
+        counts = session.counts_by_step()
+        self.assertEqual(set(counts), {self.RUN})
+        self.assertIsInstance(counts[self.RUN], Uncounted)
+        for part in parts:
+            self.assertIn(part, counts[self.RUN].reason)
+
+    def test_one_line_per_class_follows_the_line_naming_the_outcomes(self):
+        session = self.left_out("alpha::only")
+        self.stand_in.reports(session_report(self.DECIDED, self.LEFT))
+        outcomes, *rest = self.closed(session)
+        self.assertIn(testunits.REPORT, outcomes)
+        self.assertEqual(rest, [class_line("rust", 3, 2, 5, 1)])
+
+    def test_each_class_of_the_report_has_its_line(self):
+        document = session_report({"alpha@debug$a": "run"})
+        document["units"] += session_report({"test_a.sh": "replay", "test_b.sh": "run"}, unit_class="infra")["units"]
+        self.stand_in.reports(document)
+        self.assertEqual(
+            self.closed(self.opened())[1:], [class_line("rust", 0, 0, 1, 0), class_line("infra", 1, 0, 1, 0)]
+        )
+
+    def test_what_close_printed_need_not_be_kept_to_be_counted(self):
+        (self.root / testunits.REPORT).mkdir()
+        self.stand_in.reports(session_report(self.DECIDED))
+        session = self.ran(self.opened())
+        kept, *rest = self.closed(session)
+        self.assertIn("cannot be kept", kept)
+        self.assertEqual(rest, [class_line("rust", 2, 2, 5, 0)])
+        self.assertIsInstance(session.counts_by_step()[self.RUN], UnitCounts)
+
+    def test_the_run_step_has_its_own_passs_counts(self):
+        session = self.left_out("alpha::only")
+        self.stand_in.reports(session_report(self.DECIDED, self.LEFT))
+        self.assert_uncounted(session, "not closed")
+        self.closed(session)
+        self.assertEqual(session.counts_by_step(), {self.RUN: self.OF_DEBUG})
+
+    def test_a_second_close_says_nothing_more_and_keeps_the_answers(self):
+        session = self.left_out("alpha::only")
+        self.stand_in.reports(session_report(self.DECIDED, self.LEFT))
+        self.closed(session)
+        self.stand_in.reports(None)
+        self.assertEqual(self.closed(session), [])
+        self.assertEqual(session.counts_by_step(), {self.RUN: self.OF_DEBUG})
+        self.assertEqual(session.left_out_tests(), {PassName.DEBUG: 1})
+
+    def test_a_close_that_fails_counts_nothing_and_says_only_so(self):
+        for label, canned, part in (
+            ("exit 1", {"status": 1, "stderr": "a fault\n"}, "close exited 1 (a fault)"),
+            ("a hang", {"hang": True}, f"close took longer than {SHORT} s"),
+        ):
+            with self.subTest(label):
+                self.stand_in.answers("close", **canned)
+                session = self.ran(self.opened(**deadlines(canned)))
+                (line,) = self.closed(session)
+                self.assertIn(part, line)
+                self.assert_uncounted(session, part)
+
+    def test_a_report_it_cannot_count_is_one_line(self):
+        report = str(self.stand_in.session / "report.json")
+        for label, document, part in (
+            ("missing", None, os.strerror(errno.ENOENT)),
+            ("incomplete", session_report(self.DECIDED, complete=False), "complete"),
+            ("no JSON", "{", "JSON"),
+        ):
+            with self.subTest(label):
+                (self.stand_in.session / "report.json").unlink(missing_ok=True)
+                self.stand_in.reports(document)
+                session = self.ran(self.opened())
+                outcomes, line = self.closed(session)
+                self.assertIn(testunits.REPORT, outcomes)
+                self.assertTrue(line.startswith(testunits.SAYS), line)
+                for said in (report, part):
+                    self.assertIn(said, line)
+                self.assert_uncounted(session, report, part)
+                self.assertEqual(session.left_out_tests(), {}, "every program was built")
+
+    def test_a_pass_that_went_without_programs_says_how_many_tests_they_hold(self):
+        session = self.narrowed("alpha::only", tests=("t", "u"))
+        with self.lines(0):
+            self.assertEqual(self.open(session), 0)
+        self.assertIsInstance(session.left_out_tests()[PassName.DEBUG], Uncounted)
+        self.closed(session)
+        self.assertEqual(session.left_out_tests(), {PassName.DEBUG: 2})
+
+    def test_a_failed_close_leaves_the_tests_left_out_uncounted(self):
+        self.stand_in.answers("close", status=1, stderr="a fault\n")
+        session = self.left_out("alpha::only")
+        self.closed(session)
+        self.assertEqual(session.left_out_tests(), {PassName.DEBUG: session.counts_by_step()[self.RUN]})
+        self.assert_uncounted(session, "close exited 1")
+
+    def test_a_pass_built_after_all_went_without_nothing(self):
+        session = self.narrowed("alpha::only")
+        self.stand_in.answers("open", status=1, stderr="gone\n")
+        with self.lines(1, "open"):
+            self.open(session)
+        self.ran(session)
+        self.closed(session)
+        self.assertEqual((self.rebuilds, session.left_out_tests()), (1, {}))
+        self.assertEqual(session.counts_by_step(), {self.RUN: UnitCounts(UnitClass.RUST)})
+
+    def test_a_library_built_with_another_is_not_left_out(self):
+        """`--lib` builds beta's and with it alpha's, which begin left out (TestBegin)."""
+        session = self.left_out("alpha", "alpha::only")
+        self.closed(session)
+        self.assertEqual(session.left_out_tests(), {PassName.DEBUG: 1})
+
+    def test_a_report_that_disagrees_with_open_about_what_was_left_out_is_not_counted(self):
+        for label, left_out, named in (
+            ("a program missing", {}, "alpha::only@debug"),
+            ("a program too many", {**self.LEFT, "beta@debug": ("t",)}, "beta@debug"),
+            ("other tests", {"alpha::only@debug": ("u",)}, "alpha::only@debug"),
+        ):
+            with self.subTest(label):
+                self.name_pass()
+                session = self.left_out("alpha::only")
+                self.stand_in.reports(session_report(self.DECIDED, left_out))
+                _, line = self.closed(session)
+                self.assertIn(named, line)
+                self.assert_uncounted(session, named)
+                self.assertIsInstance(session.left_out_tests()[PassName.DEBUG], Uncounted)
+
+
 class TestCleanUp(InProcess):
-    """(10) The run's records and its temporary files do not depend on how its close call goes."""
+    """(11) The run's records and its temporary files do not depend on how its close call goes."""
 
     FINISHES = ("verdict", "detect", "journal", "tally", "config")
 
@@ -667,7 +857,7 @@ class TestCleanUp(InProcess):
             return lambda *_: closes_before.update({name: len(self.stand_in.calls("close"))})
 
         state = execute.RunState()
-        state.units = self.opened()
+        state.units = self.ran(self.opened())
         state.verdict = mock.Mock(spec=BackgroundVerdict, **{"record.side_effect": finishes("verdict")})
         state.detect = mock.Mock(spec=Recorder, **{"record.side_effect": finishes("detect")})
         state.journal = mock.Mock(spec=Journal, **{"finalize.side_effect": finishes("journal")})
@@ -676,12 +866,14 @@ class TestCleanUp(InProcess):
         return state, closes_before
 
     def test_a_run_that_ended_by_itself_closes_before_its_records(self):
-        """What the session replayed is known only once close has ended (leaf β3 records it)."""
+        """What the session replayed is known only once close has ended, and the record says it (task 12930)."""
+        self.stand_in.reports(session_report({"alpha@debug$a": "would_replay", "alpha@debug$b": "run"}))
         state, closes_before = self.ended()
-        with self.lines(1, "test-units.txt"):
+        with self.lines(2, "test-units.txt"):
             state.clean_up(100, "")
         self.assertEqual(closes_before, dict.fromkeys(self.FINISHES, 1))
-        state.journal.finalize.assert_called_once_with(100, "")
+        counted = {self.RUN: UnitCounts(UnitClass.RUST, would_replay=1, ran=1)}
+        self.assertEqual(state.journal.mock_calls, [mock.call.units_counted(counted), mock.call.finalize(100, "")])
 
     def test_a_signalled_run_closes_after_its_records(self):
         """close may take minutes, and whoever sent the signal may send KILL seconds later."""
@@ -689,7 +881,8 @@ class TestCleanUp(InProcess):
         with self.lines(1, "test-units.txt"):
             state.clean_up(143, "TERM")
         self.assertEqual(closes_before, dict.fromkeys(self.FINISHES, 0))
-        state.journal.finalize.assert_called_once_with(143, "TERM")
+        uncounted = {self.RUN: Uncounted("the session was not closed when the run was recorded")}
+        self.assertEqual(state.journal.mock_calls, [mock.call.units_counted(uncounted), mock.call.finalize(143, "TERM")])
         self.assertEqual(len(self.stand_in.calls("close")), 1)
 
     def test_nothing_the_close_raises_skips_a_record_or_leaves_a_file(self):
@@ -808,6 +1001,47 @@ def session(can=None, *setups, watched: bool = True):
     return setup
 
 
+ATTESTATION = "test-counts.json"
+
+
+def attesting(inputs: Path) -> dict[str, str]:
+    """A setup of a run that attests its test counts, at ATTESTATION. Each of its vitest steps, the gui project's and
+    the sidecar's, counts no test, so what a one-pass run attests is its Rust pass's."""
+    vitest = inputs / "vitest-of-no-test"
+    counted = """printf '%s\\n' '{"v":1,"modules":[]}'"""
+    write_stub(vitest, f'[ -z "${{REIFY_VITEST_TEST_COUNTS:-}}" ] || {counted} >> "$REIFY_VITEST_TEST_COUNTS"\n')
+    runners = (tool_knob(NODE_RUNNER, "EXEC"), program_knob("npm", "EXEC"))
+    return {attestation.TEST_COUNTS_ENV: str(inputs / ATTESTATION), **dict.fromkeys(runners, str(vitest))}
+
+
+def attested_under(inputs: Path) -> dict | None:
+    """The attestation a run set up in `inputs` left; None when it left none."""
+    path = inputs / ATTESTATION
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def record_under(root: Path) -> dict | None:
+    """The one record a run under the scratch root `root` left in its ledger; None when it kept none."""
+    path = root / LEDGER_DIR / "verify-runs.jsonl"
+    if not path.exists():
+        return None
+    (record,) = map(json.loads, path.read_text(encoding="utf-8").splitlines())
+    return record
+
+
+def recorded_units(record: dict) -> dict[str, dict]:
+    """What a run's record says of its test units, by the phase of each step that says so."""
+    return {step["phase"]: step["test_units"] for step in record["steps"] if "test_units" in step}
+
+
+def unit_block(replayed: int = 0, would_replay: int = 0, ran: int = 0) -> dict:
+    """The block of a Rust pass that left nothing out."""
+    return {
+        "class": "rust", "replayed": replayed, "would_replay": would_replay, "ran": ran, "programs_left_out": 0,
+        "tests_left_out": 0,
+    }
+
+
 def calls_under(inputs: Path) -> tuple[Call, ...]:
     """The calls the stand-in of a scenario set up in `inputs` got."""
     stand_in = object.__new__(StandIn)
@@ -822,12 +1056,15 @@ def pass_of(line: str) -> str:
 
 @dataclass(frozen=True)
 class Seen:
-    """A whole run: its outcome, the stub log, the client's calls, and each stub call's watched variables."""
+    """A whole run: its outcome, the stub log, the client's calls, each stub call's watched variables, and the
+    attestation and the ledger record it left."""
 
     outcome: Outcome
     log: tuple[str, ...]
     calls: tuple[Call, ...]
     env: tuple[tuple[str, Mapping[str, str]], ...]
+    attested: dict | None
+    record: dict | None
 
     @classmethod
     def read(cls, outcome: Outcome, root: Path, inputs: Path) -> "Seen":
@@ -842,7 +1079,8 @@ class Seen:
             label = group[0].split(" ", 1)[0]
             pairs = dict(row.split(" ", 1)[1].split("=", 1) for row in group if not row.endswith(" unset"))
             env.append((label, pairs))
-        return cls(outcome, lines("stub.log"), calls_under(inputs), tuple(env))
+        left = attested_under(inputs), record_under(root)
+        return cls(outcome, lines("stub.log"), calls_under(inputs), tuple(env), *left)
 
     @property
     def call_names(self) -> list[str]:
@@ -862,6 +1100,26 @@ class Seen:
 def tearDownModule():
     discard_clone()
     discard_farm()
+
+
+class TestStubEnvironmentRecord(unittest.TestCase):
+    """The node lane runs beside the main steps, so two stubs record at once; Seen.read takes each record whole."""
+
+    def test_another_stubs_row_never_lands_inside_a_record(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            record = root / "env"
+            printenv = f'printf "other row\\n" >> {shlex.quote(str(record))}\nexec {shutil.which("printenv")} "$@"\n'
+            write_stub(root / "printenv", printenv)
+            subprocess.run(
+                [the_farm().bin / "cargo", "build"], check=True,
+                env={
+                    "PATH": f"{root}:/usr/bin:/bin", "ONE": "1",
+                    "STUB_ENV_FILE": str(record), "STUB_ENV_NAMES": "ONE TWO",
+                },
+            )
+            rows = record.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(rows, ["other row", "other row", "cargo ONE=1", "cargo TWO unset"])
 
 
 class WholeRuns(unittest.TestCase):
@@ -891,15 +1149,30 @@ class WholeRuns(unittest.TestCase):
     def units_lines(seen: Seen) -> list[str]:
         return [line for line in seen.outcome.stderr.splitlines() if "test-unit cache" in line]
 
+    def assert_attests(self, seen: Seen, tests: int) -> None:
+        self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
+        self.assertEqual(
+            seen.attested, {"schema": attestation.SCHEMA, "selected": tests, "reported": tests}, seen.outcome.stderr
+        )
+
 
 class TestWholeRuns(WholeRuns):
-    """(1)-(3) The calls of a merge gate, and which of its steps see the session."""
+    """(1)-(3) The calls of a merge gate, which of its steps see the session, and what its record says of it."""
+
+    DECIDED = {
+        "alpha@debug$a": "would_replay", "alpha@debug$b": "run",
+        "alpha@release$a": "would_replay", "alpha@release$b": "would_replay", "alpha@release$c": "replay",
+        "alpha@debug+gui$a": "run", "alpha@debug+gui$b": "run",
+    }
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
         cls.unset = cls.ran(stubbed("no session", *MERGE_EVERYTHING, **MERGE, setup=session(watched=False)))
-        cls.set = cls.ran(stubbed("a session", *MERGE_EVERYTHING, **MERGE, setup=session()))
+        cls.set = cls.ran(stubbed(
+            "a session", *MERGE_EVERYTHING, **MERGE,
+            setup=session(lambda stand_in: stand_in.reports(session_report(cls.DECIDED))),
+        ))
 
     def test_without_a_session_no_step_sees_a_new_variable(self):
         self.assertEqual(self.unset.outcome.returncode, 0, self.unset.outcome.stderr)
@@ -947,9 +1220,24 @@ class TestWholeRuns(WholeRuns):
         for script in (NAMING_SCRIPT, DESCRIBE_SCRIPT, BUILD_SCRIPT, "tests/infra/run_all.sh", "npm"):
             self.assertIn(script, seen, "premise: a step of each family recorded its environment")
 
-    def test_the_report_is_named_once(self):
-        (line,) = self.units_lines(self.set)
-        self.assertIn("target/reify-verify/test-units.txt", line)
+    def test_the_report_is_named_once_and_its_class_counted(self):
+        outcomes, counted = self.units_lines(self.set)
+        self.assertIn("target/reify-verify/test-units.txt", outcomes)
+        self.assertEqual(counted, class_line("rust", 1, 3, 3, 0))
+
+    def test_each_passs_run_step_records_what_became_of_its_tests(self):
+        self.assertEqual(
+            recorded_units(self.set.record),
+            {
+                "debug_nextest": unit_block(would_replay=1, ran=1),
+                "release_nextest": unit_block(replayed=1, would_replay=2),
+                "gui_feature_nextest": unit_block(ran=2),
+            },
+        )
+
+    def test_without_a_session_no_step_records_any(self):
+        self.assertIsNotNone(self.unset.record, "premise: the run kept its record")
+        self.assertEqual(recorded_units(self.unset.record), {})
 
 
 class TestEveryWayOut(WholeRuns):
@@ -958,14 +1246,20 @@ class TestEveryWayOut(WholeRuns):
     def test_a_run_without_a_rust_pass_makes_close_alone(self):
         seen = self.ran(stubbed("lint", "lint", "--scope", "all", **MERGE, setup=session()))
         self.assertEqual((seen.outcome.returncode, seen.call_names), (0, ["close"]), seen.outcome.stderr)
+        self.assertIsNotNone(seen.record, "premise: the run kept its record")
+        self.assertEqual(recorded_units(seen.record), {}, "no step was handed the session")
 
     def test_a_failed_run(self):
         for label, role in (("one that stops there", TASK), ("one that defers it", OFFLINE)):
             with self.subTest(label):
-                setup = session(None, nextest_reports(ALL_PASS_JUNIT, 100))
+                setup = session(
+                    lambda stand_in: stand_in.reports(session_report({"alpha@debug$a": "run"})),
+                    nextest_reports(ALL_PASS_JUNIT, 100),
+                )
                 seen = self.ran(stubbed(label, *DEBUG_TEST, **role, setup=setup))
                 self.assertEqual(seen.outcome.returncode, 100, seen.outcome.stderr)
                 self.assertEqual(seen.call_names, ["begin", "open", "close"])
+                self.assertEqual(recorded_units(seen.record), {"debug_nextest": unit_block(ran=1)})
 
     def test_a_refused_and_an_empty_plan(self):
         threads = {"REIFY_NEXTEST_TEST_THREADS": "2"}
@@ -984,6 +1278,13 @@ class TestEveryWayOut(WholeRuns):
         started = launch(scenario, Path(scratch.name))
         self.addCleanup(started.close)
         return started
+
+    def assert_recorded_unclosed(self, started) -> None:
+        """Its record says TERM ended the run, and that its debug pass's tests were not counted."""
+        record = record_under(started.root)
+        self.assertEqual(record["signal"], "TERM")
+        uncounted = {"available": False, "reason": "the session was not closed when the run was recorded"}
+        self.assertEqual(recorded_units(record), {"debug_nextest": uncounted})
 
     def terminated(self, started) -> tuple[int, list[str]]:
         started.proc.send_signal(signal.SIGTERM)
@@ -1007,6 +1308,7 @@ class TestEveryWayOut(WholeRuns):
         ))
         await_handshake(reader, started, "the run step's handshake")
         self.assertEqual(self.terminated(started), (143, ["begin", "open", "close"]))
+        self.assert_recorded_unclosed(started)
 
     def test_term_during_begin(self):
         fifo, reader = self.fifo()
@@ -1016,6 +1318,18 @@ class TestEveryWayOut(WholeRuns):
         ))
         await_handshake(reader, started, "the begin call's handshake")
         self.assertEqual(self.terminated(started), (143, ["begin", "close"]))
+
+    def test_term_during_close(self):
+        """The close of a green run may take minutes, and its records do not wait for it (task 12930)."""
+        fifo, reader = self.fifo()
+        started = self.launched(stubbed(
+            "TERM during close", *DEBUG_TEST, **OFFLINE, REIFY_REAPER_GRACE_SECS="1",
+            setup=session(lambda stand_in: stand_in.answers("close", hang=True, fifo=fifo), attesting),
+        ))
+        await_handshake(reader, started, "the close call's handshake")
+        self.assertEqual(self.terminated(started), (143, ["begin", "open", "close"]))
+        self.assertIsNone(attested_under(started.inputs))
+        self.assert_recorded_unclosed(started)
 
 
 class TestFailOpenInAWholeRun(WholeRuns):
@@ -1053,15 +1367,37 @@ class TestFailOpenInAWholeRun(WholeRuns):
         self.assertEqual((seen.call_names, seen.built("debug")), (["begin", "open", "close"], [self.ALL]))
 
     def test_a_program_left_out_is_not_built_and_the_run_may_be_empty(self):
-        seen = self.ran(stubbed("one left out", *DEBUG_TEST, **OFFLINE, setup=session(self.leaves_one_out)))
-        self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
+        seen = self.ran(stubbed("one left out", *DEBUG_TEST, **OFFLINE, setup=session(self.leaves_one_out, attesting)))
+        self.assert_attests(seen, 1 + 1)
         self.assertEqual(seen.built("debug"), [",".join(name for name in NAMED if name != self.LEFT)])
         (run,) = [line for line in seen.log if line.startswith(NEXTEST_CALL)]
         self.assertTrue(run.endswith(" --no-tests=pass"), run)
 
+    def test_a_pass_of_which_nothing_was_built_attests_what_it_left_out(self):
+        tests = {f"{name}@debug": [f"t{n}" for n in range(at)] for at, name in enumerate(NAMED)}
+        seen = self.ran(stubbed(
+            "all left out", *DEBUG_TEST, **OFFLINE,
+            setup=session(lambda stand_in: stand_in.leaves_out(tests), nextest_reports(junit_of(0), 0), attesting),
+        ))
+        self.assertEqual(seen.built("debug"), [""], "premise: no program was built")
+        self.assert_attests(seen, sum(map(len, tests.values())))
+
+    def test_a_close_that_fails_after_a_program_was_left_out_withholds_the_attestation(self):
+        def can(stand_in: StandIn) -> None:
+            self.leaves_one_out(stand_in)
+            stand_in.answers("close", status=1, stderr="a fault\n")
+
+        seen = self.ran(stubbed("close fails", *DEBUG_TEST, **OFFLINE, setup=session(can, attesting)))
+        self.assertEqual((seen.outcome.returncode, seen.attested), (0, None), seen.outcome.stderr)
+        (withheld,) = [line for line in seen.outcome.stderr.splitlines() if "no test-count attestation" in line]
+        for part in ("debug_nextest", "close exited 1"):
+            self.assertIn(part, withheld)
+        uncounted = {"available": False, "reason": "close exited 1 (a fault)"}
+        self.assertEqual(recorded_units(seen.record), {"debug_nextest": uncounted})
+
     def test_an_open_that_fails_builds_the_whole_pass_again_before_its_run(self):
-        seen = self.ran(stubbed("open fails", *DEBUG_TEST, **OFFLINE, setup=session(self.open_fails)))
-        self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
+        seen = self.ran(stubbed("open fails", *DEBUG_TEST, **OFFLINE, setup=session(self.open_fails, attesting)))
+        self.assert_attests(seen, 1)
         self.assertEqual(seen.of_pass("debug"), [*[kind for kind, _ in PASS_LINES[:-1]], "build", "run"])
         self.assertEqual(len(seen.built("debug")), 2)
         self.assertEqual(seen.built("debug")[-1], self.ALL)

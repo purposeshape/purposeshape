@@ -177,6 +177,15 @@ and the attestation reads them as it does today.
 3. Test counts attested to dark-factory count a replayed test as selected and reported, and add the tests of
    programs left out, whose names the session report gives. The attestation's format does not change (its reader
    refuses unknown fields); the session report is what says how many replayed.
+   **Decided in β3 (2027-01-01):** verify reads the session's `report.json` once, after `close`, and takes every count
+   from it. For each class the report names it prints
+   `verify.sh: test-unit cache: <class>: <n> tests replayed, <n> would have replayed but ran, <n> others ran, <n> programs not built`,
+   and each step that was handed the session gets the same numbers in the ledger (`steps[].test_units`). The first three
+   add up to all the tests. The tests of a program left out count as replayed, by unit id, whether or not the report
+   lists them as units too; the ledger's `tests_left_out` says how many they are, and that is what the attestation
+   adds. An attestation is withheld for want of a report only when a pass left a program out. One premise was wrong: a
+   pass whose every program is left out does leave a JUnit report. nextest 0.9.136 writes one with no testcase for a run
+   of nothing, so a missing report stays a fault and needs no exception.
 4. A failed-only retry runs its tests for real.
 5. Scripts classed `host-exclusive` never carry the prefix.
 6. `verify-units.toml`, reify's policy file, holds the variables to fix, the paths to ignore and the units never

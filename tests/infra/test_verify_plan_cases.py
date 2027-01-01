@@ -932,6 +932,9 @@ FRESHNESS_LEAF_WALL = _leaf_prefix("tests/infra/test_tree_sitter_freshness.sh", 
 CARGO_METADATA_REPLAY = "tests/infra/cargo_metadata_replay.py"
 PLAN_CASES_LEAF_WALL = _leaf_prefix("tests/infra/test_verify_plan_cases.sh", "30m")
 CARGO_METADATA_REPLAY_LEAF_WALL = _leaf_prefix("tests/infra/test_cargo_metadata_replay.sh", "10m")
+UNITS_STAND_IN = "tests/infra/units_client_stand_in.py"
+TEST_UNITS_LEAF_WALL = _leaf_prefix("tests/infra/test_verify_test_units.sh", "30m")
+OCCT_UNITS_LEAF_WALL = _leaf_prefix("tests/infra/test_run_with_occt_units.sh", "10m")
 
 
 class TestRegionKnobs(PlanCases):
@@ -1114,6 +1117,13 @@ class TestSelectiveInfraLeafWalls(PlanCases):
         self.check(Case(
             plan(f"test staged {CARGO_METADATA_REPLAY}", "test", "--scope", "staged"),
             stdout=(PLAN_CASES_LEAF_WALL, CARGO_METADATA_REPLAY_LEAF_WALL),
+        ))
+
+    def test_the_test_units_member_outlasts_its_sibling(self):
+        self.clone.stage(UNITS_STAND_IN)
+        self.check(Case(
+            plan(f"test staged {UNITS_STAND_IN}", "test", "--scope", "staged"),
+            stdout=(TEST_UNITS_LEAF_WALL, OCCT_UNITS_LEAF_WALL),
         ))
 
     def test_a_wildcard_row_selecting_the_build_rs_member_carries_its_wall(self):
