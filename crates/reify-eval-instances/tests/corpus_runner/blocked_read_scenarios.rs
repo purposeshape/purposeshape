@@ -1,21 +1,23 @@
 //! What a solve blocked by what its braces read of the instance that wrote
 //! them answers (docs/prds/solve-on-the-core.md 5.8, #13245): the place it is
 //! blocked at, as it names the place a failed argument or a failed constraint
-//! blocks it at.
+//! blocks it at, and the constraints of the braces that read what failed.
 //!
 //! Reproduces followup:13156:blocked-writer-read-unnamed.
 
 use reify_core::PathStep;
-use reify_eval_instances::{AnswerFailure, HostAnswer, Settings, SolveFailure};
+use reify_eval_instances::{AnswerFailure, BlockedAt, HostAnswer, Settings, SolveFailure};
 use reify_eval_solve::ReferenceCandidates;
 use reify_ir::Value;
 
 use crate::debug_mode::assert_quiet;
-use crate::ordered_answers::{candidates, mm};
+use crate::ordered_answers::{assert_in_both_orders, candidates, mm};
 use crate::scenario_builders::{compiled, in_entry, path};
 use crate::solving::{Solving, load, solve_host, solve_kinds};
 
 const DEFINITIONS: &str = "structure def LeafA { param t : Length = 1mm  param w : Length = auto \
+                           }\n\
+                           structure def TwoA { param w : Length = auto  param v : Length = auto \
                            }\n\
                            fn w_of(leaf : LeafA) -> Length { leaf.w }\n";
 
@@ -90,6 +92,33 @@ fn assert_blocked_at(written: &str, unknowns: &[&str], blocked: &[(&str, &str)])
         }
         assert_quiet(&mut host);
     }
+}
+
+/// Asserts that what [`DEFINITIONS`] and `written`, which defines `Top`,
+/// answer at each of `expected` is that, the unknowns at `unknowns` each tried
+/// at [`TRIED`]; asked in order and in reverse, each on a fresh host.
+fn assert_answers(written: &str, unknowns: &[&str], expected: &[(&str, HostAnswer)]) {
+    println!("{written}");
+    assert_in_both_orders(
+        &source(written),
+        "Top",
+        &solve_kinds(),
+        Some(&tried(unknowns)),
+        expected,
+    );
+}
+
+/// The solve blocked at `by`, naming `constraints`.
+fn blocked(by: BlockedAt, constraints: Vec<Vec<PathStep>>) -> HostAnswer {
+    HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::Blocked {
+        by,
+        constraints,
+    }))
+}
+
+/// The constraint at position `k` in the braces of the solve's instance.
+fn c(k: u64) -> Vec<PathStep> {
+    vec![PathStep::Braces, PathStep::Constraint(k)]
 }
 
 /// A solve that reads, before its first trial, something of its writer that
@@ -167,4 +196,132 @@ fn an_outer_solve_is_blocked_where_the_inner_one_is() {
             &[("Top.m.y", "Top.m.bad.w"), (&at, "Top.m.bad.w")],
         );
     }
+}
+
+/// A solve blocked by what its braces read of the writer names the place below
+/// the writer, and the constraint of the braces that reads it: the one that
+/// counts for the unknown, one that counts for no unknown, and one whose guard
+/// reads it. Where only an objective reads it, it names no constraint.
+#[test]
+fn a_blocked_solve_names_the_constraints_of_its_braces_that_read_what_failed() {
+    for (beside, lines, by, constraints) in [
+        (
+            "",
+            "constraint w <= self.bad.w  constraint w <= 7mm  maximize w",
+            "Top.bad.w",
+            vec![c(0)],
+        ),
+        (
+            "let q = self.bad.w",
+            "constraint w <= self.q  constraint w <= 7mm  maximize w",
+            "Top.q",
+            vec![c(0)],
+        ),
+        (
+            "",
+            "constraint self.bad.w <= 4mm  constraint w <= 7mm  maximize w",
+            "Top.bad.w",
+            vec![c(0)],
+        ),
+        (
+            "",
+            "constraint w <= 6mm where self.bad.w > 2mm  constraint w <= 7mm  maximize w",
+            "Top.bad.w",
+            vec![c(0)],
+        ),
+        (
+            "",
+            "constraint w <= 7mm  maximize self.bad.w * w",
+            "Top.bad.w",
+            Vec::new(),
+        ),
+    ] {
+        assert_answers(
+            &format!("structure def Top {{ {BAD}  {beside}  sub other : LeafA {{ {lines} }} }}"),
+            &["Top.bad.w", "Top.other.w"],
+            &[(
+                "Top.other.w",
+                blocked(BlockedAt::AtWriter(steps(by)), constraints),
+            )],
+        );
+    }
+}
+
+/// The constraint such a solve names is blocked where the solve is; every
+/// other constraint that reads the blocked unknown is blocked at the unknown
+/// (esc-11843-1).
+#[test]
+fn the_constraint_a_blocked_solve_names_is_blocked_where_the_solve_is() {
+    for (beside, read, place) in [
+        ("", "self.bad.w", "Top.bad.w"),
+        ("let q = self.bad.w", "self.q", "Top.q"),
+    ] {
+        assert_blocked_at(
+            &format!(
+                "structure def Top {{ {BAD}  {beside}  sub other : LeafA {{ constraint w <= \
+                 {read}  constraint w <= 7mm  maximize w }} }}"
+            ),
+            &["Top.bad.w", "Top.other.w"],
+            &[
+                ("Top.other.w", place),
+                ("Top.other/braces/constraint[0]", place),
+                ("Top.other/braces/constraint[1]", "Top.other.w"),
+            ],
+        );
+    }
+}
+
+/// Of two groups of one sub, each names only the constraints that count for
+/// it: one given the same failed read by an objective alone names none, and
+/// one no line of which reads what failed is not blocked.
+#[test]
+fn a_constraint_that_counts_for_another_group_is_not_named() {
+    let at_bad = || BlockedAt::AtWriter(steps("Top.bad.w"));
+    for (lines, w) in [
+        (
+            "constraint v <= self.bad.w  constraint w <= 7mm  maximize self.bad.w * w",
+            blocked(at_bad(), Vec::new()),
+        ),
+        (
+            "constraint v <= self.bad.w  constraint w == 7mm",
+            HostAnswer::Value(mm(7.0)),
+        ),
+    ] {
+        assert_answers(
+            &format!("structure def Top {{ {BAD}  sub other : TwoA {{ {lines} }} }}"),
+            &["Top.bad.w", "Top.other.w", "Top.other.v"],
+            &[
+                ("Top.other.v", blocked(at_bad(), vec![c(0)])),
+                ("Top.other.w", w),
+            ],
+        );
+    }
+}
+
+/// An outer solve that answers such an inner failure (C4) names both below its
+/// own instance: the place, which the inner one names below its writer, and
+/// the constraints, which it names below itself.
+#[test]
+fn an_outer_solve_names_the_inner_failure_below_its_own_instance() {
+    assert_answers(
+        &format!(
+            "structure def Mid {{ {BAD}  {OTHER}  param y : Length = auto  constraint y <= \
+             self.other.w  maximize y }}\n\
+             structure def Top {{ sub m : Mid }}"
+        ),
+        &["Top.m.bad.w", "Top.m.other.w", "Top.m.y"],
+        &[
+            (
+                "Top.m.y",
+                blocked(
+                    BlockedAt::Below(steps("Mid.bad.w")),
+                    vec![[steps("Mid.other"), c(0)].concat()],
+                ),
+            ),
+            (
+                "Top.m.other.w",
+                blocked(BlockedAt::AtWriter(steps("Mid.bad.w")), vec![c(0)]),
+            ),
+        ],
+    );
 }
