@@ -16,8 +16,8 @@ use super::InitialStress3;
 /// 4 vertices followed by 6 edge-midpoint nodes in the
 /// [`crate::elements::tet_p2::EDGES`] order.
 ///
-/// The returned matrix shares the row-major `(3·node_idx + axis)` DOF layout of
-/// [`ElementStiffness`], so it can be fed into
+/// The returned [`ElementStiffness`] is row-major with DOF stride 3
+/// (`3·node_idx + axis`), so it can be fed into
 /// [`crate::assemble_stiffness`] alongside the P2 elastic `K_e`
 /// without any repacking.
 ///
@@ -122,7 +122,7 @@ pub fn geometric_element_stiffness_tet_p2(
                 for alpha in 0..3 {
                     let row = 3 * a + alpha;
                     let col = 3 * b + alpha;
-                    k_g.data[row * N_DOFS + col] += coef;
+                    k_g.add(row, col, coef);
                 }
             }
         }

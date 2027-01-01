@@ -243,15 +243,11 @@ pub(crate) fn element_stiffness_generic_with_d_global<E: ReferenceElement>(
         }
     }
 
-    // Mirror upper triangle into lower triangle. Direct `data` access
-    // because `ElementStiffness::data` is `pub` and we need a true store
-    // (not an `add`) — copying after the q-point sum is finished is an
-    // O(n_dofs²) tail with no inner-loop work, dominated by the BᵀDB
-    // accumulation above.
+    // The lower triangle is a copy of the upper, so `K_e` is bit-for-bit symmetric.
     for a in 0..n_dofs {
         for b in (a + 1)..n_dofs {
-            let v = k_e.data[a * n_dofs + b];
-            k_e.data[b * n_dofs + a] = v;
+            let v = k_e.get(a, b);
+            k_e.set(b, a, v);
         }
     }
 

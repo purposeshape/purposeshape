@@ -529,9 +529,9 @@ fn solve_active_pass(
     for &node in fixed_nodes {
         if !connected[node] {
             let mut ground = ElementStiffness::zeros(3);
-            ground.data[0] = GROUNDING_DIAGONAL; // (0, 0)
-            ground.data[4] = GROUNDING_DIAGONAL; // (1, 1)
-            ground.data[8] = GROUNDING_DIAGONAL; // (2, 2)
+            for axis in 0..3 {
+                ground.set(axis, axis, GROUNDING_DIAGONAL);
+            }
             conns.push(vec![node]);
             k_mats.push(ground);
         }

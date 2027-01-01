@@ -274,14 +274,11 @@ fn condense_bubble(k: &[[f64; NU_ELEM]; NU_ELEM]) -> [[f64; NDOF_ELEM]; NDOF_ELE
     k_loc
 }
 
-/// Pack an 18×18 element matrix into an [`ElementStiffness`], row-major
-/// (`data[i * 18 + j] = k[i][j]`). A bit-exact copy: no arithmetic touches the
+/// Pack an 18×18 element matrix into an [`ElementStiffness`], whose entry
+/// `(i, j)` is `k[i][j]`. A bit-exact copy: no arithmetic touches the
 /// entries, so signed zeros survive.
 fn pack_element_stiffness(k: &[[f64; NDOF_ELEM]; NDOF_ELEM]) -> ElementStiffness {
-    ElementStiffness {
-        n_dofs: NDOF_ELEM,
-        data: k.iter().flatten().copied().collect(),
-    }
+    ElementStiffness::from_row_major(NDOF_ELEM, k.iter().flatten().copied().collect())
 }
 
 /// Rotate a local-frame 18×18 shell element matrix into the global frame:

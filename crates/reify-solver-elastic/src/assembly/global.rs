@@ -77,9 +77,9 @@ impl<'a> AssemblyElement<'a> {
             "AssemblyElement {{ id: {} }} has empty connectivity \
              (k_e.n_dofs = {}); cannot derive dofs_per_node from zero nodes",
             id,
-            k_e.n_dofs,
+            k_e.n_dofs(),
         );
-        let remainder = k_e.n_dofs % n_local;
+        let remainder = k_e.n_dofs() % n_local;
         assert!(
             remainder == 0,
             "AssemblyElement {{ id: {} }} has connectivity.len() = {} \
@@ -88,7 +88,7 @@ impl<'a> AssemblyElement<'a> {
              connectivity.len() so the per-element dofs_per_node is an integer",
             id,
             n_local,
-            k_e.n_dofs,
+            k_e.n_dofs(),
             remainder,
         );
         let element = Self {
@@ -104,7 +104,7 @@ impl<'a> AssemblyElement<'a> {
              must emit at least one DOF per node",
             id,
             n_local,
-            k_e.n_dofs,
+            k_e.n_dofs(),
             dofs_per_node,
         );
         element
@@ -117,7 +117,7 @@ impl<'a> AssemblyElement<'a> {
 
     /// `d_e = k_e.n_dofs / connectivity.len()`, the element's DOF stride.
     fn dofs_per_node(&self) -> usize {
-        self.k_e.n_dofs / self.connectivity.len()
+        self.k_e.n_dofs() / self.connectivity.len()
     }
 }
 

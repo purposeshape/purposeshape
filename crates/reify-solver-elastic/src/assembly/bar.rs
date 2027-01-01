@@ -49,8 +49,8 @@ pub(crate) const MIN_BAR_LENGTH: f64 = 1.0e-30;
 ///
 /// # DOF layout
 ///
-/// `dof = 3 * node_idx + axis`, matching [`ElementStiffness`]'s `3·node+axis`
-/// convention. Node 0 → DOFs 0–2, node 1 → DOFs 3–5.
+/// The returned [`ElementStiffness`] is row-major with DOF stride 3:
+/// `dof = 3 * node_idx + axis`. Node 0 → DOFs 0–2, node 1 → DOFs 3–5.
 ///
 /// # Panics
 ///
@@ -100,7 +100,7 @@ pub fn element_stiffness_bar_p1(
                 for j in 0..3usize {
                     let row = 3 * a + i;
                     let col = 3 * b + j;
-                    ke.data[row * 6 + col] = sign * k * c[i] * c[j];
+                    ke.set(row, col, sign * k * c[i] * c[j]);
                 }
             }
         }

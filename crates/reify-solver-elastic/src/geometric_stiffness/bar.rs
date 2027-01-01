@@ -32,8 +32,8 @@ use crate::assembly::bar::MIN_BAR_LENGTH;
 ///
 /// # DOF layout
 ///
-/// `dof = 3 * node_idx + axis`, matching [`ElementStiffness`]'s `3·node+axis`
-/// convention. Node 0 → DOFs 0–2, node 1 → DOFs 3–5.
+/// The returned [`ElementStiffness`] is row-major with DOF stride 3:
+/// `dof = 3 * node_idx + axis`. Node 0 → DOFs 0–2, node 1 → DOFs 3–5.
 ///
 /// # Panics
 ///
@@ -85,7 +85,7 @@ pub fn geometric_element_stiffness_bar_p1(
                 for (j, &t_val) in t_row.iter().enumerate() {
                     let row = 3 * a + i;
                     let col = 3 * b + j;
-                    kg.data[row * 6 + col] = sign * scale * t_val;
+                    kg.set(row, col, sign * scale * t_val);
                 }
             }
         }
@@ -108,9 +108,11 @@ pub fn bar_tangent_stiffness(
 ) -> ElementStiffness {
     let ke = element_stiffness_bar_p1(phys_nodes, section);
     let kg = geometric_element_stiffness_bar_p1(phys_nodes, axial_force);
-    let mut kt = ElementStiffness::zeros(6);
-    for i in 0..36 {
-        kt.data[i] = ke.data[i] + kg.data[i];
+    let mut kt = ke;
+    for i in 0..6 {
+        for j in 0..6 {
+            kt.add(i, j, kg.get(i, j));
+        }
     }
     kt
 }

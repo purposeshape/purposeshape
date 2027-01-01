@@ -10,8 +10,8 @@
 //! (`crate::element_stiffness` at `ElementOrder::P2`) in the modal eigenproblem
 //! `K φ = λ M φ`.
 //!
-//! The element matrix shares the row-major `(3·node + axis)` DOF layout of
-//! [`crate::assembly::ElementStiffness`] (here 30 DOFs = 10 nodes × 3 axes), so
+//! The element matrix is a row-major [`crate::assembly::ElementStiffness`] with
+//! DOF stride 3 (`3·node + axis`; 30 DOFs = 10 nodes × 3 axes), so
 //! the global mass matrix `M` is assembled by handing each element `M_e` to the
 //! existing [`crate::assemble_stiffness`] scatter primitive — the
 //! assembler is agnostic to `K` vs `K_g` vs `M`.
@@ -99,8 +99,8 @@ fn shape_monomials(node: usize) -> [(f64, [usize; 4]); 2] {
 /// nodes for [`EDGES`]`[0..=5]` — the same convention as
 /// [`crate::element_stiffness`] at `ElementOrder::P2` and `promote_tets_to_p2`.
 ///
-/// The returned matrix shares the row-major `(3·node_idx + axis)` layout of
-/// [`ElementStiffness`] (30 DOFs = 10 nodes × 3 axes), so it can be fed into
+/// The returned [`ElementStiffness`] is row-major with DOF stride 3
+/// (`3·node_idx + axis`; 30 DOFs = 10 nodes × 3 axes), so it can be fed into
 /// [`crate::assemble_stiffness`] without repacking (the assembler treats
 /// `k_e` opaquely — K vs K_g vs M).
 ///
@@ -182,7 +182,7 @@ pub fn consistent_element_mass_tet_p2(
             for alpha in 0..3 {
                 let row = 3 * a + alpha;
                 let col = 3 * b + alpha;
-                m_e.data[row * N_DOFS + col] += coef;
+                m_e.add(row, col, coef);
             }
         }
     }

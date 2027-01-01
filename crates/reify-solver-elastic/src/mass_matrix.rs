@@ -6,8 +6,8 @@
 //! shell mass kernels and the row-sum-lumped variant are out of scope for
 //! this task.
 //!
-//! The element matrix shares the row-major `(3·node + axis)` DOF layout of
-//! [`crate::assembly::ElementStiffness`], so the global mass matrix `M` is
+//! The element matrix is a row-major [`crate::assembly::ElementStiffness`] with
+//! DOF stride 3 (`3·node + axis`), so the global mass matrix `M` is
 //! assembled by handing each element `M_e` to the existing
 //! [`crate::assemble_stiffness`] scatter primitive — no new
 //! global-API surface needed (the assembler is agnostic to `K` vs `K_g`
@@ -24,8 +24,8 @@ use crate::math::MIN_JACOBIAN_DET;
 /// ordering `(0,0,0), (1,0,0), (0,1,0), (0,0,1)` — same convention as
 /// [`crate::element_stiffness_p1`] and [`crate::geometric_element_stiffness_tet_p1`].
 ///
-/// The returned matrix shares the row-major `(3·node_idx + axis)` layout of
-/// [`ElementStiffness`], so it can be fed into [`crate::assemble_stiffness`]
+/// The returned [`ElementStiffness`] is row-major with DOF stride 3
+/// (`3·node_idx + axis`), so it can be fed into [`crate::assemble_stiffness`]
 /// without any repacking (the assembler treats `k_e` opaquely — K vs K_g vs M).
 ///
 /// # Formula
@@ -125,7 +125,7 @@ pub fn consistent_element_mass_tet_p1(
             for alpha in 0..3 {
                 let row = 3 * a + alpha;
                 let col = 3 * b + alpha;
-                m_e.data[row * N_DOFS + col] += coef;
+                m_e.add(row, col, coef);
             }
         }
     }

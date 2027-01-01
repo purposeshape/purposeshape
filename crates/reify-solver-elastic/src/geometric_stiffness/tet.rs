@@ -44,8 +44,8 @@ fn inverse_transpose_3x3(m: &[[f64; 3]; 3], det: f64) -> [[f64; 3]; 3] {
 /// ordering `(0,0,0), (1,0,0), (0,1,0), (0,0,1)` — same convention as
 /// [`crate::element_stiffness_p1`].
 ///
-/// The returned matrix shares the row-major `(3·node_idx + axis)` layout of
-/// [`ElementStiffness`], so it can be fed into
+/// The returned [`ElementStiffness`] is row-major with DOF stride 3
+/// (`3·node_idx + axis`), so it can be fed into
 /// [`crate::assemble_stiffness`] without any repacking.
 ///
 /// # Formula
@@ -148,7 +148,7 @@ pub fn geometric_element_stiffness_tet_p1(
             for alpha in 0..3 {
                 let row = 3 * a + alpha;
                 let col = 3 * b + alpha;
-                k_g.data[row * N_DOFS + col] += coef;
+                k_g.add(row, col, coef);
             }
         }
     }

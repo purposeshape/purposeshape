@@ -100,7 +100,7 @@ pub(crate) fn element_stiffness_membrane_cst_with_frame(
     let mut ke = ElementStiffness::zeros(9);
     for i in 0..9 {
         for j in 0..9 {
-            ke.data[i * 9 + j] = 0.5 * (k_glob[i][j] + k_glob[j][i]);
+            ke.set(i, j, 0.5 * (k_glob[i][j] + k_glob[j][i]));
         }
     }
     ke

@@ -67,9 +67,9 @@ impl MembranePrestress {
 /// membrane under an in-plane prestress resultant.
 ///
 /// `nodes` are the three physical vertex positions in global coordinates.
-/// `prestress` is the in-plane stress resultant `S` (local frame). Returns an
-/// [`ElementStiffness`] with `n_dofs = 9`, row-major, sharing the `3·node +
-/// axis` DOF layout of [`ElementStiffness`].
+/// `prestress` is the in-plane stress resultant `S` (local frame). Returns a
+/// row-major [`ElementStiffness`] with `n_dofs = 9` and DOF stride 3
+/// (`3·node + axis`).
 #[allow(clippy::needless_range_loop)]
 pub fn geometric_element_stiffness_membrane_cst(
     nodes: &[[f64; 3]; 3],
@@ -145,7 +145,7 @@ fn geometric_element_stiffness_membrane_cst_with_frame(
     let mut kg = ElementStiffness::zeros(9);
     for i in 0..9 {
         for j in 0..9 {
-            kg.data[i * 9 + j] = k_glob[i][j];
+            kg.set(i, j, k_glob[i][j]);
         }
     }
     kg
@@ -183,9 +183,11 @@ pub fn membrane_tangent_stiffness(
     let dn = shell_kinematics(nodes, &frame).dn;
     let ke = element_stiffness_membrane_cst_with_frame(&frame, &dn, thickness, material);
     let kg = geometric_element_stiffness_membrane_cst_with_frame(&frame, &dn, prestress);
-    let mut kt = ElementStiffness::zeros(9);
-    for i in 0..81 {
-        kt.data[i] = ke.data[i] + kg.data[i];
+    let mut kt = ke;
+    for i in 0..9 {
+        for j in 0..9 {
+            kt.add(i, j, kg.get(i, j));
+        }
     }
     kt
 }
