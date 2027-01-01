@@ -44,8 +44,9 @@ pub(crate) const NX_MAX: usize = 120;
 ///   static box at this ceiling takes ~21 s wall (~15 s CPU, ≈1.5× the
 ///   budget); a three-point P2 modal plate takes ~9 s wall (~6 s CPU);
 /// - 60k and 100k roughly double and quadruple that static time;
-/// - these are Jacobi-CG timings, and a static solve now factors directly at
-///   this size; re-measuring the ceiling on the Direct tier is owned by #13219.
+/// - these are Jacobi-CG timings, and a static solve of this size now factors
+///   directly or iterates under AMG, whichever its predicted work allows;
+///   re-measuring the ceiling on the tiers of today is owned by #13219.
 ///
 /// A static solve is bit-identical across `threads` at any size, and modal
 /// assembly is always deterministic.

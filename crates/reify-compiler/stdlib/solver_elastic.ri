@@ -205,24 +205,25 @@ enum QoIDescriptor {}
 //                            E_FEA_CG_CAP_EXHAUSTED: the unconverged iterate
 //                            is never returned as a result. A direct solve has
 //                            no iterations, so the cap does not apply to it.
-//                            Default 20000, from the measured Jacobi-PCG needs
-//                            at cg_tolerance 1e-6:
-//                              1000×100×100 mm cantilever, 2,562 DOFs: 718;
+//                            Default 20000, far above what the iterative tier
+//                            needs at cg_tolerance 1e-6, as measured:
+//                              1000×100×100 mm cantilever, 2,562 DOFs: 1
+//                                (up to 4,000 DOFs the preconditioner is
+//                                exact);
 //                              its 120×2×12 uniform refinement,
-//                                14,157 DOFs: 1,506;
-//                              800×500×12 mm plate, 5,082 DOFs: 6,188;
-//                              1000×1000×10 mm thin plate, 5,082 DOFs: 10,640;
-//                              realized plate-with-hole, 91k–229k DOFs:
-//                                4,330–8,319.
-//                            20000 is ≥1.9× the worst of these; a cap of 1000
-//                            or 2000 fails the thin plates. The cap is fixed
-//                            rather than scaled with the DOF count: the two
-//                            5,082-DOF plates need 6,188 and 10,640 because
-//                            element aspect ratio, not DOF count, drives the
-//                            iteration count, so a sqrt(DOF) rule fitted to
-//                            the realized meshes fails the thin plates. A cap
-//                            costs nothing on a converging solve; it bounds
-//                            only the time to failure.
+//                                14,157 DOFs: 46;
+//                              800×500×12 mm plate, 5,082 DOFs: 113, and
+//                                42 on a 193,116-DOF grid;
+//                              1000×1000×10 mm thin plate, 5,082 DOFs: 15;
+//                              realized plate-with-hole, 91k–272k DOFs:
+//                                23–33.
+//                            The shell route is why the default stays so
+//                            generous: its conjugate gradients have only a
+//                            diagonal (Jacobi) preconditioner, under which
+//                            the thin plate above, in solid elements, took
+//                            10,640 iterations. A cap costs nothing on a
+//                            converging solve; it bounds only the time to
+//                            failure.
 //   cg_tolerance           — how exactly the linear system must be solved,
 //                            as a relative residual. Conjugate gradients stop
 //                            when the recurrence residual ‖r‖/‖f‖ falls below
@@ -342,16 +343,19 @@ enum QoIDescriptor {}
 //                            PRD §"DWR future-proofing".
 //   linear_solver          — what solves the assembled system on the solid
 //                            route. `Auto` (default) picks Direct iff the
-//                            predicted Cholesky factor fits the engine's
-//                            2 GiB budget, else the iterative tier. `Direct`
-//                            requests the factorisation up to the engine's
-//                            8 GiB ceiling and fails beyond it. `Iterative`
-//                            requests preconditioned CG. The result carries an
-//                            info diagnostic naming the solver used and why.
-//                            The shell route always runs conjugate gradients.
-//                            A part no support holds is reported before the
-//                            solve; a mechanism inside a held part (two blocks
-//                            meeting at one edge, say) is not detected there.
+//                            predicted Cholesky factor and the work of
+//                            computing it fit the engine's budgets (2 GiB and
+//                            1e9 floating-point operations), else the
+//                            iterative tier. `Direct` requests the
+//                            factorisation up to the engine's 8 GiB ceiling
+//                            and fails beyond it. `Iterative` requests
+//                            multigrid-preconditioned CG. The result carries
+//                            an info diagnostic naming the solver used and
+//                            why. The shell route always runs conjugate
+//                            gradients. A part no support holds is reported
+//                            before the solve; a mechanism inside a held part
+//                            (two blocks meeting at one edge, say) is not
+//                            detected there.
 //                            See the `LinearSolver` enum doc.
 structure def ElasticOptions {
     param element_order : ElementOrder = ElementOrder.P1
