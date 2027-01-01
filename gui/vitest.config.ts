@@ -9,8 +9,8 @@ import {
 } from './vitest-project-partition';
 import { STARVATION_TIMEOUTS, verifyLanePool } from './vitest-verify-lane';
 
-// Test files that may share a reused fork worker's module graph; every other
-// test file gets a fresh module graph (task 7642, see
+// Test files that may run in a reused fork worker, sharing its module graph and
+// document; every other test file gets a fork of its own (task 7642, see
 // docs/notes/gui-vitest-shared-workers.md).
 const SHARED_MODULE_TEST_FILES = listSharedModuleTestFiles(
   fileURLToPath(new URL('.', import.meta.url)),
@@ -21,7 +21,7 @@ const sharedModulesProject: TestProjectInlineConfiguration = {
   test: {
     name: SHARED_MODULES_PROJECT,
     include: SHARED_MODULE_TEST_FILES,
-    poolOptions: { forks: { isolate: false } },
+    isolate: false,
   },
 };
 
@@ -30,7 +30,7 @@ const freshModulesProject: TestProjectInlineConfiguration = {
   test: {
     name: FRESH_MODULES_PROJECT,
     exclude: SHARED_MODULE_TEST_FILES,
-    poolOptions: { forks: { isolate: true } },
+    isolate: true,
   },
 };
 
@@ -73,10 +73,7 @@ export default defineConfig({
     // off leaves that as the only registration (task 7642).
     env: { STL_SKIP_AUTO_CLEANUP: 'true' },
     exclude: NON_GUI_TEST_DIRECTORIES.map((directory) => `${directory}/**`),
-    // Fork workers are reused across test files (isolate: false); whether a
-    // file also gets a fresh module graph is decided per project below (task
-    // 7642, see docs/notes/gui-vitest-shared-workers.md).
-    poolOptions: { forks: { isolate: false } },
+    // Each project sets its own `isolate`: see docs/notes/gui-vitest-shared-workers.md.
     projects:
       SHARED_MODULE_TEST_FILES.length === 0
         ? [freshModulesProject]

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createRoot } from 'solid-js';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 import type { DiagnosticInfo } from '../types';
 
 vi.mock('../bridge', async () => (await import('./engineStoreBridgeMockFactory')).engineStoreBridgeMock());
@@ -49,7 +50,7 @@ describe('engineStore tessellationDiagnostics', () => {
 
       mockOnTessellationDiagnostics.mockImplementation(async (cb) => {
         tessCb = cb as (diags: DiagnosticInfo[]) => void;
-        return vi.fn();
+        return vi.fn<UnlistenFn>();
       });
 
       const store = createEngineStore();
@@ -110,7 +111,7 @@ describe('engineStore compileDiagnostics', () => {
 
       mockOnCompileDiagnostics.mockImplementation(async (cb) => {
         compileCb = cb as (diags: DiagnosticInfo[]) => void;
-        return vi.fn();
+        return vi.fn<UnlistenFn>();
       });
 
       const store = createEngineStore();

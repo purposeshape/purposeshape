@@ -103,7 +103,7 @@ function sendTurn(store: ClaudeStore, text: string): string {
   return sentTurnIds.get(store)!.at(-1)!;
 }
 
-function makeStore(overrides?: { onSend?: ReturnType<typeof vi.fn>; onAbort?: ReturnType<typeof vi.fn> }) {
+function makeStore(overrides?: Partial<Pick<ClaudeStoreOptions, 'onSend' | 'onAbort'>>) {
   return createRecordingStore({
     onSend: overrides?.onSend ?? vi.fn(),
     onAbort: overrides?.onAbort ?? vi.fn(),

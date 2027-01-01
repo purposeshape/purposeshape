@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createRoot, createComputed } from 'solid-js';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 import type {
   MeshData,
   ValueData,
@@ -586,9 +587,9 @@ describe('engineStore', () => {
       let meshRemovedCb: ((entityPath: string) => void) | undefined;
       let valueRemovedCb: ((cellId: string) => void) | undefined;
       let constraintRemovedCb: ((nodeId: string) => void) | undefined;
-      mockOnMeshRemoved.mockImplementation(async (cb) => { meshRemovedCb = cb; return vi.fn(); });
-      mockOnValueRemoved.mockImplementation(async (cb) => { valueRemovedCb = cb; return vi.fn(); });
-      mockOnConstraintRemoved.mockImplementation(async (cb) => { constraintRemovedCb = cb; return vi.fn(); });
+      mockOnMeshRemoved.mockImplementation(async (cb) => { meshRemovedCb = cb; return vi.fn<UnlistenFn>(); });
+      mockOnValueRemoved.mockImplementation(async (cb) => { valueRemovedCb = cb; return vi.fn<UnlistenFn>(); });
+      mockOnConstraintRemoved.mockImplementation(async (cb) => { constraintRemovedCb = cb; return vi.fn<UnlistenFn>(); });
 
       const store = createEngineStore({ onEntityRemoved: spy });
       await store.subscribeToEvents();

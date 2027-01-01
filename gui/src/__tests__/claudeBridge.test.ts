@@ -10,7 +10,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
   claudeSendMessage,
   claudeAbort,
@@ -34,10 +34,10 @@ function captureListener(eventName: string) {
     if (name === eventName) {
       captured = handler as (event: { payload: unknown }) => void;
     }
-    return vi.fn();
+    return vi.fn<UnlistenFn>();
   });
   return {
-    async setup(handler: ReturnType<typeof vi.fn>) {
+    async setup(handler: Parameters<typeof subscribeToClaudeEvents>[0]) {
       await subscribeToClaudeEvents(handler);
       if (!captured) {
         throw new Error(
@@ -1238,7 +1238,7 @@ describe('subscribeToSidecarCrashed', () => {
     let capturedListener: ((event: { payload: unknown }) => void) | undefined;
     mockListen.mockImplementation(async (_name, handler) => {
       capturedListener = handler as (event: { payload: unknown }) => void;
-      return vi.fn();
+      return vi.fn<UnlistenFn>();
     });
     const handler = vi.fn();
     await subscribeToSidecarCrashed(handler);
@@ -1251,7 +1251,7 @@ describe('subscribeToSidecarCrashed', () => {
     let capturedListener: ((event: { payload: unknown }) => void) | undefined;
     mockListen.mockImplementation(async (_name, handler) => {
       capturedListener = handler as (event: { payload: unknown }) => void;
-      return vi.fn();
+      return vi.fn<UnlistenFn>();
     });
     const handler = vi.fn();
     await subscribeToSidecarCrashed(handler);
@@ -1268,7 +1268,7 @@ describe('subscribeToSidecarCrashed', () => {
     let capturedListener: ((event: { payload: unknown }) => void) | undefined;
     mockListen.mockImplementation(async (_name, handler) => {
       capturedListener = handler as (event: { payload: unknown }) => void;
-      return vi.fn();
+      return vi.fn<UnlistenFn>();
     });
     const handler = vi.fn();
     await subscribeToSidecarCrashed(handler);

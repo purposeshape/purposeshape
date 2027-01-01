@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { render, screen, fireEvent } from '@solidjs/testing-library';
 import { createSignal } from 'solid-js';
-import { PropertyEditor } from '../panels/PropertyEditor';
+import { PropertyEditor, type PropertyEditorProps } from '../panels/PropertyEditor';
 import type { UnitLadderMap, ValueData } from '../types';
 import { loadUnitPreference, saveUnitPreference } from '../stores/unitPreferences';
 import { BASE_UNIT_LABELS, buildQuantityRe, NUMBER_RE } from '../stores/unitLadder';
@@ -1519,7 +1519,7 @@ describe('PropertyEditor gates input on the DECLARED dimension (task #6962)', ()
 describe('PropertyEditor data-invalid recovery', () => {
   const values = EDITABLE_C1;
   let input: HTMLInputElement;
-  let onSetParam: ReturnType<typeof vi.fn>;
+  let onSetParam: Mock<PropertyEditorProps['onSetParameter']>;
 
   beforeEach(() => {
     onSetParam = vi.fn();

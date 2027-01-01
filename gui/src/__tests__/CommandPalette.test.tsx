@@ -1,8 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@solidjs/testing-library';
 import type { DocumentSymbol } from '../editor/lspClient';
 import type { PaletteCommand } from '../hooks/useKeyboardShortcuts';
-import { CommandPalette } from '../components/CommandPalette';
+import { CommandPalette, type CommandPaletteProps } from '../components/CommandPalette';
 
 // ── Test fixtures ─────────────────────────────────────────────────────────────
 
@@ -31,14 +31,14 @@ const MOCK_SYMBOLS: DocumentSymbol[] = [
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 describe('CommandPalette', () => {
-  let runCommand: ReturnType<typeof vi.fn>;
-  let fetchSymbols: ReturnType<typeof vi.fn>;
-  let onJumpToLocation: ReturnType<typeof vi.fn>;
-  let onClose: ReturnType<typeof vi.fn>;
+  let runCommand: Mock<CommandPaletteProps['runCommand']>;
+  let fetchSymbols: Mock<CommandPaletteProps['fetchSymbols']>;
+  let onJumpToLocation: Mock<CommandPaletteProps['onJumpToLocation']>;
+  let onClose: Mock<CommandPaletteProps['onClose']>;
 
   beforeEach(() => {
     runCommand = vi.fn();
-    fetchSymbols = vi.fn().mockResolvedValue(MOCK_SYMBOLS);
+    fetchSymbols = vi.fn<CommandPaletteProps['fetchSymbols']>().mockResolvedValue(MOCK_SYMBOLS);
     onJumpToLocation = vi.fn();
     onClose = vi.fn();
   });
