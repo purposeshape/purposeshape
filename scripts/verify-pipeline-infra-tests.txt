@@ -1766,6 +1766,8 @@ tests/infra/test_narrow_merge_gate_policy.py      tests/infra/test_narrow_merge_
 tests/infra/test_narrow_merge_gate_policy.sh      tests/infra/test_narrow_merge_gate_policy.sh
 tests/infra/test_verify_narrow_merge_gate.py      tests/infra/test_verify_narrow_merge_gate.sh
 tests/infra/test_verify_narrow_merge_gate.sh      tests/infra/test_verify_narrow_merge_gate.sh
+# Task 6077: the docs-reader census and its exemption table, which test_narrow_merge_gate_policy.py imports.
+tests/infra/docs_reader_census.py       tests/infra/test_narrow_merge_gate_policy.sh
 # Task 11729: the shared infra-map parser both narrow-merge-gate members import, and the clone harness
 # test_verify_narrow_merge_gate.py runs in (scope_record_harness.py imports the other three).
 tests/infra/infra_test_map.py           tests/infra/test_narrow_merge_gate_policy.sh
