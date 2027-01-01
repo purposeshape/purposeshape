@@ -12,6 +12,7 @@ mod cli_check_connect_undeclared_member;
 mod cli_check_decl_passes_geometry_alias;
 mod cli_check_driver_parity;
 mod cli_check_fn_body_module_units;
+mod cli_check_forall_block_over_list_value;
 mod cli_check_forall_block_over_set;
 mod cli_check_geometry_slot_args;
 mod cli_check_import_units;
