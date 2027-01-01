@@ -1,0 +1,58 @@
+// How far does a gantry rail bend under its print head?
+//
+// The rail is a 1 m cantilever, clamped at x = 0, and the head weighs on it
+// wherever it stands. A `PointForce` puts that weight at a coordinate:
+//
+//   at     — where it acts, a point of the body. A point farther from the body
+//            than one mesh element is an error, not a silent snap.
+//   force  — the force itself, a vector in newtons.
+//   radius — the patch it is spread over. With the default 0mm it loads one
+//            mesh node, and the peak stress there grows without bound as the
+//            mesh is refined, so give it the size of the real contact.
+//
+// Move `head` along the rail to see the deflection change. Beam theory says it
+// grows as head² · (3 · length − head), so a head at mid-span bends the rail
+// 0.3125 times as far as one at the free end, which `ratio` shows.
+//
+// The rail is solid: `solve_elastic_static` with three lengths solves a box.
+//
+// Run it with `reify eval examples/fea/gantry_head_force.ri`.
+
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure GantryHeadForce {
+    param length : Length = 1000mm
+    param width  : Length = 50mm
+    param height : Length = 50mm
+
+    // Where the head stands, measured from the clamped end.
+    param head : Length = 500mm
+
+    let rail     = box(length, width, height)
+    let material = Steel_AISI_1045()
+    let clamp    = FixedSupport(target: face(rail, "root"))
+    let weight   = vec3(0N, 0N, -75N)
+    let options  = ElasticOptions(deterministic: true, shell_force: ShellForce.Off)
+
+    let head_load = PointForce(
+        at: point3(head, width / 2, height / 2), force: weight, radius: 10mm
+    )
+    let end_load = PointForce(
+        at: point3(length, width / 2, height / 2), force: weight, radius: 10mm
+    )
+
+    let at_head = solve_elastic_static(
+        material, length, width, height, [head_load], [clamp], options
+    )
+    let at_end = solve_elastic_static(
+        material, length, width, height, [end_load], [clamp], options
+    )
+
+    // The largest displacement anywhere on the rail, which is at its free end.
+    let deflection_at_head = max(at_head.displacement)
+    let deflection_at_end  = max(at_end.displacement)
+    let ratio              = deflection_at_head / deflection_at_end
+}

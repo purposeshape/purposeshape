@@ -536,3 +536,22 @@ normative text in §4–§10 is edited in place.
   (`docs/prds/v0_6/meshing-service.md`) and #8270 (fidelity milestone). The adaptive-boundary-fidelity
   row now records the outcome: G6 not established; gated on #8270. The §8 fidelity bullet cites #8270.
   The Status cells of the new rows are left as "—", because task status is not cited here.
+
+### 2027-01-01 — β as built (#8253)
+
+Each item names the section it amends; none changes a D1–D13 decision.
+
+- **§6 BT1, §11 §6 header.** A dimensionless or wrong-dimension `force` is a compile-time
+  `ArgTypeMismatch` (ctor conformance), so BT1's dimension row is observed at compile, and so will γ's
+  `mass` be. The decoder keeps `DimensionedArgRejected` as a backstop. The solve-boundary rows are the
+  negative radius and the omitted `at` and `force`.
+- **§5 C6, §11 §8 / C6.** Buckling's refusal is one row of the shared load decoder's support matrix
+  (`stdlib_inputs/loads.rs::honoured_kind`), which #5802 and #5797 built, so its message is that decoder's:
+  `unsupported kind 'PointForce' on the buckling column; honouring it there is owned by #7081`.
+- **§5 C4.** `SolveBoundary` also carries the legacy `tip_force` (I5) and the box-face `pressures`, so it
+  holds everything that acts on the body, and both adaptive problems hold it whole. That is I2's
+  structural half; the lanes still decline every coordinate kind until θ.
+- **§5 C9.** The radius-0 Info is coded `FeaPointSingularity`, one per solve, naming the radius-0 kinds
+  present, `PointSupport` included.
+- **§6 BT13.** It runs in crate (`elastic_static.rs`), where the patch, its weights and the assembled
+  forces are visible.
