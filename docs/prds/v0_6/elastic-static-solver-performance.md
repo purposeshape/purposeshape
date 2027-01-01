@@ -202,6 +202,53 @@ inflated by load and is quoted only where nothing better exists. "Factor size" b
   processes. faer under rayon: a different bit pattern per thread count. Across machines faer is not
   pinnable: `private-gemm-x86` dispatches AVX-512 vs AVX2 and GEMM blocking from cpuid at run time.
 
+- **P8 — the work budget's calibration (Q-I, BT17c)** [Amended 2027-01-01, γ #8376]. CPU seconds of
+  one thread in a release build, the minimum of three runs (two for B30 and the 600 mm plate's AMG run,
+  one for B35 and B41), at load average 78–191. *Direct* is an explicit Direct session's first solve:
+  numeric factorisation, substitution, residual check. Its symbolic analysis is listed apart, because
+  Auto runs it either way. *AMG* is an Iterative session's first solve: setup, iterations at 1e-6,
+  residual check. Every case is clamped at x = 0 and carries a transverse tip load of 1,000 N.
+
+  | Case | DOF | Flops | Factor | Analysis | Direct | AMG | Levels | Iterations |
+  |---|---|---|---|---|---|---|---|---|
+  | Smoke cantilever, 60×1×6 cells | 2,562 | 3.2e6 | 2.2 MiB | 0.003 | 0.006 | 0.017 | 1 | 1 |
+  | 2 m cantilever, 120×1×6 | 5,082 | 6.6e6 | 4.4 MiB | 0.009 | 0.015 | 0.045 | 2 | 19 |
+  | Plate 800×500×12 mm, 120×1×6 | 5,082 | 6.6e6 | 4.4 MiB | 0.011 | 0.013 | 0.275 | 2 | 113 |
+  | Plate 1000×1000×10 mm, 120×1×6 | 5,082 | 6.6e6 | 4.4 MiB | 0.007 | 0.013 | 0.149 | 2 | 15 |
+  | 1 m cantilever, 120×2×12 | 14,157 | 1.5e8 | 22 MiB | 0.029 | 0.050 | 0.465 | 2 | 46 |
+  | Cube B10 | 3,000 | 1.6e8 | 7.8 MiB | 0.005 | 0.022 | 0.036 | 1 | 1 |
+  | Cube B12 | 5,184 | 4.1e8 | 16 MiB | 0.012 | 0.053 | 0.069 | 2 | 14 |
+  | Cube B13 | 6,591 | 7.9e8 | 23 MiB | 0.016 | 0.075 | 0.087 | 2 | 14 |
+  | Cube B14 | 8,232 | 1.25e9 | 31 MiB | 0.024 | 0.120 | 0.129 | 2 | 14 |
+  | Cube B15 | 10,125 | 2.1e9 | 43 MiB | 0.028 | **0.192** | 0.160 | 2 | 14 |
+  | Plate 800×500×12 mm, 60×38×3 | 28,548 | 3.3e9 | 93 MiB | 0.112 | 0.410 | 2.79 | 3 | 77 |
+  | Cube B16 | 12,288 | 3.5e9 | 60 MiB | 0.041 | **0.310** | 0.253 | 2 | 14 |
+  | Cube B18 | 17,496 | 7.5e9 | 96 MiB | 0.073 | **0.625** | 0.354 | 2 | 14 |
+  | Cube B20 | 24,000 | 1.5e10 | 155 MiB | 0.097 | **1.28** | 0.532 | 2 | 14 |
+  | Plate with hole, 200 mm | 91,035 | 1.8e10 | 352 MiB | 0.610 | 2.19 | 4.30 | 3 | 23 |
+  | Plate with hole, 300 mm | 136,587 | 3.0e10 | 546 MiB | 0.807 | 3.01 | 6.58 | 3 | 25 |
+  | Plate with hole, 450 mm | 203,457 | 4.4e10 | 811 MiB | 1.45 | 5.34 | 13.2 | 3 | 33 |
+  | Plate 800×500×12 mm, 90×56×5 | 93,366 | 4.4e10 | 499 MiB | 0.472 | 4.36 | 10.1 | 3 | 68 |
+  | Plate with hole, 600 mm | 272,328 | 6.3e10 | 1.1 GiB | 2.36 | 8.25 | 19.2 | 3 | 33 |
+  | Cube B25 | 46,875 | 6.6e10 | 415 MiB | 0.254 | **5.39** | 1.25 | 3 | 16 |
+  | Cube B30 | 81,000 | 2.8e11 | 1.0 GiB | 0.454 | **20.4** | 2.26 | 3 | 16 |
+  | T1, 800×500×12 mm, 120×75×6 | 193,116 | 2.9e11 | 1.6 GiB | 1.10 | **28.1** | 17.8 | 3 | 42 |
+  | Cube B35 | 128,625 | 6.9e11 | 1.9 GiB | 0.855 | **58.4** | 3.94 | 4 | 16 |
+  | Cube B41 | 206,763 | 2.3e12 | 4.0 GiB | 1.68 | **162** | 6.48 | 4 | 16 |
+
+  Bold marks a case Direct loses. Cube B*n* has *n* nodes an edge. The plates with a hole are
+  *L* × 50 × 5 mm with an r = 5 mm hole, realized and meshed by the production path. They are
+  regenerated: the dumps of R1–R5 are lost, so these are not those meshes.
+
+  **The value is 1e9 flops.** Direct won every measured case at or under it, and the cheapest case it
+  lost needs 2.1e9. An earlier probe of the same systems had it lose B14 already (0.19 s against
+  0.16 s at 1.25e9), so the round value below that one was taken.
+
+  **What it costs.** Flops alone do not separate the families. On every plate up to 6.3e10 flops Direct
+  takes 0.15–0.51 of AMG's time, and the budget now sends those plates above 1e9 to AMG: the 600 mm plate
+  pays 19.2 s for 8.3 s. On the cubes the same budget saves 1.2–25 times from 2.1e9 flops up. Whether to
+  move the budget along that trade-off is #13326's.
+
 **G6 premise status.** Speed: established (P1–P3). Memory: established per family (P2, P3). Direct
 accuracy: established (P2). AMG iteration counts: established on the measured families only; a new
 family's count is recorded by the leaf that first runs it, never asserted from these numbers alone.
@@ -244,7 +291,7 @@ Assembly speed after ε, and what a load case costs: established (P6).
 | **S6** | **Assembly is node-owned and bit-identical at every thread count, and equal to today's Deterministic arm.** Each thread owns whole rows and sums each entry over the incident elements in element order — the order the `BTreeMap` arm uses today. `threads` sets assembly parallelism and never changes a bit. **`deterministic` is Q-H's path-independence**: it disables warm start, the only path-dependent input. Under Direct the intent is already satisfied by construction, so `deterministic: true` there raises no warning — unlike `max_iter`, whose intent cannot apply (S14). Bit-identical reuse (ζ, η, π's factor cache) is allowed under it. | Q-B's "bit-identical across `threads` values" cannot hold while `AssemblyMode::Parallel` sums in thread order; this keeps `threads` and `deterministic` honoured (INV-PD-1) rather than inert. gmsh already runs on one thread (meshing-service D-J), so Q-B's "gmsh" half has no remaining referent. |
 | **S7** | **Auto always runs the symbolic analysis**; the decision reads only the symbolic structure (`len_val` and Q-I's `predicted_flops`), the DOF count and the policy constants. | Exact and deterministic (no timing); costs 0.1–2 s on the plates, 14 s at 1.6M DOF (P2). |
 | **S8** | **Direct reports `iterations = 0` and `converged = true` only after its residual check passes**; a failed check is `SolveStop::ResidualAboveTolerance`, not a result. **A zero right-hand side** (`‖f‖ = 0`) on every tier returns `u = 0`, `true_rel_residual = 0`, converged, with no factorisation, setup or iteration. | A direct solve performs zero Krylov iterations — a true count, not a sentinel (INV-PD-2). The zero-RHS rule keeps today's `solve_cg` behaviour and avoids a NaN residual (`0/0`) on load-free cases and morph ticks. |
-| **S9** | **Cross-case reuse is keyed by the post-BC `K` itself** (a content hash of its pattern and value bits) plus the solve choice, not by a semantic signature. | Reuse is sound by construction (heuristic 10); cases differing in supports, material or mesh fall out naturally. The cost is one assembly per case: on T1's grid 1.3–1.8 CPU s with the element stiffness and the hash, against 30–31 for the analysis and factorisation it can save (P6). |
+| **S9** | **Cross-case reuse is keyed by the post-BC `K` itself** (a content hash of its pattern and value bits) plus the solve choice, not by a semantic signature. The hash also covers the near-nullspace, because an iterative session's hierarchy depends on it [Amended 2027-01-01, γ #8376]. | Reuse is sound by construction (heuristic 10); cases differing in supports, material or mesh fall out naturally. The cost is one assembly per case: on T1's grid 1.3–1.8 CPU s with the element stiffness and the hash, against 30–31 for the analysis and factorisation it can save (P6). |
 | **S10** | **No separate solver-version constant.** This **departs from the DECIDED list** ("a solver pipeline version joins `compose_engine_version_hash`"). It is verified redundant: `WORKSPACE_CRATE_COVERAGE`'s reify-solver-elastic row is `Hashed` and `engine_hash_closure.txt` pins `faer`, so every persisted Jacobi result misses once β lands. **Ratified: listed to Leo as "decided unless you object" on 2026-10-08; no objection.** | One home for "the engine changed" (heuristic 11). The policy constants live in hashed source too. If Leo prefers belt-and-braces, it is a one-line addition in β. |
 | **S11** | **One PCG loop.** `linear_solve::pcg` is generic over a `Preconditioner` trait with two implementations, `Jacobi` and `SmoothedAggregation`; γ re-expresses `solve_cg`'s body as that loop with `Jacobi`, keeping `solve_cg`'s signature, panics, zero-RHS early return and `CgIterationControl` contract. | Heuristic 11 (one CG) and 3 (the preconditioner is one axis). Shell, membrane and tensegrity stay on `solve_cg` (D-4) and change only at round-off; none of their tests pins a value tighter than 1e-9 against a constant or an exact CG count. |
 | **S12** | **Orphan admission is by memory (Q-E).** A factorisation that finds an orphan in flight proceeds alongside it iff the orphan's predicted bytes plus its own ≤ `direct_ceiling`, **and then runs undetached** (inline, cancel at phase boundaries); otherwise it waits (`AwaitOrphan`, cancellable) until the orphan finishes. Hence there is never more than one orphan. The strategy never reads ledger state. | Leo's reading of E′, made concrete; the factorisations in flight stay within the ceiling (what a sweep keeps is outside it, C10); bits never depend on timing (Q-B). |
@@ -261,12 +308,12 @@ Assembly speed after ε, and what a load case costs: established (P6).
 pub struct SpdSystem { /* private */ }
 impl SpdSystem {
     /// `k`: post-BC stiffness, both triangles stored, canonical CSR.
-    /// α: `new(k)`; γ adds the required `near_nullspace` argument (every adopter has it).
+    /// `near_nullspace` (γ) is required: every adopter has it.
     pub fn new(k: SparseRowMat<usize, f64>, near_nullspace: NearNullspace) -> Result<Self, SystemInvalid>;
     pub fn n_dofs(&self) -> usize;
-    /// Added by ζ: pattern + value bits.
+    /// Added by ζ: pattern + value bits; γ adds the near-nullspace's bits.
     pub fn content_hash(&self) -> ContentHash;
-    /// Added by π: the stored positions only.
+    /// Added by π: the stored positions only, and not the near-nullspace.
     pub fn pattern_hash(&self) -> ContentHash;
 }
 /// γ. Per DOF: the node it belongs to and its displacement component (0..3). The seam builds the
@@ -274,7 +321,12 @@ impl SpdSystem {
 pub struct NearNullspace { pub dof_node: Vec<u32>, pub dof_component: Vec<u8>,
                            pub node_coords: Vec<[f64; 3]> }
 pub enum SystemInvalid { NotSquare { rows: usize, cols: usize }, NonCanonical,
-                         NonPositiveDiagonal { dof: usize } }
+                         NonFiniteEntry { row: usize, col: usize }, NonPositiveDiagonal { dof: usize },
+                         // γ, checked after K's own, in this order:
+                         NearNullspaceLength { n_dofs: usize, dof_node: usize, dof_component: usize },
+                         UnknownNode { dof: usize, node: u32, n_nodes: usize },
+                         UnknownComponent { dof: usize, component: u8 },
+                         NonFiniteCoordinate { node: usize } }
 
 pub enum LinearSolverChoice { Auto, Direct, Iterative }
 pub struct SolvePolicy { pub auto_direct_budget: u64, pub direct_ceiling: u64,
@@ -282,7 +334,8 @@ pub struct SolvePolicy { pub auto_direct_budget: u64, pub direct_ceiling: u64,
                          pub amg: AmgParams }
 pub struct FactorEstimate { pub n_dofs: usize, pub len_val: u64, pub factor_bytes: u64,
                             pub predicted_flops: f64 }
-pub enum Strategy { Direct, Pcg(PreconditionerKind) }      // PreconditionerKind::{Jacobi, SmoothedAggregation}
+pub enum Strategy { Direct, Pcg(PreconditionerKind) }
+pub enum PreconditionerKind { SmoothedAggregation }        // γ deleted Jacobi: nothing chooses it here
 pub enum StrategyReason {
     AutoWithinBudget { predicted_bytes: u64, budget: u64 },
     AutoOverBudget { predicted_bytes: u64, budget: u64 },
@@ -295,13 +348,13 @@ pub struct StrategyDecision { pub strategy: Strategy, pub reason: StrategyReason
 pub fn choose_strategy(choice: LinearSolverChoice, estimate: Option<&FactorEstimate>,
                        policy: &SolvePolicy) -> Result<StrategyDecision, SolveFailure>;
 
-pub struct SpdSolver { /* the system, the decision, and Factor | Hierarchy | Jacobi state */ }
+pub struct SpdSolver { /* the system, the decision, and Factor | Hierarchy state */ }
 impl SpdSolver {
     pub fn prepare(system: Arc<SpdSystem>, choice: LinearSolverChoice, policy: &SolvePolicy,
                    ctl: &mut SolveControl<'_>) -> Result<SpdSolver, SolveStop>;
     pub fn decision(&self) -> &StrategyDecision;
     /// Added by ζ: whether an earlier solve built the factor, and what keeping the session costs
-    /// (its `K`, plus the predicted factor on Direct).
+    /// (its `K`, plus the predicted factor on Direct, or the hierarchy once a solve has built it).
     pub fn has_factor(&self) -> bool;
     pub fn held_bytes(&self) -> u64;
     pub fn solve(&mut self, rhs: &[f64], limits: SolveLimits, warm: Option<&[f64]>,
@@ -325,8 +378,11 @@ pub struct SolveReport {
     pub iterations: Option<u32>,              // None for Direct
     pub true_rel_residual: f64,               // ‖f − K u‖ / ‖f‖ (0 for a zero RHS), every tier
     pub reuse: FactorReuse,
+    pub hierarchy: Option<HierarchyShape>,    // γ; None for Direct and for a zero RHS
 }
-pub enum FactorReuse { None,
+/// γ. The coarsest level counts; the complexity is every level's stored entries over the finest's.
+pub struct HierarchyShape { pub levels: u8, pub coarsest_dofs: usize, pub operator_complexity: f64 }
+pub enum FactorReuse { None,               // also a kept hierarchy: it is no factor of K (γ)
                       SessionFactor,        // ζ, η: a second RHS on a live session
                       CachedAcrossEvaluations,   // π: a factor carried across evaluations
                       SymbolicAcrossEvaluations } // π: symbolic reused, numeric re-run
@@ -344,8 +400,13 @@ pub enum SolveFailure {
 }
 pub enum NpdSite { Pivot { dof: usize },            // Direct: faer's non-positive pivot (C2 mapping)
                    Curvature { iteration: u32 },    // PCG: p·Kp ≤ 0
-                   CoarseLevel { level: u8, dof: usize } }   // AMG: a non-positive diagonal on a level
+                   CoarseLevel { level: u8, dof: usize } }   // AMG: a non-positive diagonal on a level,
+                                                             // or pivot in the coarsest one's factor
 ```
+
+[Amended 2027-01-01, γ #8376] `AmgParams` and the near-nullspace's `SystemInvalid` variants are as built; the
+adapter names the node of a level-0 `CoarseLevel` DOF, and the level of any other, whose DOFs stand for
+whole aggregates.
 
 - **Zero right-hand side** (S8): `solve` with `‖f‖ = 0` returns `u = 0`, `true_rel_residual = 0`,
   `iterations = Some(0)` on PCG or `None` on Direct, and touches neither the factor nor the
@@ -417,7 +478,9 @@ pub enum NpdSite { Pivot { dof: usize },            // Direct: faer's non-positi
   DOF's `(node, component)` (S15); the **block partition** groups DOFs by `dof_node` — a node's block
   holds only the DOFs the system kept, so a node with an eliminated component has a smaller block; the
   strength graph is on that partition, with θ = 0.05 on the Frobenius norms of the off-diagonal blocks
-  against the diagonal blocks, ignoring stored zeros; greedy three-pass aggregation in node order;
+  against the diagonal blocks, ignoring stored zeros; greedy aggregation in node order, in two passes (the
+  prototype's third could place nothing: a block the first pass skips has an aggregated neighbour, whose
+  aggregate the second gives it) [Amended 2027-01-01, γ #8376];
   tentative prolongator from a per-aggregate rank-revealing QR of the near-nullspace; prolongator
   smoothing with ω = 4/(3ρ), ρ = 1.05 × a 30-step power estimate of ρ(D⁻¹A) from a fixed start
   vector; Galerkin coarse operator; rows with no non-zero off-diagonal (clamped DOFs) are not smoothed.
@@ -429,27 +492,28 @@ pub enum NpdSite { Pivot { dof: usize },            // Direct: faer's non-positi
 - **Warm start** (D-3): `solve` accepts an initial guess on this tier only; the adapter still gates
   it with `!deterministic && warm_start_beneficial` (#4869).
 - **Cancel and progress**: `Phase(AmgSetup { level })` on each level, polled per level and per PCG
-  iteration. A non-positive diagonal on any level is `NotPositiveDefinite { site: CoarseLevel }`.
+  iteration. A non-positive diagonal on any level, or pivot in the coarsest one's factor, is
+  `NotPositiveDefinite { site: CoarseLevel }`.
+- **A system of at most `coarse_max` DOF is one level**, factored exactly: PCG then converges in one
+  iteration. A test of the iterative tier on a small model must lower `coarse_max`. [Amended 2027-01-01, γ #8376]
 - `AmgParams { theta, coarse_max, max_levels, stall_ratio }` lives in `SolvePolicy`, engine-configured
   with these defaults and no `.ri` surface.
 
 ### C4. Policy and budgets
 
 - `SolvePolicy::default()`: `auto_direct_budget = 2 GiB`, `direct_ceiling = 8 GiB`,
-  `auto_direct_work_budget = None` until γ sets the calibrated value (Q-I), the C3 defaults. `Engine::with_solve_policy(SolvePolicy)`
+  `auto_direct_work_budget = Some(1e9)` flops (Q-I, calibrated in P8 [Amended 2027-01-01, γ #8376]), the C3 defaults. `Engine::with_solve_policy(SolvePolicy)`
   (new, β) overrides it from Rust (engine tests: BT13c, BT14, BT26); there is no `.ri` knob (Q-C) —
   the pattern meshing-service C10 specifies for its `SizePolicy`.
-- `choose_strategy`: Auto → `Direct` iff `factor_bytes ≤ auto_direct_budget` and (Q-I, once set)
-  `predicted_flops ≤ auto_direct_work_budget`, else `Pcg(SmoothedAggregation)` (before γ:
-  `Pcg(Jacobi)`, S3). Direct → `Direct` iff `factor_bytes ≤ direct_ceiling`, else
-  `FactorExceedsCeiling`. Iterative → `Pcg(SmoothedAggregation)` (before γ: `Jacobi`).
+- `choose_strategy`: Auto → `Direct` iff `factor_bytes ≤ auto_direct_budget` and (Q-I)
+  `predicted_flops ≤ auto_direct_work_budget`, else `Pcg(SmoothedAggregation)`. Direct → `Direct` iff
+  `factor_bytes ≤ direct_ceiling`, else `FactorExceedsCeiling`. Iterative → `Pcg(SmoothedAggregation)`.
 - **Q-I: the predicted-work term (ruled).** Q-C's budget is a memory bound, and P3 shows AMG
   faster on chunky bodies well under it. Auto therefore also requires `predicted_flops ≤
   auto_direct_work_budget`, computed deterministically from the symbolic structure (C1). γ calibrates
   the work budget from the measured families so that Direct is chosen only where its numeric time is
-  at most AMG's setup + solve, and records the calibration (cases, flops, both times). Before γ the
-  term stays `None`: the over-budget tier is still Jacobi, so the term would only send work to a
-  slower tier. Engine-level, no `.ri` knob.
+  at most AMG's setup + solve, and records the calibration (cases, flops, both times): P8.
+  Engine-level, no `.ri` knob.
 - The decision reads nothing else — no free memory, no load, no ledger state (Q-B, S12).
 - **How a trampoline gets the policy.** `ComputeFn` has no engine parameter, so `run_compute_dispatch`
   installs the engine's `SolvePolicy` into the solve dispatch context (`install_solve_dispatch_context`)
@@ -477,7 +541,7 @@ pub struct FactorLedger { /* one per Engine; ι */ }
   today's cadence at the engine edge (iteration 1, then every `PROGRESS_STRIDE`); `Heartbeat` fires
   only from the detach wait loop (ι), at a fixed short interval.
 - **The engine edge from β.** The adapter maps each `Phase` entry to a `SolverProgressUpdate` in
-  **today's** wire shape — `solver_kind: "direct" | "jacobi-pcg" | "amg-pcg"`, `iter: 0`,
+  **today's** wire shape — `solver_kind: "direct" | "amg-pcg"`, `iter: 0`,
   `residual: 1.0` (the true initial relative residual of a cold solve, `‖f − K·0‖/‖f‖ = 1`, so not a
   fake value) — and each `Iteration` as today. The overlay's debounce therefore starts at the first
   phase and Cancel is reachable on a Direct solve from β on. Until ι, a cancel during an inline
@@ -623,9 +687,9 @@ Mesh-morph maps `SolveStop` onto its existing `ElasticityFailure` (C11).
   whose solve built the factor: a case with a zero load prepares a session but never factors (S8).
   The scope dies with the call. P6 has the per-case cost.
 - **The scope's memory is bounded.** Before it keeps a new session it drops its oldest ones, until
-  what the kept ones hold, each session's `K` and predicted factor (`held_bytes`), is within
-  `direct_ceiling`. The newest is always kept. The rule reads predicted bytes only, so which cases
-  reuse a factor never depends on the machine.
+  what the kept ones hold, each session's `K` and predicted factor or built hierarchy (`held_bytes`),
+  is within `direct_ceiling`. The newest is always kept. Those sizes depend only on the system and the
+  policy, so which cases reuse a session never depends on the machine. [Amended 2027-01-01, γ #8376]
 - **That bound is on the kept sessions, not on the call's peak.** An adaptive case's refined meshes
   are solved outside the scope, each holding its own `K` and factor on top of the kept sessions until
   its solve returns. ι's admission (S12) does not count the kept sessions either: it limits the
@@ -716,7 +780,9 @@ Mesh-morph maps `SolveStop` onto its existing `ElasticityFailure` (C11).
 - **What is cached.** After a Direct solve, the adapter's warm-state value carries the prepared
   session's numeric factor, together with its symbolic analysis and two keys, beside the `CgWarmState`
   iterate:
-  - `(SpdSystem::content_hash, LinearSolverChoice)` — ζ's hash of the post-BC pattern and value bits;
+  - `(SpdSystem::content_hash, LinearSolverChoice)` — ζ's hash of the post-BC pattern and value bits.
+    It also covers the near-nullspace, which a factor does not read, so a bit-equal `K` on moved nodes
+    reuses the analysis only [Amended 2027-01-01, γ #8376];
   - `SpdSystem::pattern_hash` — the CSR row pointers and column indices only, added by π.
   The value travels the existing warm-state path: the compute node's prior `OpaqueState`, then the
   engine's `WarmStatePool` (compute-node-contract §4).
@@ -830,7 +896,7 @@ bit equality is compared within one test run.
 | BT27 | A worker panic is coded (engine) | Arm (a): the hook panics in a live worker. Arm (b): it panics in an orphan (after BT25's cancel) | (a) `FeaSolverWorkerPanicked`; the engine serves the next solve. (b) The next solve on that Engine is admitted without `AwaitOrphan` (the drop guard released the slot) | ι |
 | BT28 | Phases are reported (engine) | A recording `SolverProgressSink` on a Direct and an Iterative solve | Direct: `Assemble, Analyse, Factor, Substitute, Verify` by name; Iterative: `Assemble`, then `Iterate` with iteration events, then `Verify` (`AmgSetup` levels between them once γ has landed — BT14 covers those) | κ |
 | BT29 | The overlay shows phases (GUI) | vitest on `SolverProgressOverlay` with the new wire payloads (including an unknown phase name); the reify-gui engine test recording `(solver_kind, phase, iter, residual)` | Phase name rendered, an unknown one generically; the convergence chart only for `Iterate`; null `iter`/`residual` render no number; Cancel still calls `cancelSolve` | κ |
-| BT30 | A realized plate solves (CLI) | Plate 300 × 50 × 5 mm with an r = 5 mm through-hole, `difference(box(300mm, 50mm, 5mm), cylinder_centered(5mm, 20mm))` (`box` is origin-centred; the adaptive-boundary-fidelity probe's own fixture), body overload | Auto: `converged = true`, Info's strategy consistent with its predicted bytes against the budget; `linear_solver: Iterative`: `iterations ≤ 100` (basis P3: 20–42 on R1–R5/T1; the leaf records the count) and max displacement within 1e-5 relative of the Auto run; a body of two boxes separated along the beam axis, `union(box(100mm, 20mm, 20mm), translate(box(100mm, 20mm, 20mm), 200mm, 0mm, 0mm))` (the root clamp at the overall x_min holds only the first; the tip load sits on the second), gives `FeaStiffnessNotPositiveDefinite` (unanchored), exit non-zero | μ |
+| BT30 | A realized plate solves (CLI) | Plate 300 × 50 × 5 mm with an r = 5 mm through-hole, `difference(box(300mm, 50mm, 5mm), cylinder_centered(5mm, 20mm))` (`box` is origin-centred; the adaptive-boundary-fidelity probe's own fixture), body overload | Auto: `converged = true`, Info's strategy consistent with its predicted bytes and flops against the two budgets [Amended 2027-01-01, γ #8376]; `linear_solver: Iterative`: `iterations ≤ 100` (basis P3: 20–42 on R1–R5/T1; the leaf records the count) and max displacement within 1e-5 relative of the Auto run; a body of two boxes separated along the beam axis, `union(box(100mm, 20mm, 20mm), translate(box(100mm, 20mm, 20mm), 200mm, 0mm, 0mm))` (the root clamp at the overall x_min holds only the first; the tip load sits on the second), gives `FeaStiffnessNotPositiveDefinite` (unanchored), exit non-zero | μ |
 | BT31 | A thin plate on its plate grid (CLI) | 800 × 500 × 12 mm on coordinate-target ζ's plate-capable grid, on three **fully restrained** non-collinear `PointSupport`s (all three directions; kinematically sufficient, and within #8252's closure — no directional restraint, #8256, is needed) | `converged = true`; Info names the strategy and DOFs; ζ's DOF-ceiling note records the solve under this PRD's solver | ν |
 | BT32 | A load edit reuses the cached factor (engine) | One `Engine`: evaluate the smoke cantilever or the thin plate (Auto → Direct), change only the tip load's value, apply it with `edit_source`, then `eval` (a bare second `eval` serves the previous result once) [Amended 2026-12-31, π #8379] | The second solve's `FeaLinearSolveStrategy` says "factor reused (cached)"; its displacement is bitwise equal to a fresh `Engine`'s solve of the edited model; the same holds with `deterministic: true` (Q-H) | π |
 | BT33 | A material edit reuses the symbolic analysis (engine) | As BT32, but change only the material's Young's modulus | The Info says "symbolic analysis reused (cached)" and a numeric factorisation ran (α's fault hook counts one numeric, zero symbolic calls); displacement bitwise equal to a fresh `Engine`'s solve | π |
@@ -933,7 +999,7 @@ variants because their index bases differ. BT4b/BT13e: the zero-RHS rule (S8) by
 BT15/BT30: bounds 1e-5 and 100 iterations sit 30× and 2.4× above the worst measured values (P5, P3)
 and are recorded per leaf; a measured value over the bound is escalated, never widened. BT30's mesh
 size is set by meshing-service's sizing, not the R-meshes, so its strategy assertion is a consistency
-check against its own predicted bytes, not a claim about which tier wins. BT31's three fully restrained
+check against its own predicted bytes and flops, not a claim about which tier wins. BT31's three fully restrained
 point supports are kinematically sufficient, because the unanchored check cannot see a mechanism inside an anchored
 component (C1). No signal asserts a time.
 
@@ -943,7 +1009,7 @@ coded too. `error-severity-exits-nonzero`: every Stop except `Cancelled` is `Fai
 warns (δ); `threads` and `deterministic` keep honoured meanings (S6, Q-H). `declared-param-
 reaches-kernel` (INV-PD-1): `linear_solver` joins #7080's honoured set. `result-fields-populated-or-
 owned` (INV-PD-2): `iterations = 0` on Direct is a true count, documented (S8). `undef-has-
-provenance`: no new `Undef`. `placeholders-owned-and-loud`: the interim Jacobi tier (S3) is replaced
+provenance`: no new `Undef`. `placeholders-owned-and-loud`: the interim Jacobi tier (S3) was replaced
 by γ in the same batch; the cancel window before ι is named (above); the NodeCache staleness is owned
 by #7052 (C9); the factor cache is a leaf (π) whose memory C14 states, at rest and in the pool. Umbrella: `NearNullspace` arrives with
 γ, `AwaitOrphan`/`Heartbeat` with ι, the work term unset until γ calibrates it,
@@ -993,8 +1059,9 @@ same diff; BT8's comparison is a recorded one-off, not a test.
 ## 10. Open questions (tactical)
 
 - **The detach heartbeat interval** (C5). Decide in ι.
-- **`coarse_max`** (4,000 measured; 1,500 also measured on R2). Decide in γ from BT14–BT16 and
-  record the per-level complexities in the Info's debug form.
+- **`coarse_max`.** Resolved in γ: 4,000, the measured configuration (P3, P8). The Info's text stays
+  S13's. The adapter writes the level count, the coarsest level's DOFs and the operator complexity as a
+  `tracing` debug event beside it, and `SolveReport.hierarchy` carries them.
 - **Whether `SpdSystem::content_hash` hashes values with xxh3 over the raw `f64` bit arrays or reuses
   `ContentHash` helpers.** Resolved in ζ: both. `ContentHash` (XXH3-128) over the raw row-pointer,
   column-index and value arrays, in place.
