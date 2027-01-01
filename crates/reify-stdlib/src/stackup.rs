@@ -1226,24 +1226,26 @@ mod tests {
     }
 
     #[test]
-    fn monte_carlo_sigma_bit_exact_regression_pin_n100k_seed42() {
-        // Regression golden for mc_sigma at (golden_chain, N=100_000, seed=42).
-        // Pinned in step-8 after measuring the actual value.
-        // Placeholder constant 0 will be replaced with the real bits in step-8.
-        let mc = match eval_stackup("monte_carlo_stackup", &[
-            golden_chain(), Value::Int(100_000), Value::Int(42),
-        ]) {
-            Some(Value::Map(m)) => m,
-            other => panic!("expected Some(Map), got {:?}", other),
-        };
-        let mc_sigma = scalar_si(&mc[&Value::String("mc_sigma".into())]);
-        // Print actual bits for step-8 pinning (remove after capturing)
-        // Pinned in step-8: golden mc_sigma for (golden_chain, N=100_000, seed=42)
-        // Value: 7.629323289651385e-5 m  (measured on first correct run)
-        let expected_bits: u64 = 0x3F13_FFF3_C2C2_E856;
-        assert_eq!(mc_sigma.to_bits(), expected_bits,
-            "mc_sigma={mc_sigma:.10e} bits=0x{:016X} expected=0x{expected_bits:016X}",
-            mc_sigma.to_bits());
+    fn monte_carlo_symmetric_chain_bit_exact_regression_pin_n100k_seed42() {
+        // Every sampled statistic of (golden_chain, N=100_000, seed=42), bit for bit.
+        // The spec bounds (0.008 ± 0.0001 m) only add the yield; they draw nothing.
+        let mc = expect_map(eval_stackup("monte_carlo_stackup", &[
+            golden_chain(), Value::Int(100_000), Value::Int(42), len(0.0079), len(0.0081),
+        ]));
+        for (key, expected_bits) in [
+            ("mc_mean",   0x3F80_623C_E541_8F8E_u64),
+            ("mc_sigma",  0x3F13_FFF3_C2C2_E856),
+            ("mc_min",    0x3F7F_4663_C7F0_2099),
+            ("mc_max",    0x3F81_07AC_7452_686F),
+            ("mc_p_low",  0x3F7F_D40A_E1EC_32A3),
+            ("mc_p_high", 0x3F80_DB8A_EBE7_6981),
+        ] {
+            let actual = scalar_si(&mc[&Value::String(key.into())]);
+            assert_eq!(actual.to_bits(), expected_bits,
+                "{key}={actual:.10e} bits=0x{:016X} expected=0x{expected_bits:016X}",
+                actual.to_bits());
+        }
+        assert_eq!(mc[&Value::String("mc_yield_fraction".into())], Value::Real(0.8101));
     }
 
     // ─── monte_carlo_stackup step-9 tests (yield_fraction) ─────────────────
@@ -1747,6 +1749,15 @@ mod tests {
             Value::Real(3.0),
             "sigma_level must be Value::Real(3.0)"
         );
+    }
+
+    #[test]
+    fn rss_symmetric_chain_is_centred_on_its_nominal() {
+        let m = expect_map(eval_stackup("stackup_rss", &[golden_chain()]));
+        let get = |key: &str| scalar_si(&m[&Value::String(key.into())]);
+        let (nominal, band) = (get("nominal_gap"), get("rss_band"));
+        assert_eq!(get("rss_min").to_bits(), (nominal - band).to_bits(), "rss_min");
+        assert_eq!(get("rss_max").to_bits(), (nominal + band).to_bits(), "rss_max");
     }
 
     #[test]
