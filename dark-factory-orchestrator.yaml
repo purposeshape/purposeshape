@@ -1704,9 +1704,10 @@ narrow_merge_gate:
 
 # First live shadow-eval campaign (Leo's ruling at dark_factory gate 5393, esc-5393-1,
 # 2026-12-18; dark-factory plans/live-shadow-eval-prd.md). Step 1: the implementer shape
-# on a 5% sample of tasks, five implementer arms, Opus as the control for that shape.
+# on a 5% sample of tasks, four implementer arms, Opus as the control for that shape
+# (mimo-v2.6-pro-endpoint left on 2027-01-01, Leo at dark_factory gate 11780).
 # Step 2 (Leo, 2026-12-23; task 12784, dark_factory gate 15150 after task 15129): the
-# architect shape with the codex gpt-6.3-astra arm (the sixth candidate), compared against
+# architect shape with the codex gpt-6.3-astra arm (the fifth candidate), compared against
 # production's plan, not the Opus control (an architect block skips every implementer
 # arm, the control included); no consequence shape. daily_budget_usd is set high
 # by hand while the budget still counts list dollars on this host (no private price
@@ -1721,7 +1722,6 @@ shadow_eval:
     - implementer-opus-xhigh-control
     - implementer-fable52-high
     - mimo-v2.6-flash-endpoint
-    - mimo-v2.6-pro-endpoint
     - glm-5.3-flash-endpoint
     - architect-codex-gpt6.3-astra
   control: implementer-opus-xhigh-control
