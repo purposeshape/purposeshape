@@ -1818,6 +1818,10 @@ scripts/reify_verify/testunits.py    tests/infra/test_test_programs_build.sh
 tests/infra/test_verify_test_units.py    tests/infra/test_verify_test_units.sh
 tests/infra/units_client_stand_in.py    tests/infra/test_verify_test_units.sh
 tests/infra/units_client_stand_in.py    tests/infra/test_test_programs_build.sh
+# Task 12930: what verify counts in a test-unit cache session's report. The member's own .py selects its
+# wrapper, and so does the stand-in client, which builds the reports the member reads.
+tests/infra/test_verify_unit_documents.py    tests/infra/test_verify_unit_documents.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_verify_unit_documents.sh
 # Task 12929: the cache's policy. Its member holds the grammar and accounts for each variable; the real cargo
 # member shows that nextest sets each NEXTEST_ one it removes. The runner script's prefix runs there too.
 verify-units.toml    tests/infra/test_verify_units_policy.sh
