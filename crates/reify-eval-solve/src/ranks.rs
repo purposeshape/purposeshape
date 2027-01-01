@@ -381,23 +381,25 @@ fn number(value: &Value) -> Option<(f64, DimensionVector)> {
 
 #[cfg(test)]
 mod tests {
-    use reify_core::{DimensionVector, PathName, PathStep};
+    use reify_core::{DimensionVector, PathElement, PathKey, PathName, PathStep};
     use reify_eval_instances::{ObjectiveLine, RankDid, Reason, SettledBy, Writer};
     use reify_eval_source::Sense;
     use reify_ir::Value;
 
-    use super::{Candidate, Ranked, TermRead, TermReading, UsedTerm, rank};
+    use super::{Candidate, Ranked, TermRead, TermReading, UnreadTerms, UsedTerm, UsedTerms, rank};
 
     const MIN: Sense = Sense::Minimize;
     const MAX: Sense = Sense::Maximize;
 
-    fn below(steps: &[&str]) -> Writer {
-        Writer::Below(
-            steps
-                .iter()
-                .map(|step| PathStep::Member(PathName::new(*step).expect("an identifier")))
-                .collect(),
-        )
+    fn steps(steps: &[&str]) -> Vec<PathStep> {
+        steps
+            .iter()
+            .map(|step| PathStep::Member(PathName::new(*step).expect("an identifier")))
+            .collect()
+    }
+
+    fn below(at: &[&str]) -> Writer {
+        Writer::Below(steps(at))
     }
 
     /// The line `text` of `writer`'s own definition.
@@ -453,7 +455,31 @@ mod tests {
         values: Vec<Value>,
         terms: Vec<TermReading<&'static str>>,
     ) -> Candidate<&'static str> {
-        Candidate { values, terms }
+        Candidate {
+            values,
+            terms: terms.into(),
+        }
+    }
+
+    /// A candidate whose trial read `terms` and could not enter the instance
+    /// at `at`, whose braces `writer` wrote where it is given.
+    fn leaving_unread(
+        value: Value,
+        terms: Vec<TermReading<&'static str>>,
+        at: Vec<PathStep>,
+        writer: Option<Writer>,
+    ) -> Candidate<&'static str> {
+        Candidate {
+            values: vec![value],
+            terms: UsedTerms {
+                read: terms,
+                unread: vec![UnreadTerms {
+                    at,
+                    writer,
+                    read_directly_by: Vec::new(),
+                }],
+            },
+        }
     }
 
     fn m(meters: f64) -> Value {
@@ -1042,5 +1068,99 @@ mod tests {
         assert_eq!(forward.settled, backward.settled);
         assert_eq!(left(&forward, &given), left(&backward, &reversed));
         assert_eq!(left(&forward, &given), vec![vec![m(2.0), m(0.2), m(0.05)]]);
+    }
+
+    // ---- (7) terms no trial could read (#13325) ----
+
+    /// A candidate that could not enter an instance has no total for a sum
+    /// another candidate read a term of inside it, so it is never best there,
+    /// though what it did read adds up to less: the instance itself, one
+    /// further down, one whose braces hold the line, and a keyed entry of a
+    /// collection that could not be read. Of an instance beside it, its total
+    /// stands. In either order of the candidates.
+    #[test]
+    fn a_candidate_is_never_best_for_a_sum_with_a_term_inside_what_it_could_not_read() {
+        let entry = |key: &str| {
+            let mut at = steps(&["m", "o"]);
+            at.push(PathStep::Element(PathElement::Key(PathKey::new(key))));
+            at
+        };
+        let owner = line(below(&[]), "minimize u", MIN);
+        let in_braces = ObjectiveLine {
+            in_braces_of: Some(steps(&["m", "o"])),
+            ..line(below(&["m"]), "minimize self.p", MIN)
+        };
+        for (inside, at, read_it_is_best) in [
+            (line(below(&["m", "o"]), "minimize t", MIN), steps(&["m", "o"]), true),
+            (line(below(&["m", "o", "g"]), "minimize t", MIN), steps(&["m", "o"]), true),
+            (in_braces, steps(&["m", "o"]), true),
+            (line(Writer::Below(entry("k")), "minimize t", MIN), steps(&["m", "o"]), true),
+            (line(Writer::Below(entry("k")), "minimize t", MIN), entry("k"), true),
+            (line(Writer::Below(entry("k")), "minimize t", MIN), entry("l"), false),
+            (line(below(&["m", "other"]), "minimize t", MIN), steps(&["m", "o"]), false),
+            (line(below(&["m"]), "minimize t", MIN), steps(&["m", "o"]), false),
+        ] {
+            let given = vec![
+                candidate(vec![m(1.0)], vec![reads(&owner, m(0.0)), reads(&inside, m(5.0))]),
+                leaving_unread(m(2.0), vec![reads(&owner, m(0.0))], at.clone(), None),
+            ];
+            let reversed: Vec<_> = given.iter().rev().cloned().collect();
+            let expected = vec![vec![m(if read_it_is_best { 1.0 } else { 2.0 })]];
+            for given in [given, reversed] {
+                let ranked = rank(&given);
+                assert_eq!(left(&ranked, &given), expected, "{inside:?}, {at:?} unread");
+                assert_eq!(ranked.stop, None);
+            }
+        }
+    }
+
+    /// Where no candidate could enter the instance, no term of it is known:
+    /// the others decide alone, and where there is none, every candidate is
+    /// left and no rank stops.
+    #[test]
+    fn an_instance_no_candidate_could_read_decides_nothing() {
+        let at = || steps(&["m", "o"]);
+        let given = [1.0, 2.0].map(|at_value| leaving_unread(m(at_value), Vec::new(), at(), None));
+        let ranked = rank(&given);
+        assert_eq!(left(&ranked, &given), vec![vec![m(1.0)], vec![m(2.0)]]);
+        assert_eq!((ranked.ranks, ranked.stop), (Vec::new(), None));
+
+        let owner = line(below(&[]), "maximize u", MAX);
+        let given = [1.0, 2.0]
+            .map(|u| leaving_unread(m(u), vec![reads(&owner, m(u))], at(), Some(below(&["m"]))));
+        let ranked = rank(&given);
+        assert_eq!(left(&ranked, &given), vec![vec![m(2.0)]]);
+        assert_eq!(did(&ranked), vec![RankDid::Narrowed]);
+    }
+
+    /// The instance that wrote the braces of one no candidate could enter is a
+    /// writer of used lines all the same: a line of an instance inside it
+    /// comes after a line of one beside it, which then decides, and with no
+    /// such writer the two are of one rank and conflict.
+    #[test]
+    fn the_writer_of_the_braces_of_an_unread_instance_counts_for_the_ranks() {
+        let inside_m = line(below(&["m", "q"]), "minimize t", MIN);
+        let beside_m = line(below(&["c"]), "maximize t", MAX);
+        let given = |writer: Option<Writer>| {
+            [6.0, 8.0].map(|u| {
+                leaving_unread(
+                    m(u),
+                    vec![reads(&inside_m, m(u)), reads(&beside_m, m(u))],
+                    steps(&["m", "o"]),
+                    writer.clone(),
+                )
+            })
+        };
+        let written = given(Some(below(&["m"])));
+        let ranked = rank(&written);
+        assert_eq!(left(&ranked, &written), vec![vec![m(8.0)]]);
+        assert_eq!(
+            lines(&ranked),
+            vec![vec![beside_m.clone()], vec![inside_m.clone()]]
+        );
+
+        let ranked = rank(&given(None));
+        assert_eq!(did(&ranked), vec![RankDid::Conflict]);
+        assert_eq!(lines(&ranked), vec![vec![inside_m.clone(), beside_m.clone()]]);
     }
 }
