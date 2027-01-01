@@ -2,7 +2,7 @@
  * Unit tests for the debug bridge handlers.
  * Covers: store_state / viewport_state selectedEntities; set_test_mode.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { render, cleanup } from '@solidjs/testing-library';
 import { MenuBar } from '../panels/MenuBar';
 import { FeaModeToolbar } from '../viewport/FeaModeToolbar';
@@ -1749,6 +1749,13 @@ describe('debug bridge ui_outline', () => {
       btn.textContent = `Extra ${i}`;
       document.body.appendChild(btn);
     }
+    // Inline styles decide visibility in this fixture, so skip jsdom's UA cascade
+    // (docs/notes/gui-vitest-shared-workers.md, "jsdom's CSS cascade").
+    const computedStyle = vi
+      .spyOn(window, 'getComputedStyle')
+      .mockImplementation((el) => (el as HTMLElement).style);
+    onTestFinished(() => computedStyle.mockRestore());
+
     const result = await dispatchUiOutline(3007);
     expect(result.truncated).toBe(true);
     expect(result.outline.length).toBe(500);
