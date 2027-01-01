@@ -933,3 +933,6 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod writer_tests;
