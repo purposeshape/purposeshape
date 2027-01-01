@@ -22,8 +22,9 @@
 //
 // Conforming structure defs (all in `std.fea.multi_case`, which imports this
 // module):
-//   Load:    PointLoad, PressureLoad, TractionLoad, BodyForce
-//   Support: FixedSupport
+//   Load:    PointLoad, PointForce, PressureLoad, TractionLoad, BodyForce,
+//            Gravity
+//   Support: FixedSupport, PinnedSupport, PointSupport
 
 module std.fea.types
 
