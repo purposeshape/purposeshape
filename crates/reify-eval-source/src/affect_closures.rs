@@ -189,6 +189,10 @@ pub(crate) struct BelowInstance<'d> {
     pub(crate) steps: Vec<PathStep>,
     /// Its definition in the form it takes there, where the pass knows it.
     pub(crate) target: Option<Form<'d>>,
+    /// The definition whose members the instance has, or each element of a
+    /// list, in the form taken there; none where the source names none. A
+    /// list has one and no `target`: its elements are given nothing.
+    pub(crate) holds: Option<Form<'d>>,
     /// The sources that reach it whole.
     pub(crate) whole: Sources,
     /// Per input given, a parameter or a handed path, as a source of the
@@ -202,6 +206,9 @@ pub(crate) struct BelowInstance<'d> {
     /// and what decides whether the instance is there, which the term is under
     /// as one of the owner's own body is under its guards.
     pub(crate) braces_terms: Vec<Sources>,
+    /// Per objective its braces write, in table order: what it reads
+    /// ([`AffectClosures::objective_sources`]), in the owner's terms.
+    pub(crate) braces_objectives: Vec<Sources>,
     /// Each read a constraint or a term of its braces makes of the owner,
     /// ordered, with the sources, in the owner's terms, that can affect it.
     pub(crate) writer: Vec<(WriterRead, Sources)>,
@@ -217,10 +224,12 @@ impl BelowInstance<'_> {
         Self {
             steps,
             target: None,
+            holds: None,
             whole,
             inputs: Vec::new(),
             braces: Vec::new(),
             braces_terms: Vec::new(),
+            braces_objectives: Vec::new(),
             writer: Vec::new(),
             given_to_solves: Vec::new(),
         }
@@ -1012,6 +1021,43 @@ impl<'d> AffectClosures<'_, 'd> {
         found
     }
 
+    /// What each objective of `table`, in `frame`, reads
+    /// ([`Self::objective_sources`]), in table order.
+    pub(crate) fn table_objectives(
+        &self,
+        frame: Frame<'d>,
+        table: &'d MemberTable,
+        lift: Option<&BelowKey>,
+    ) -> Vec<Sources> {
+        let mut found = Vec::new();
+        walk(table, &mut Vec::new(), &mut |member, enclosing| {
+            if member.objective.is_some() {
+                found.push(self.objective_sources(frame, member, enclosing, lift));
+            }
+        });
+        found
+    }
+
+    /// What the objective `member`, written in `frame` under the guards
+    /// `enclosing`, reads, whole: its guards and its expression; every source
+    /// of the table where it has no unit. Over the closures that leave out the
+    /// edges through a solve, these are the sources it reads directly. With
+    /// `lift`, in the writer's terms.
+    pub(crate) fn objective_sources(
+        &self,
+        frame: Frame<'d>,
+        member: &Member,
+        enclosing: &[UnitId],
+        lift: Option<&BelowKey>,
+    ) -> Sources {
+        let units = enclosing.iter().copied().chain(own_units(member));
+        let mut read = self.units_sources(frame, units, None, lift);
+        if member.unit.is_none() {
+            read.extend(self.everything(frame, lift));
+        }
+        read
+    }
+
     /// What can affect each line of the braces `form` writes for `below`;
     /// none where it writes no braces, or the pass does not know the
     /// definition of the instance.
@@ -1109,14 +1155,7 @@ impl<'d> AffectClosures<'_, 'd> {
             None => {}
         }
         if member.kind == MemberKind::Constraint && member.unit.is_none() && !member.rejected {
-            let everything = &self.closures(frame.instance).everything;
-            sources.extend(self.in_terms(frame, lift, everything));
-            if let Some(writer) = frame.writer {
-                sources.extend(match lift {
-                    Some(_) => self.closures(writer).everything.clone(),
-                    None => self.read_of_writer(frame, writer, &[], true),
-                });
-            }
+            sources.extend(self.everything(frame, lift));
         }
         sources
     }
@@ -1209,10 +1248,14 @@ impl<'d> AffectClosures<'_, 'd> {
                 if let (Some(CollectionMember::List), Some(name)) =
                     (&member.collection, &member.name)
                 {
-                    found.push(BelowInstance::unseen(
-                        vec![PathStep::Member(name.clone())],
-                        closures.members.get(name).cloned().unwrap_or_default(),
-                    ));
+                    let element = self.forms.written_definition(&member.declared_type);
+                    found.push(BelowInstance {
+                        holds: element.map(|definition| self.forms.plain(definition)),
+                        ..BelowInstance::unseen(
+                            vec![PathStep::Member(name.clone())],
+                            closures.members.get(name).cloned().unwrap_or_default(),
+                        )
+                    });
                 }
             },
         );
@@ -1244,6 +1287,10 @@ impl<'d> AffectClosures<'_, 'd> {
                 (input.clone(), sources.clone(), constraints)
             })
             .collect();
+        let braces_objectives = below.braces.map_or_else(Vec::new, |table| {
+            let frame = Frame::braces(target, form, Some(table));
+            self.table_objectives(frame, table, Some(&below.key))
+        });
         let lines = self.braces_lines(form, below);
         let writer = self.reads_of(form, &lines);
         let given_to_solves = self.given_to_solves(target, &lines);
@@ -1257,10 +1304,12 @@ impl<'d> AffectClosures<'_, 'd> {
         BelowInstance {
             steps,
             target: Some(target),
+            holds: Some(target),
             whole: presence.clone(),
             inputs,
             braces: in_writer(constraints).collect(),
             braces_terms: in_writer(terms).map(present).collect(),
+            braces_objectives,
             writer,
             given_to_solves,
         }
@@ -1338,10 +1387,12 @@ impl<'d> AffectClosures<'_, 'd> {
                 PathStep::Made(made.chain.clone()),
             ],
             target: Some(target),
+            holds: Some(target),
             whole: presence.clone(),
             inputs,
             braces: Vec::new(),
             braces_terms: Vec::new(),
+            braces_objectives: Vec::new(),
             writer: Vec::new(),
             given_to_solves: Vec::new(),
         }];
@@ -1569,11 +1620,15 @@ impl<'d> AffectClosures<'_, 'd> {
     }
 
     /// Every source of `frame`'s table: what a thing the pass cannot see
-    /// into is affected by.
-    pub(crate) fn everything(&self, frame: Frame<'d>) -> Sources {
-        let mut everything = self.closures(frame.instance).everything.clone();
+    /// into is affected by. With `lift`, in the writer's terms.
+    pub(crate) fn everything(&self, frame: Frame<'d>, lift: Option<&BelowKey>) -> Sources {
+        let own = &self.closures(frame.instance).everything;
+        let mut everything = self.in_terms(frame, lift, own);
         if let Some(writer) = frame.writer {
-            everything.extend(self.read_of_writer(frame, writer, &[], true));
+            everything.extend(match lift {
+                Some(_) => self.closures(writer).everything.clone(),
+                None => self.read_of_writer(frame, writer, &[], true),
+            });
         }
         everything
     }

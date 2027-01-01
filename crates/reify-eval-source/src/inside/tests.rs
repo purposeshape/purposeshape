@@ -53,7 +53,10 @@ fn step(text: &str) -> PathStep {
 }
 
 fn entry(key: &str) -> Vec<PathStep> {
-    vec![step("o"), PathStep::Element(PathElement::Key(PathKey::new(key)))]
+    vec![
+        step("o"),
+        PathStep::Element(PathElement::Key(PathKey::new(key))),
+    ]
 }
 
 fn made(member: &str) -> Vec<PathStep> {
@@ -82,8 +85,14 @@ fn an_instance_may_hold_the_constraints_of_its_definition_its_braces_and_what_is
         ("sub o : List<Held>   constraint o.count == 2", o()),
         ("sub o : Keyed<Held> { \"k\" => {} }", entry("k")),
         ("let d = Held(t: a)", made("d")),
-        ("let f = |i : Int| Plain(t: a + i * 1mm)   let ps = generate(2, f)", vec![step("ps")]),
-        ("let d = if a > 2mm then Plain(t: a) else Plain(t: b)", made("d")),
+        (
+            "let f = |i : Int| Plain(t: a + i * 1mm)   let ps = generate(2, f)",
+            vec![step("ps")],
+        ),
+        (
+            "let d = if a > 2mm then Plain(t: a) else Plain(t: b)",
+            vec![step("d")],
+        ),
     ] {
         assert!(at(rest, &steps).may_hold_constraint, "{steps:?} in\n{rest}");
     }
@@ -92,7 +101,8 @@ fn an_instance_may_hold_the_constraints_of_its_definition_its_braces_and_what_is
 /// The braces of one keyed entry are that entry's alone.
 #[test]
 fn a_braces_constraint_is_in_the_entry_it_is_written_for() {
-    let rest = "sub o : Keyed<Plain> { \"k\" => { constraint t <= 9mm }   \"l\" => { t = self.a } }";
+    let rest =
+        "sub o : Keyed<Plain> { \"k\" => { constraint t <= 9mm }   \"l\" => { t = self.a } }";
     assert!(at(rest, &entry("k")).may_hold_constraint);
     assert!(!at(rest, &entry("l")).may_hold_constraint);
 }
@@ -113,9 +123,15 @@ fn an_instance_of_parameters_and_objectives_holds_no_constraint() {
         ("sub o : List<HoldsGoal>   constraint o.count == n", o()),
         ("let d = Goal(t: a)", made("d")),
         // A constraint of the table that writes it is not inside it.
-        ("sub o : Goal { t = self.a }   constraint self.o.t <= 9mm", o()),
+        (
+            "sub o : Goal { t = self.a }   constraint self.o.t <= 9mm",
+            o(),
+        ),
     ] {
-        assert!(!at(rest, &steps).may_hold_constraint, "{steps:?} in\n{rest}");
+        assert!(
+            !at(rest, &steps).may_hold_constraint,
+            "{steps:?} in\n{rest}"
+        );
     }
 }
 
@@ -132,13 +148,29 @@ fn what_an_objective_inside_reads_directly_is_recorded() {
         ("sub o : HandsGoal { g.t = self.a }", o(), &["a"]),
         ("sub o : Plain { maximize self.a }", o(), &["a"]),
         ("sub o : Plain { t = self.a   maximize t }", o(), &["a"]),
-        ("sub o : Keyed<Plain> { \"k\" => { maximize self.a } }", entry("k"), &["a"]),
+        (
+            "sub o : Keyed<Plain> { \"k\" => { maximize self.a } }",
+            entry("k"),
+            &["a"],
+        ),
         ("sub o : HoldsGoal { t = self.a }", o(), &["a"]),
         ("sub o : BracesGoal { t = self.a }", o(), &["a"]),
         ("let d = Goal(t: a)", made("d"), &["a"]),
-        ("sub o : Guarded { t = self.a   g = self.b }", o(), &["a", "b"]),
-        ("sub o : Goal where self.b > 2mm { t = self.a }", o(), &["a", "b"]),
-        ("where b > 2mm { sub o : Plain { maximize self.a } }", o(), &["a", "b"]),
+        (
+            "sub o : Guarded { t = self.a   g = self.b }",
+            o(),
+            &["a", "b"],
+        ),
+        (
+            "sub o : Goal where self.b > 2mm { t = self.a }",
+            o(),
+            &["a", "b"],
+        ),
+        (
+            "where b > 2mm { sub o : Plain { maximize self.a } }",
+            o(),
+            &["a", "b"],
+        ),
         ("sub o : List<Goal>   constraint o.count == n", o(), &["n"]),
         ("sub o : Rec { n = self.n   t = self.a }", o(), &["a", "n"]),
         // What the pass does not see into.
@@ -207,10 +239,7 @@ fn two_declarations_of_one_name_are_one_instance() {
         &[step("o")],
     );
     assert!(below.may_hold_constraint);
-    assert_eq!(
-        below.objectives_read_directly_by,
-        members(&["a", "b", "u"])
-    );
+    assert_eq!(below.objectives_read_directly_by, members(&["a", "b", "u"]));
     assert_eq!(
         below.braces_terms,
         vec![members(&["a", "b"]), members(&["b", "u"])]

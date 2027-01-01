@@ -6,7 +6,9 @@
 //! affect, or reached whole. Built by the pass of [`crate::can_affect`] from
 //! source alone, never a value. The relation is compositional: a reader
 //! goes deeper through each instance's own relation, so a collection or a
-//! recursive definition stays finite.
+//! recursive definition stays finite. What only the inside of an instance
+//! tells, at any depth, is recorded of each instance one level below
+//! ([`InstanceBelow`]), from a fixpoint of its own (`crate::inside`).
 //!
 //! A [`TableAffects`] is of one form of the table's instance: what a source
 //! can affect depends on which of the definition's arguments the paths the
@@ -67,13 +69,6 @@ pub struct TableAffects {
     pub below_given: Vec<BelowGiven>,
     /// Each objective of the table, in table order.
     pub objectives: Vec<ObjectiveAffects>,
-    /// Each term of an objective the table writes in the braces of an
-    /// instance below, in table order, with what can affect it in the
-    /// table's own terms, what decides whether that instance is there
-    /// included (#13156): a link of the table's sources that is inside no
-    /// definition's own table, so no class of `below_ties` holds it (leaf
-    /// ψ₄ #12087). A definition's table only.
-    pub braces_terms: Vec<Vec<Source>>,
     /// Each guard of the table, by ascending number. A braces table's also
     /// hold those of the arguments written in the braces, in the terms of the
     /// instance the braces are written on, which know the writer only by what
@@ -102,12 +97,11 @@ pub struct TableAffects {
     /// elements, its constraints and its `auto` sites; a braces table its
     /// constraints alone.
     pub places: Vec<PlaceAffects>,
-    /// Each instance one level below the table's instance, by typed steps
-    /// as [`BelowReach::steps`] names it, in table order, each once, whether
-    /// or not a source reaches it, so that a reader can visit every one
-    /// below an instance reached whole (leaf γ₂ #11837). A definition's
-    /// table only.
-    pub instances_below: Vec<Vec<PathStep>>,
+    /// Each instance one level below the table's instance, in table order,
+    /// each once, whether or not a source reaches it, so that a reader can
+    /// visit every one below an instance reached whole (leaf γ₂ #11837), with
+    /// what the source says of its inside. A definition's table only.
+    pub instances_below: Vec<InstanceBelow>,
     /// Each `auto` the table writes by path (a claim, leaf ψ₄ #12087) whose
     /// path resolves, in the order of its sources, with the guard tests of
     /// each hop the path passes through. A definition's table only.
@@ -139,6 +133,32 @@ impl TableAffects {
             .find(|guard| guard.index == index)
             .map(|guard| guard.sources.as_slice())
     }
+}
+
+/// An instance one level below a table's own, and what the source says lies
+/// inside it: what a solve must know of an instance a trial could not enter
+/// (introduced by #13325).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InstanceBelow {
+    /// By typed steps, as [`BelowReach::steps`] names it; a list collection,
+    /// by its own.
+    pub steps: Vec<PathStep>,
+    /// Whether it, or for a list any element, may hold a constraint: one of
+    /// its definition, of the braces written for it, or of an instance below
+    /// it, at any depth; true where the pass does not see into it.
+    pub may_hold_constraint: bool,
+    /// The sources of the table an objective inside it, at any depth, reads
+    /// directly (specification 1, "Reads directly"), its braces' included,
+    /// and what decides whether the instance is there, which each objective
+    /// inside is under; everything that reaches it where the pass does not
+    /// see into it.
+    pub objectives_read_directly_by: Vec<Source>,
+    /// Each term of an objective the table writes in its braces, in table
+    /// order, with what can affect it in the table's own terms, what decides
+    /// whether the instance is there included (#13156): a link of the table's
+    /// sources that is inside no definition's own table, so no class of
+    /// [`TableAffects::below_ties`] holds it (leaf ψ₄ #12087).
+    pub braces_terms: Vec<Vec<Source>>,
 }
 
 /// An `auto` written by path in a sub's or a keyed entry's braces (`sub m
