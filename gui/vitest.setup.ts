@@ -1,11 +1,12 @@
 // Global vitest setup, re-run once per test file: jsdom polyfills (task #5361)
-// and the per-file baseline for reused fork workers (task 7642, at the bottom).
-// That hook must run in this file's BODY: vitest re-runs a setup file per test
-// file but keeps its imports cached. See docs/notes/gui-vitest-shared-workers.md.
+// and the per-file cleanup for reused fork workers (task 7642, at the bottom).
+// Those hooks must be registered in this file's BODY: vitest re-runs a setup
+// file per test file but keeps its imports cached. See
+// docs/notes/gui-vitest-shared-workers.md.
 
 import { afterAll, afterEach } from 'vitest';
 import { cleanup } from '@solidjs/testing-library';
-import { rebindDomCapturesTo, restoreGlobalBaseline } from './vitest-shared-worker';
+import { restoreGlobalBaseline } from './vitest-shared-worker';
 
 // jsdom Range rectangle-measurement polyfills (task #5361).
 //
@@ -87,6 +88,5 @@ if (typeof document !== 'undefined' && typeof document.elementFromPoint !== 'fun
   });
 }
 
-rebindDomCapturesTo(document);
 afterEach(cleanup);
 afterAll(restoreGlobalBaseline);

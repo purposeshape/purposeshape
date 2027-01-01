@@ -60,8 +60,8 @@ export default defineConfig({
     // guard) measures selection rects via a Range and routes the resulting
     // throw to console.error, tripping ide-affordances.e2e.test.ts's
     // zero-console-error gate. The setup file installs standards-shaped stubs
-    // only when absent. Must be a global setupFile: per-test jsdom isolation
-    // means an in-test polyfill can't reach other test files.
+    // only when absent. Must be a global setupFile: a fork boots its own jsdom,
+    // so an in-test polyfill can't reach the files that run in another one.
     setupFiles: ['./vitest.setup.ts'],
     // Fails the run if the projects below do not run each gui test file in
     // exactly the project vitest-project-partition.ts assigns it (task 7642).
