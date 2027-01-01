@@ -2,9 +2,10 @@
 
 narrow returns the Narrowing record and the narrowing stage's stderr lines.
 The closure comes from affected-crates-lib.sh's affected_crates, called once
-over every changed path and never reimplemented here (PRD D15). Its text, or
-an operator override's, is parsed once into a Closure variant; narrowing and
-closure_reaches_reify_gui match on the variant.
+over every touched path, a rename counting as both its paths, and never
+reimplemented here (PRD D15). Its text, or an operator override's, is parsed
+once into a Closure variant; narrowing and closure_reaches_reify_gui match on
+the variant.
 """
 
 import re
@@ -160,15 +161,15 @@ def narrow(
 def _closure(
     decision: ScopeDecision, repo_root: Path, env: Mapping[str, str]
 ) -> tuple[Closure, tuple[str, ...]]:
-    """An operator override verbatim, else ONE affected_crates call over the changed paths."""
+    """An operator override verbatim, else ONE affected_crates call over the touched paths."""
     if not (decision.run_rust and decision.mode in (Scope.STAGED, Scope.BRANCH)):
         return NotComputed(), ()
     override = knobs.resolve(knobs.AFFECTED_CRATES_OVERRIDE, env).value
     if override:
         return parse_closure(override, from_diff=False), ()
-    if not decision.changed_paths:
+    if not decision.touched_paths:
         return NotComputed(), ()
-    result = bashcall.run(AFFECTED_CRATES, decision.changed_paths, repo_root, env)
+    result = bashcall.run(AFFECTED_CRATES, decision.touched_paths, repo_root, env)
     return parse_closure(result.stdout.rstrip("\n"), from_diff=True), result.stderr_lines
 
 
