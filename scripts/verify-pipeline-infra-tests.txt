@@ -1839,6 +1839,16 @@ tests/infra/scope_record_harness.py       tests/infra/test_verify_audit_scope.sh
 tests/infra/tree_under_test.py            tests/infra/test_verify_audit_scope.sh
 tests/infra/verify_ledger_env.py          tests/infra/test_verify_audit_scope.sh
 tests/infra/cargo_metadata_replay.py      tests/infra/test_verify_audit_scope.sh
+# Task 6077: the docs-readers member. Its own .py, the census, the map parser and the harness it imports
+# select its wrapper (scope_record_harness.py imports the other three); the planner modules, the path
+# attribution and affected-crates-lib.sh select it through their tests/infra/test_verify_*.sh rows.
+tests/infra/test_verify_docs_readers.py   tests/infra/test_verify_docs_readers.sh
+tests/infra/docs_reader_census.py         tests/infra/test_verify_docs_readers.sh
+tests/infra/infra_test_map.py             tests/infra/test_verify_docs_readers.sh
+tests/infra/scope_record_harness.py       tests/infra/test_verify_docs_readers.sh
+tests/infra/tree_under_test.py            tests/infra/test_verify_docs_readers.sh
+tests/infra/verify_ledger_env.py          tests/infra/test_verify_docs_readers.sh
+tests/infra/cargo_metadata_replay.py      tests/infra/test_verify_docs_readers.sh
 # Task 9314: auditscope.py is a package module, so it takes the glob rows as every one above. The scope file
 # it reads decides what each of the five ratchets sweeps, so an edit there runs them all.
 scripts/reify_verify/auditscope.py    tests/infra/test_verify_*.sh

@@ -3,8 +3,11 @@ docs_reader_census.py — which files under crates/, gui/, tree-sitter-reify/,
 tests/, scripts/ and hooks/ name a doc on a line that could read it, and which
 of those mentions are known not to be reads.
 
+Two members share it, each with its own rule for what a read demands:
 tests/infra/test_narrow_merge_gate_policy.py holds the narrow merge gate's docs
-allowlist to it. NOT_A_LIVE_READ is the one list of exempt mentions.
+allowlist to it, and tests/infra/test_verify_docs_readers.py the verify
+planner's registry of the docs compiled tests read. NOT_A_LIVE_READ is the one
+list of exempt mentions.
 
 The census is textual, so it is a floor: it sees a path written out on one
 line, whole or as separate segments ("docs", "x.md"), and not one built from a
@@ -61,6 +64,7 @@ SELECTED = "read by tests/infra/test_cited_test_paths_resolve.sh, which every na
 MAP_ROW = "an infra-map row: the narrow docs command runs that row's test when the doc changes"
 SKIP_METADATA = "run_all.sh skip-engine metadata (a closure row or a literal exemption); it lists paths, never reads them"
 NOT_A_GATE = "an on-demand agent script no gate runs on the checkout; tests/infra/test_review_readme.py runs it in a scratch tree"
+ON_DEMAND = "the site's only reader of the doc is an #[ignore]d on-demand test, which its crate's suite does not run"
 CORPUS_TEXT = (
     "corpus-entry provenance/rule/note/today text and runner messages; the corpus runner opens only files "
     "under its own tests/corpus tree"
@@ -133,6 +137,10 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
         ("tests/infra/test_verify_scope.sh", "docs/gui-event-channels/solver-progress.md"),
         ("tests/infra/verify_scenarios.py", "docs/gui-event-channels/solver-progress.md"),
     ),
+    **_entries(
+        ON_DEMAND,
+        ("crates/reify-audit/tests/baseline_report_freshness.rs", "docs/architecture-audit/g-tool-baseline-report.md"),
+    ),
     **_entries(SELECTED, ("tests/infra/cited-test-path-baseline.manifest", "*")),
     **_entries(MAP_ROW, ("scripts/verify-pipeline-infra-tests.txt", "*")),
     **_entries(
@@ -170,6 +178,7 @@ NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
         ("crates/reify-kernel-occt/tests/harness_occt/step_document_integration.rs", "docs/prds/v0_6/step-assembly-import.md"),
         ("crates/reify-lsp/src/lib.rs", "docs/prds/v0_6/tooling-front-end.md"),
         ("crates/reify-spec-conformance/tests/fixture_tree.rs", "docs/prds/v0_6/spec-conformance-suite.md"),
+        ("crates/reify-test-support/src/rung_ratchet.rs", "docs/notes/old-evaluation-core-hold.toml"),
         ("crates/reify-syntax/src/ts_parser.rs", "docs/prds/v0_6/stdlib-namespace.md"),
         ("gui/src-tauri/src/debug_protocol.rs", "docs/debug-mcp-recipe.md"),
         ("gui/src-tauri/src/debug_protocol.rs", "docs/prds/v0_3/mesh-morphing.md"),

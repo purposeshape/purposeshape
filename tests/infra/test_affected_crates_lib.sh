@@ -67,7 +67,8 @@
 #      a synthetic workspace (a subshell-scoped cargo() stub), each with a
 #      hand-written expected set — crate src and tests/ files, an inert
 #      crates/README.md against a crate-owned README, a per-crate manifest,
-#      tests/infra and its prefix boundary (tests/infrastructure/), docs,
+#      tests/infra and its prefix boundary (tests/infrastructure/), docs, a doc
+#      a compiled test reads (task 6077: its reader, though nothing seeds),
 #      every C4 global glob, an empty crate name, a crates/ root manifest,
 #      the dev-dep-of-a-dev-dep exclusion, gui/src-tauri, gui/src, a renamed
 #      or deleted crate directory (with its stderr cause), an unmappable
@@ -264,6 +265,9 @@ _routing_case() {
     assert "ROUTING $1: $2 -> [$3]" _check_routing_case "$2" "$3"
 }
 
+# A doc that one reify-cli test reads, so its edit must reach that crate.
+_ROUTING_READ_DOC="docs/prds/v0_6/units-length-gate-completion.md"
+
 _routing_case "crate src file"                 crates/rt-leaf/src/lib.rs   "rt-leaf"
 _routing_case "crate tests/ file"              crates/rt-leaf/tests/it.rs  "rt-leaf"
 _routing_case "crates/ README owned by no crate (inert)" \
@@ -276,6 +280,8 @@ _routing_case "tests/infra path"               tests/infra/test_cpu_load_governa
 _routing_case "tests/infra prefix boundary (C5)" \
                                                tests/infrastructure/x      "ALL"
 _routing_case "docs/ path"                     docs/architecture/x.md      ""
+_routing_case "docs/ path a compiled test reads (its reader, unioned with no seed)" \
+                                               "$_ROUTING_READ_DOC"        "reify-cli"
 _routing_case "workspace-root Cargo.toml (C4)" Cargo.toml                  "ALL"
 _routing_case "workspace-root Cargo.lock (C4)" Cargo.lock                  "ALL"
 _routing_case ".cargo/ config (C4)"            .cargo/config.toml          "ALL"
@@ -312,6 +318,14 @@ _check_routing_corpus_with_crate_source() {
 }
 assert "ROUTING corpus .ri with a crate source: the union of both closures" \
     _check_routing_corpus_with_crate_source
+
+_check_routing_read_doc_with_crate_source() {
+    _routing_run "$_ROUTING_READ_DOC" crates/rt-leaf/src/lib.rs || return 1
+    echo "got=[$_ROUTING_OUT] rc=$_ROUTING_RC stderr=[$_ROUTING_ERR]"
+    [ "$_ROUTING_RC" = 0 ] && [ "$_ROUTING_OUT" = "reify-cli rt-leaf" ]
+}
+assert "ROUTING a doc a compiled test reads with a crate source: the source's closure plus the doc's reader" \
+    _check_routing_read_doc_with_crate_source
 
 # _check_routing_unresolvable_class <word> <package>... — over this workspace,
 # which cannot resolve corpus_reader, a corpus .ri is exactly ALL with <word>
@@ -817,9 +831,11 @@ _once_probe_once() {
     local dir
     local -a docs cli corpus
     dir="$(mktemp -d "${TMPDIR:-/tmp}/reify-once.XXXXXX")" || return 1
-    # Minus the language spec, the one docs/*.md that seeds a crate (task 6909;
-    # SPEC-COUPLED below), so this list still seeds nothing.
-    mapfile -t docs < <(git -C "$REPO_ROOT" ls-files -- 'docs/*.md' ':!docs/reify-language-spec.md')
+    # Every docs/*.md whose attribute record names no crate: the docs compiled
+    # tests read name their readers (PATH-FACTS below).
+    mapfile -t docs < <(git -C "$REPO_ROOT" ls-files -- 'docs/*.md' \
+        | python3 -S "$_ATTRIBUTION_CLI" attribute --format tsv \
+        | awk -F'\t' '$4 == "-" && $5 == "-" && $6 == "-" { print $7 }')
     mapfile -t cli < <(git -C "$REPO_ROOT" ls-files -- crates/reify-cli)
     mapfile -t corpus < <(git -C "$REPO_ROOT" ls-files -- 'examples/*.ri')
     _once_probe "$dir" docs "${docs[@]}"
@@ -847,7 +863,7 @@ _check_once() {
         && [ "$(_once_count "$log" '^python3 .* closure')" -eq "$3" ] \
         && [ "$(_once_count "$log" '^cargo metadata')" -eq "$3" ]
 }
-assert "ONCE: affected_crates over every tracked docs/**/*.md runs attribute exactly once, closure and cargo metadata never" \
+assert "ONCE: affected_crates over every tracked docs/**/*.md that names no crate runs attribute exactly once, closure and cargo metadata never" \
     _check_once docs 1 0
 assert "ONCE: affected_crates over every tracked crates/reify-cli/** runs attribute, closure and cargo metadata exactly once each" \
     _check_once cli 1 1
@@ -1433,6 +1449,7 @@ _PATH_FACTS_EXPECTED=(
     $'0\t1\tother\t-\t-\t-\tdocs/x.md'
     $'0\t1\tother\treify-spec-conformance\t-\treify-syntax,tree-sitter-reify\tdocs/reify-language-spec.md'
     $'0\t1\tother\treify-spec-conformance\t-\t-\tdocs/reify-language-spec.tombstones'
+    $'0\t1\tother\t-\t-\treify-cli\tdocs/prds/v0_6/units-length-gate-completion.md'
     $'0\t0\tother\t-\t-\t-\t'
     $'1\t0\tother\t-\t-\t-\tCargo.lock'
     $'0\t0\tcrates\treify-expr\t-\treify-build-utils\tcrates/reify-expr/Cargo.toml'
