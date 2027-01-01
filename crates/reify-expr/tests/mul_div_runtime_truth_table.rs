@@ -2,24 +2,17 @@
 //!
 //! Pins the *runtime* half of the static-vs-runtime Mul/Div truth table —
 //! `eval_mul` (`crates/reify-expr/src/lib.rs:4354-4629`) and `eval_div`
-//! (`:4631-4780`) — as table-driven characterization tests, driven
-//! exclusively through the public `eval_expr` path. Neither private function
-//! is called directly; the lib.rs `#[cfg(test)]` helpers (`lit`/`mm_val`)
-//! are invisible to an integration test, and the public path is exactly
-//! what β3's parity test will use, so pinning through it makes this suite a
-//! faithful reference.
+//! (`:4631-4780`) — as table-driven tests, driven exclusively through the
+//! public `eval_expr` path. Neither private function is called directly; the
+//! lib.rs `#[cfg(test)]` helpers (`lit`/`mm_val`) are invisible to an
+//! integration test, and the public path is exactly what β3's parity test will
+//! use, so pinning through it makes this suite a faithful reference.
 //!
-//! Cites `docs/prds/v0_6/compiler-type-hygiene.md` §2 (the Mul/Div
-//! inventory), §7.2 (the truth-table contract), and design decisions 2
-//! (characterization-first: RED = PRD-inventory assertion, GREEN = pin the
-//! OBSERVED output) and 5 (degenerate `scale_components` shapes are
-//! NOT-intentional). β2 (the static `infer_binop_type` fix) is written
-//! against this frozen inventory; β3 (the runtime/static parity test) cites
-//! it directly.
-//!
-//! **Characterization-only: this file makes NO production changes.** Every
-//! row is reconciled to the OBSERVED runtime output — GREEN is reached with
-//! zero edits to `eval_mul`/`eval_div`.
+//! Each row pins the intended result of `eval_mul`/`eval_div` for one operand
+//! pairing. A red row is an evaluator regression unless the operator rules
+//! themselves changed; then rewrite the row first and the evaluator after it.
+//! The static table, `infer_mul_div_result` in reify-compiler, must agree with
+//! these rows. Contract: `docs/prds/v0_6/compiler-type-hygiene.md` §7.2.
 //!
 //! Row classification tags used throughout, one per pinned row:
 //! - `INTENTIONAL` — a deliberate arm in `eval_mul`/`eval_div`.
