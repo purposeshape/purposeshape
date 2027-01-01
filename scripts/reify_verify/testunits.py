@@ -39,7 +39,6 @@ and each step has a session of its own (stepproc). Importing this module
 starts nothing.
 """
 
-import json
 import os
 import subprocess
 import tempfile
@@ -55,6 +54,7 @@ from reify_verify.childproc import CallResult
 from reify_verify.diagnostics import WARNING, emit
 from reify_verify.plan import NextestRun, Step, TestUnitsBegin, TestUnitsOpen, pass_body
 from reify_verify.programs import PassFiles, PassName, Program
+from reify_verify.unitdocuments import BuildAnswer
 
 CLIENT_ENV = "DF_VERIFY_UNITS"
 SESSION_DIR_ENV = "DF_VERIFY_UNITS_SESSION"
@@ -65,55 +65,10 @@ POLICY_ENV = "REIFY_TEST_UNITS_POLICY"
 POLICY_FILE = "verify-units.toml"
 REPORT = f"{PassFiles.ROOT}/test-units.txt"
 SESSION_REPORT = "report.json"
-BUILD_SCHEMA = "df.verify-build/1"
 NO_TESTS_ALLOWED = "--no-tests=pass"
 SAYS = f"{WARNING}test-unit cache: "
 NOT_PUT_BACK = 1
 FAILED = f"verify.sh: FAILED (exit {NOT_PUT_BACK}): test-unit cache: "
-_ANSWER_KEYS = frozenset({"schema", "build", "left_out", "would_leave_out"})
-
-
-@dataclass(frozen=True)
-class BuildAnswer:
-    """begin's or open's answer (df.verify-build/1): the programs to build, and those left out with their tests."""
-
-    build: tuple[str, ...]
-    left_out: Mapping[str, tuple[str, ...]]
-
-    @classmethod
-    def from_json(cls, text: str) -> "BuildAnswer":
-        """The answer `text` holds; a ValueError naming the field for anything it does not know."""
-        try:
-            wire = json.loads(text)
-        except ValueError as error:
-            raise ValueError(f"the answer is no JSON: {error}") from None
-        if not isinstance(wire, dict):
-            raise ValueError("the answer is no JSON object")
-        if wire.get("schema") != BUILD_SCHEMA:
-            raise ValueError(f"the answer's schema is {wire.get('schema')!r}, not {BUILD_SCHEMA!r}")
-        odd = sorted(_ANSWER_KEYS ^ set(wire))
-        if odd:
-            raise ValueError(f"the answer's {odd[0]!r} is {'unknown' if odd[0] in wire else 'missing'}")
-        _program_tests(wire, "would_leave_out")
-        return cls(_names(wire["build"], "build"), _program_tests(wire, "left_out"))
-
-
-def _names(value: object, field: str) -> tuple[str, ...]:
-    if not isinstance(value, list) or not all(isinstance(name, str) and name for name in value):
-        raise ValueError(f"the answer's {field!r} is no list of names")
-    return tuple(value)
-
-
-def _program_tests(wire: Mapping, field: str) -> dict[str, tuple[str, ...]]:
-    entries = wire[field]
-    if not isinstance(entries, list):
-        raise ValueError(f"the answer's {field!r} is no list")
-    found = {}
-    for entry in entries:
-        if not isinstance(entry, dict) or set(entry) != {"program", "tests"} or not isinstance(entry["program"], str):
-            raise ValueError(f"the answer's {field!r} holds {entry!r}, not a program with its tests")
-        found[entry["program"]] = _names(entry["tests"], field)
-    return found
 
 
 @dataclass(frozen=True)
