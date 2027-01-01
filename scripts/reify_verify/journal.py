@@ -10,7 +10,9 @@ An active Journal is a `reify-verify-journal.*` dir under TMPDIR holding
 the plan file (reify_verify.journalplan), every step's render and typed
 phase, and journal.jsonl. Its run id
 reaches every step; each step also gets its own REIFY_RUN_ALL_TIMING_OUT. A
-step verify-ledger.py's run-begin names is snapshotted at both edges. The
+step verify-ledger.py's run-begin names is snapshotted at both edges. Before
+finalize, units_counted adds what the test-unit cache did with the tests of
+each step that was handed its session (testunits.counts_by_step). The
 script's stderr goes to the journal's errors.log, except finalize's, which
 stays verify's: finalize consumes the journal, which is removed after it.
 Every call runs `python3 <script>` with LD_LIBRARY_PATH set to
@@ -18,6 +20,7 @@ REIFY_AMBIENT_LD_LIBRARY_PATH; none can change the plan, stdout or the exit
 status. Importing this module runs nothing.
 """
 
+import json
 import os
 import random
 import shutil
@@ -33,6 +36,7 @@ from reify_verify.bashcall import ScriptCall
 from reify_verify.journalplan import JournalStep, write_plan
 from reify_verify.maincheckout import main_checkout_dir
 from reify_verify.nextest import confirm_report
+from reify_verify.unitdocuments import Uncounted, UnitCounts
 
 VERIFY_LEDGER = ScriptCall("scripts/verify-ledger.py")
 JOURNAL_PREFIX = "reify-verify-journal."
@@ -70,6 +74,9 @@ class NoJournal:
     def step_ended(self, _index: int, _rc: int) -> None:
         return None
 
+    def units_counted(self, _by_step: Mapping[int, UnitCounts | Uncounted]) -> None:
+        return None
+
     def finalize(self, _exit_code: int, _signal: str) -> None:
         return None
 
@@ -97,6 +104,11 @@ class Journal:
         self._append(f'{{"ev":"step_end","index":{index},"at":{_epoch(time.time())},"rc":{rc}}}')
         if index in self._snapshots:
             self._boundary(index, "after", "--junit", confirm_report(self._tool.env))
+
+    def units_counted(self, by_step: Mapping[int, UnitCounts | Uncounted]) -> None:
+        """Note, by step index, what the test-unit cache did with the step's tests, or why nobody counted it."""
+        for index, counts in by_step.items():
+            self._append(json.dumps({"ev": "test_units", "index": index, **_units_event(counts)}))
 
     def finalize(self, exit_code: int, signal: str) -> None:
         """Append the run's record, carrying `exit_code` and `signal` (INT, TERM, HUP or ""), then remove the journal."""
@@ -214,6 +226,20 @@ def _journal_dir(steps: Sequence[JournalStep], env: Mapping[str, str]) -> Path |
         shutil.rmtree(directory, ignore_errors=True)
         return None
     return directory
+
+
+def _units_event(counts: UnitCounts | Uncounted) -> dict[str, object]:
+    """One step's fields of a test_units event, under the names the ledger's record gives them."""
+    if isinstance(counts, Uncounted):
+        return {"available": False, "reason": counts.reason}
+    return {
+        "class": counts.unit_class,
+        "replayed": counts.replayed,
+        "would_replay": counts.would_replay,
+        "ran": counts.ran,
+        "programs_left_out": counts.programs_left_out,
+        "tests_left_out": counts.tests_left_out,
+    }
 
 
 def _run_id() -> str:

@@ -41,13 +41,14 @@ or that child is registered, so the cleanup knows each of them. Planning
 takes seconds, so a signal is never deferred for long. The cleanup runs once on every way out, signals then doing
 nothing: the node lane, if still unjoined, and a step still running are torn
 down (teardown), lane first; then a held slot is released or a holder still
-acquiring abandoned; then the run records are written, the background
-verdict (sweep), the detect record a recording test run leaves for
---confirm-failed (detectrecord, opened before planning, so a refusal
-replaces it too) and the instrumentation journal's record (journal), each
-carrying the run's status; then the test-count tally's scratch dir is
-removed; and a nextest config the plan generated is removed, though a
-caller's never is. Any other exception is raised again after the cleanup.
+acquiring abandoned; then the run records are written, each carrying the
+run's status: the background verdict (sweep), the detect record a recording
+test run leaves for --confirm-failed (detectrecord, opened before planning,
+so a refusal replaces it too) and the instrumentation journal's record
+(journal), which also says what the test-unit cache did with each pass's
+tests; then the test-count tally's scratch dir is removed; and a nextest
+config the plan generated is removed, though a caller's never is. Any other
+exception is raised again after the cleanup.
 
 The test-unit cache's close (testunits) is made once on every way out, when
 every test has ended. A run that executed every step makes it right after
@@ -55,8 +56,9 @@ the last, its lane joined and its status printed; that close may take
 minutes, and a signal during it ends the run like any other, so the records
 are written at once. On any other way out the cleanup makes it, after the
 teardown: a run that ended by itself, by a failure or a refusal, closes
-before its records, and a signalled one last, since whoever sent the signal
-may send KILL seconds later. In either order, what the first raises does not
+before its records, which then hold its counts, and a signalled one last,
+since whoever sent the signal may send KILL seconds later; its record says
+that they are missing. In either order, what the first raises does not
 skip the second.
 
 Each step runs under the journal's env for it, with the tally's additions
@@ -217,6 +219,7 @@ class RunState:
         if self.detect is not None:
             self.detect.record(status)
         if self.journal is not None:
+            self.journal.units_counted(self.units.counts_by_step())
             self.journal.finalize(status, signal_name)
         if self.tally is not None:
             self.tally.close()
