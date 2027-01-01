@@ -1709,7 +1709,10 @@ narrow_merge_gate:
 # Step 2 (Leo, 2026-12-23; task 12784, dark_factory gate 15150 after task 15129): the
 # architect shape with the codex gpt-6.3-astra arm (the fifth candidate), compared against
 # production's plan, not the Opus control (an architect block skips every implementer
-# arm, the control included); no consequence shape. daily_budget_usd is set high
+# arm, the control included). Step 3 (Leo, 2027-01-01, dark_factory esc-5394-1): Sol, Astra
+# and Neon join the implementer arms; architect-fable52-max and architect-opus-max join the
+# architect shape; and the architect-consequence shape has Opus build from each candidate
+# architect's plan, which spends the capped Claude pool. daily_budget_usd is set high
 # by hand while the budget still counts list dollars on this host (no private price
 # sheet yet, dark_factory task 14285). A tripped guard pauses the campaign, and nothing
 # lifts that pause until dark_factory task 7528 lands. To stop the campaign set
@@ -1717,13 +1720,18 @@ narrow_merge_gate:
 shadow_eval:
   enabled: true
   sample_rate: 0.05
-  shapes: [implementer, architect]
+  shapes: [implementer, architect, architect-consequence]
   candidates:
     - implementer-opus-xhigh-control
     - implementer-fable52-high
     - mimo-v2.6-flash-endpoint
     - glm-5.3-flash-endpoint
+    - codex-gpt6.2-sol
+    - codex-gpt6.3-astra
+    - gemini-4-neon-high-antigravity
     - architect-codex-gpt6.3-astra
+    - architect-fable52-max
+    - architect-opus-max
   control: implementer-opus-xhigh-control
   daily_budget_usd: 300.0
 
