@@ -686,15 +686,17 @@ Mesh-morph maps `SolveStop` onto its existing `ElasticityFailure` (C11).
   factorisation and N substitutions. The Info says "factor reused (case k)", where case k is the one
   whose solve built the factor: a case with a zero load prepares a session but never factors (S8).
   The scope dies with the call. P6 has the per-case cost.
-- **The scope's memory is bounded.** Before it keeps a new session it drops its oldest ones, until
-  what the kept ones hold, each session's `K` and predicted factor or built hierarchy (`held_bytes`),
-  is within `direct_ceiling`. The newest is always kept. Those sizes depend only on the system and the
+- **The scope's memory is bounded.** It drops its oldest sessions until what the kept ones hold, each
+  session's `K` and predicted factor or built hierarchy (`held_bytes`), is within `direct_ceiling`:
+  when it keeps a new session, and again after every solve, because a hierarchy counts only once a solve
+  has built it. The session in use is always kept. Those sizes depend only on the system and the
   policy, so which cases reuse a session never depends on the machine. [Amended 2027-01-01, γ #8376]
 - **That bound is on the kept sessions, not on the call's peak.** An adaptive case's refined meshes
   are solved outside the scope, each holding its own `K` and factor on top of the kept sessions until
-  its solve returns. ι's admission (S12) does not count the kept sessions either: it limits the
-  factorisations in flight, the orphan's and the new one's. So a sweep can hold about twice
-  `direct_ceiling`: one for what it keeps, one for what is in flight.
+  its solve returns, and a hierarchy comes on top of them until the solve that builds it returns. ι's
+  admission (S12) does not count the kept sessions either: it limits the factorisations in flight, the
+  orphan's and the new one's. So a sweep can hold about twice `direct_ceiling`: one for what it keeps,
+  one for what is in flight.
 - **Where support grouping is exercised.** On the dims (synthetic) path a face support does not
   reach `K`: `solve_cantilever_fea` clamps the root face (`SYNTHETIC_CLAMP_FACE`) unless the case
   names only `PointSupport`s, and a face support only drives the "insufficient supports" advisory

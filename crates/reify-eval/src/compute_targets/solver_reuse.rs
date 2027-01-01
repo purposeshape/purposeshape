@@ -20,8 +20,10 @@ pub(crate) struct SolverReuse {
     sessions: RefCell<Vec<Session>>,
 }
 
+type SessionKey = (ContentHash, LinearSolverChoice);
+
 struct Session {
-    key: (ContentHash, LinearSolverChoice),
+    key: SessionKey,
     solver: SpdSolver,
     /// The case whose solve built the factor; `None` until one has.
     factored_by: Option<String>,
@@ -48,8 +50,10 @@ impl CaseReuse<'_> {
     /// `system` and `choice`, or else on a new one from `prepare`, which it
     /// keeps. Returns the solution and the case whose factor it reused, if any.
     ///
-    /// The oldest sessions are dropped until what the kept ones hold fits
-    /// `byte_limit`. The newest is always kept.
+    /// The oldest other sessions are dropped until what the kept ones hold
+    /// fits `byte_limit`: before a new session's first solve, and after every
+    /// solve, since one on the iterative tier can have built a hierarchy. This
+    /// case's own session is always kept.
     pub(crate) fn solve<E>(
         self,
         system: Arc<SpdSystem>,
@@ -60,42 +64,48 @@ impl CaseReuse<'_> {
     ) -> Result<(Solution, Option<String>), E> {
         let key = (system.content_hash(), choice);
         let mut sessions = self.solvers.sessions.borrow_mut();
-        let slot = match sessions.iter().position(|session| session.key == key) {
-            Some(slot) => slot,
-            None => {
-                let solver = prepare(system)?;
-                make_room(&mut sessions, solver.held_bytes(), byte_limit);
-                sessions.push(Session {
-                    key,
-                    solver,
-                    factored_by: None,
-                });
-                sessions.len() - 1
-            }
-        };
-        let session = &mut sessions[slot];
+        if !sessions.iter().any(|session| session.key == key) {
+            let solver = prepare(system)?;
+            sessions.push(Session {
+                key,
+                solver,
+                factored_by: None,
+            });
+            drop_oldest_but(key, &mut sessions, byte_limit);
+        }
+        let session = sessions
+            .iter_mut()
+            .find(|session| session.key == key)
+            .expect("found or just kept");
 
         let had_factor = session.solver.has_factor();
         let solved = solve(&mut session.solver);
         if !had_factor && session.solver.has_factor() {
             session.factored_by = Some(self.case.to_string());
         }
+        let factored_by = session.factored_by.clone();
+        drop_oldest_but(key, &mut sessions, byte_limit);
+
         let solution = solved?;
         let factor_from = match solution.report.reuse {
-            FactorReuse::SessionFactor => session.factored_by.clone(),
+            FactorReuse::SessionFactor => factored_by,
             _ => None,
         };
         Ok((solution, factor_from))
     }
 }
 
-/// Drops the oldest of `sessions` until they and `new_bytes` more fit
-/// `byte_limit`, or none is left.
-fn make_room(sessions: &mut Vec<Session>, new_bytes: u64, byte_limit: u64) {
+/// Drops the oldest of `sessions` until the rest fit `byte_limit`, but never
+/// the one of `key`.
+fn drop_oldest_but(key: SessionKey, sessions: &mut Vec<Session>, byte_limit: u64) {
     let mut kept_bytes: u64 = sessions.iter().map(|s| s.solver.held_bytes()).sum();
-    while !sessions.is_empty() && kept_bytes + new_bytes > byte_limit {
-        kept_bytes -= sessions.remove(0).solver.held_bytes();
-    }
+    sessions.retain(|session| {
+        let keep = kept_bytes <= byte_limit || session.key == key;
+        if !keep {
+            kept_bytes -= session.solver.held_bytes();
+        }
+        keep
+    });
 }
 
 #[cfg(test)]
@@ -215,6 +225,21 @@ mod tests {
         k1
     }
 
+    /// What an iterative session holds once a solve has built its hierarchy,
+    /// the same for K1 and K2.
+    fn solved_iterative_bytes() -> u64 {
+        let [k1, k2] = [K1, K2].map(|diagonal| {
+            let mut solver =
+                prepare(system(diagonal), LinearSolverChoice::Iterative).expect("prepare");
+            solve(&mut solver, &rhs(1)).expect("PCG converges");
+            solver.held_bytes()
+        });
+        assert_eq!(k1, k2, "premise: one pattern, one size");
+        let unsolved = session_bytes(LinearSolverChoice::Iterative);
+        assert!(k1 > unsolved, "premise: {k1} against {unsolved} bytes");
+        k1
+    }
+
     fn bits(solution: &Solution) -> Vec<u64> {
         solution.u.iter().map(|u| u.to_bits()).collect()
     }
@@ -306,14 +331,24 @@ mod tests {
 
     #[test]
     fn an_iterative_session_counts_the_matrix_and_the_hierarchy_a_solve_built() {
-        let unsolved = session_bytes(LinearSolverChoice::Iterative);
-        let mut solver = prepare(system(K1), LinearSolverChoice::Iterative).expect("prepare");
-        solve(&mut solver, &rhs(1)).expect("PCG converges");
-        let solved = solver.held_bytes();
-        assert!(solved > unsolved, "{solved} against {unsolved} bytes");
-        for (byte_limit, prepared) in [(solved + unsolved - 1, 3), (solved + unsolved, 2)] {
+        let solved = solved_iterative_bytes();
+        for (byte_limit, prepared) in [(2 * solved - 1, 3), (2 * solved, 2)] {
             let sweep = Sweep::new(LinearSolverChoice::Iterative, byte_limit);
             assert_eq!(sweep.k1_k2_k1(), [None, None, None]);
+            assert_eq!(sweep.prepared.get(), prepared, "{byte_limit} bytes");
+        }
+    }
+
+    /// A zero load prepares a session that holds no hierarchy, so the case
+    /// that reuses it is the one that makes it grow.
+    #[test]
+    fn a_reused_session_that_grows_makes_room_for_its_hierarchy() {
+        let solved = solved_iterative_bytes();
+        for (byte_limit, prepared) in [(2 * solved - 1, 3), (2 * solved, 2)] {
+            let sweep = Sweep::new(LinearSolverChoice::Iterative, byte_limit);
+            sweep.solve("unloaded 1", K1, &[0.0; N]);
+            sweep.solve("unloaded 2", K2, &[0.0; N]);
+            sweep.k1_k2_k1();
             assert_eq!(sweep.prepared.get(), prepared, "{byte_limit} bytes");
         }
     }
