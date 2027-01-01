@@ -10783,6 +10783,20 @@ entries:
     manifested_phase: unknown
     note: Warm-lane task directory lacks .task/plan.json, so the agent's Read of the expected plan file fails with 'File does not exist'.
     evidence_quote: '(record 25) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-51/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-51.'
+  - date: '2026-12-31'
+    project: reify
+    session: 77970ffa-0c57-483d-a860-1ef844334f25
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: 'Not Found signal: the agent ran wc on .task/plan.json in a warm-lane worktree and got ''No such file or directory'', the missing-plan.json bootstrap condition this entry names.'
+    evidence_quote: 'wc: .task/plan.json: No such file or directory'
+  - date: '2026-12-31'
+    project: reify
+    session: eaf7cc3f-3d68-4a40-9eb4-98beb42feb28
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Warm-lane task bootstrap is missing plan.json, and the agent's Read of it fails as not-found.
+    evidence_quote: '(record 25) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-40/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-40.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -11158,6 +11172,13 @@ entries:
     origin_phase: unknown
     manifested_phase: unknown
     note: 'The agent submitted a Grep pattern containing a look-ahead, and ripgrep rejected it because look-around is unsupported in this tool. This is the mechanism the entry names: the agent assumed full PCRE support.'
+    evidence_quote: 'error: look-around, including look-ahead and look-behind, is not supported'
+  - date: '2026-12-31'
+    project: reify
+    session: eaf7cc3f-3d68-4a40-9eb4-98beb42feb28
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A Grep pattern using look-ahead and negative look-ahead fails because the tool rejects PCRE look-around.
     evidence_quote: 'error: look-around, including look-ahead and look-behind, is not supported'
 - id: entry-cand-20260724-6
   title: Foreground build reproduction killed by harness timeout before yielding the real error
@@ -14639,6 +14660,13 @@ entries:
     manifested_phase: unknown
     note: A guessed path (/tmp/8689-v4/SUMMARY) was probed with stderr suppressed, so the missing file surfaced only as a bare exit 1. The agent then re-ran with 2>&1 to reveal the real 'No such file' error. The exit code differs from the entry's exit 2, but the mechanism matches.
     evidence_quote: cat /tmp/8689-v4/SUMMARY 2>/dev/null
+  - date: '2026-12-31'
+    project: reify
+    session: 905cf74b-fb43-4c0d-b91a-6c5f6fc544dc
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Agent probed guessed example subdirectories (fea, modal, dynamics, kinematic, buckling) with stderr suppressed, so the nonexistent paths surfaced only as a bare exit 2.
+    evidence_quote: '(record 541) Bash({"command": "sed -n 2547,2760p docs/reify-stdlib-reference.md | cut -c1-600; ls examples/*fea* examples/modal examples/dynamics examples/kinematic examples/buckling 2>/dev/null", "description": "Read ...) -> [exit 2] Exit code 2'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -15041,6 +15069,13 @@ entries:
     manifested_phase: unknown
     note: A task-meta iteration artifact (.task/iterations.jsonl) is missing in the warm lane at the expected path, and the agent's read fails with 'File does not exist'.
     evidence_quote: '(record 27) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-51/.task/iterations.jsonl"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-51.'
+  - date: '2026-12-31'
+    project: reify
+    session: eaf7cc3f-3d68-4a40-9eb4-98beb42feb28
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Reads of .task/plan.json and .task/iterations.jsonl both return 'File does not exist' in a warm-lane worktree, so the bootstrap artifacts are missing.
+    evidence_quote: '(record 25) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-40/.task/plan.json"}) -> File does not exist.'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -16261,6 +16296,13 @@ entries:
     manifested_phase: unknown
     note: Read of a large doc with limit 250 exceeded the 25000-token cap; the tool error asked for a smaller limit, and the agent had to re-read with a reduced range.
     evidence_quote: File content (39685 tokens) exceeds maximum allowed tokens (25000). That count is for the range asked for. With this offset, set limit to 140 or less, or search for specific content.
+  - date: '2026-12-31'
+    project: reify
+    session: eaf7cc3f-3d68-4a40-9eb4-98beb42feb28
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Read with limit 140 on a large transcript file exceeds the 50000-token cap and the tool asks for a smaller limit or allow_large.
+    evidence_quote: File content (55059 tokens) exceeds maximum allowed tokens (50000). That count is for the range asked for. With this offset, set limit to 6 or less, or search for specific content.
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -37556,6 +37598,58 @@ candidates:
     origin_phase: unknown
     manifested_phase: unknown
     evidence_quote: the skill lists scratch break `a1` as never reached, but the un-ignored test catches it.
+- id: cand-20261231-1
+  title: Canon verify tests reference a crate path that no longer exists, reddening every local verify run
+  cause: Infra tests hard-code a path under /opt/reify-canon/ws/crates/ that is absent after a policy change, so the verify gate fails for reasons unrelated to the code under change.
+  area: verify-gates
+  first_seen: '2026-12-31'
+  disposition: pending
+  sightings:
+  - date: '2026-12-31'
+    project: reify
+    session: 1108d177-a68d-4a53-8506-db9f0002c74f
+    origin_phase: unknown
+    manifested_phase: verify
+    evidence_quote: reddened test_tree_sitter_abi_pin.sh and test_tree_sitter_build_rs.sh in every local canon verify since the policy change
+- id: cand-20261231-2
+  title: Literal per-file merge-gate manifest cannot cover infra tests that do not yet exist or were renamed
+  cause: The merge-gate suite is defined by a literal per-file manifest, so new or renamed infra tests are never included and a change to the suite itself is needed to cover them.
+  area: merge-gate
+  first_seen: '2026-12-31'
+  disposition: pending
+  sightings:
+  - date: '2026-12-31'
+    project: reify
+    session: 1108d177-a68d-4a53-8506-db9f0002c74f
+    origin_phase: unknown
+    manifested_phase: merge
+    evidence_quote: A literal-per-file manifest cannot cover an infra test that does not exist yet, and a new/renamed infra test changes the merge-gate suite itself, so it is definitionally never covered
+- id: cand-20261231-3
+  title: Canon verify scripts cd into a nonexistent crate path, reddening tests on every local verify
+  cause: A verify-path script references /opt/reify-canon/ws/crates/reify-exec-lookup, which does not exist, so the tests that run it fail on every local canon verify after a policy change.
+  area: verify
+  first_seen: '2026-12-31'
+  disposition: pending
+  sightings:
+  - date: '2026-12-31'
+    project: reify
+    session: 77970ffa-0c57-483d-a860-1ef844334f25
+    origin_phase: unknown
+    manifested_phase: verify
+    evidence_quote: '...mand { cd "/opt/reify-canon/ws/crates/reify-exec-lookup" ... }` / `caused by: No such file or directory (os error 2)`. This reddened test_tree_sitter_abi_pin.sh and test_tree_sitter_build_rs.sh in every local canon verify since the policy change'
+- id: cand-20261231-4
+  title: Task spec asserts a symbol is absent when it already exists, risking duplicate implementation
+  cause: The task spec states that no impl DiagnosticCode exists, but one does; only the family predicate is missing. A stale or inaccurate claim about codebase state in the spec can lead the agent to re-create existing code.
+  area: task-spec accuracy vs. current codebase state
+  first_seen: '2026-12-31'
+  disposition: pending
+  sightings:
+  - date: '2026-12-31'
+    project: reify
+    session: 2fda6169-01ee-4396-aed6-0e308b012a07
+    origin_phase: unknown
+    manifested_phase: implement
+    evidence_quote: '**Premise correction:** the task says no `impl DiagnosticCode` exists, but one does. Only the family predicate is missing.'
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:
