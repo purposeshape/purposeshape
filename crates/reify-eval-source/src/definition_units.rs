@@ -58,6 +58,7 @@ pub(crate) fn finish<'p, 'm>(
 ) -> Vec<Definition> {
     let mut tables = Vec::with_capacity(lowered.len());
     let mut pending = Vec::with_capacity(lowered.len());
+    let mut texts = Vec::with_capacity(lowered.len());
     let mut used = Vec::with_capacity(lowered.len());
     let mut precisions = Vec::with_capacity(lowered.len());
     let names = StructureNames::new(
@@ -80,6 +81,7 @@ pub(crate) fn finish<'p, 'm>(
         let LoweredTable {
             members,
             pending: units,
+            argument_texts,
             type_arguments,
             sub_edges: _,
             specialisations: _,
@@ -101,6 +103,7 @@ pub(crate) fn finish<'p, 'm>(
         ));
         let specialised = !name.type_arguments().is_empty();
         tables.push((name, form, marks, members));
+        texts.push(argument_texts);
         pending.push((
             specialised,
             units,
@@ -172,21 +175,23 @@ pub(crate) fn finish<'p, 'm>(
     drop(units_by_name);
     let mut definitions: Vec<Definition> = tables
         .into_iter()
-        .zip(units)
+        .zip(units.into_iter().zip(texts))
         .zip(used)
         .zip(precisions)
         .map(
-            |((((name, form, marks, members), units), uses), (own_precision, module_precision))| {
-                Definition {
-                    name,
-                    form,
-                    members,
-                    units,
-                    uses,
-                    marks,
-                    own_precision,
-                    module_precision,
-                }
+            |(
+                (((name, form, marks, members), (units, argument_texts)), uses),
+                (own_precision, module_precision),
+            )| Definition {
+                name,
+                form,
+                members,
+                units,
+                argument_texts,
+                uses,
+                marks,
+                own_precision,
+                module_precision,
             },
         )
         .collect();

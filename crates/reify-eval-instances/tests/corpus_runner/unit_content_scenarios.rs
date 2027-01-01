@@ -428,6 +428,7 @@ fn definition_differences(before: &Definition, after: &Definition) -> Vec<&'stat
         form,
         members,
         units,
+        argument_texts,
         uses,
         marks: Marks {
             test,
@@ -441,6 +442,7 @@ fn definition_differences(before: &Definition, after: &Definition) -> Vec<&'stat
         ("form", *form == after.form),
         ("member table", *members == after.members),
         ("units", *units == after.units),
+        ("argument texts", *argument_texts == after.argument_texts),
         ("uses", *uses == after.uses),
         ("test", *test == after.marks.test),
         (

@@ -17,6 +17,7 @@ use reify_core::{
 };
 use reify_ir::{CellDependency, CompiledExpr, CompiledFunction, DeterminacyPredicateKind};
 
+use crate::argument_texts::{ArgumentTexts, argument_text};
 use crate::constructor_auto::ConstructorAuto;
 use crate::constructor_sites::ConstructorSites;
 use crate::definition_scope::DefinitionNames;
@@ -369,10 +370,12 @@ pub(crate) struct UnitFrame {
 }
 
 /// The units one definition's table lowering compiles, each given the id of
-/// its position.
+/// its position, and the source text of each argument whose expression is
+/// one of them.
 #[derive(Default)]
 pub(crate) struct UnitSink {
     pending: Vec<PendingUnit>,
+    argument_texts: ArgumentTexts,
 }
 
 impl UnitSink {
@@ -393,8 +396,18 @@ impl UnitSink {
         self.pending[id.index()].span
     }
 
-    pub(crate) fn into_pending(self) -> Vec<PendingUnit> {
-        self.pending
+    /// Records `text`, the source text of an argument whose expression is
+    /// the unit `unit`, which this sink minted; nothing where the argument
+    /// has no unit or no source text.
+    fn record_argument_text(&mut self, unit: Option<UnitId>, text: Option<Arc<str>>) {
+        if let (Some(unit), Some(text)) = (unit, text) {
+            self.argument_texts.record(unit, text);
+        }
+    }
+
+    /// The units compiled, in id order, and the arguments' texts.
+    pub(crate) fn into_parts(self) -> (Vec<PendingUnit>, ArgumentTexts) {
+        (self.pending, self.argument_texts)
     }
 }
 
@@ -776,6 +789,8 @@ pub(crate) fn instance_arguments(
                 )
             }),
         });
+        let written_text = argument_text(text, &written_name, " = ", value);
+        sink.record_argument_text(unit, written_text.clone());
         let argument = Argument {
             parameter: identifier(parameter),
             written: ArgumentScope::Braces,
@@ -784,7 +799,7 @@ pub(crate) fn instance_arguments(
             unknown,
             constructor_autos: Vec::new(),
             parameter_type: expected,
-            text: argument_text(text, &written_name, " = ", value),
+            text: written_text,
         };
         match path.as_name() {
             Some(_) => arguments.push(argument),
@@ -825,6 +840,8 @@ pub(crate) fn call_arguments<'t>(
                 sink,
             )
         });
+        let written_text = argument_text(text, parameter, ": ", value);
+        sink.record_argument_text(unit, written_text.clone());
         arguments.push(Argument {
             parameter: identifier(parameter),
             written: ArgumentScope::Call,
@@ -833,25 +850,10 @@ pub(crate) fn call_arguments<'t>(
             unknown,
             constructor_autos: Vec::new(),
             parameter_type: parameter_type(parameter).cloned(),
-            text: argument_text(text, parameter, ": ", value),
+            text: written_text,
         });
     }
     arguments
-}
-
-/// The text of the argument `value` written for `parameter` in `text`, the
-/// module whose text wrote it: the parameter, `separator`, then the
-/// expression's source text as written; none where the expression has no
-/// source text. As leaf ζ takes an objective's line
-/// (`member_table.rs::objective`), it is read from source, never rendered.
-fn argument_text(
-    text: &ModuleContext<'_>,
-    parameter: &str,
-    separator: &str,
-    value: &Expr,
-) -> Option<Arc<str>> {
-    let written = text.source(value.span);
-    (!written.is_empty()).then(|| format!("{parameter}{separator}{written}").into())
 }
 
 fn argument_reader(parameter: &str, of: &str) -> Reader {
