@@ -48,6 +48,9 @@ from scope_record_harness import (  # noqa: E402
     scope_record,
 )
 
+sys.path.insert(0, str(INFRA_DIR.parents[1] / "scripts"))
+from reify_path_attribution import COMPILED_DOC_READERS  # noqa: E402
+
 ATTRIBUTION = "scripts/reify_path_attribution.py"
 CLASSIFIER = "scripts/reify_verify/scope.py::_classify"
 DOC_SYNC_PATHS = "scripts/doc-sync-paths.txt"
@@ -156,6 +159,7 @@ class DocsReaders(InClone):
     def test_every_registered_doc_exists(self):
         doc_sync = (self.clone.root / DOC_SYNC_PATHS).read_text(encoding="utf-8").splitlines()
         registries = {
+            ATTRIBUTION: COMPILED_DOC_READERS,
             INFRA_MAP: [artifact for artifact, _ in map_rows(self.clone.root)],
             DOC_SYNC_PATHS: [line.strip() for line in doc_sync if line.strip() and not line.startswith("#")],
         }
