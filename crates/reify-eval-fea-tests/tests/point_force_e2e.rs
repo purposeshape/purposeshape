@@ -143,6 +143,101 @@ fn static_point_force_field_errors_name_the_list_index_and_field() {
     }
 }
 
+// ── the policies of a coordinate kind name PointForce ───────────────────────
+
+#[test]
+fn static_off_body_point_force_is_an_error() {
+    let loads = "PointForce(at: point3(100mm, 10mm, 500mm), force: vec3(0N, 0N, -75N))";
+    assert_failed_with(
+        &eval_source(&beam_under("PointForceOffBody", loads)),
+        "PointForceOffBody",
+        DiagnosticCode::FeaPointOffBody,
+        &["PointForce", "[0.1, 0.01, 0.5]"],
+    );
+}
+
+/// point_support_e2e's 180 × 180 × 30 mm plate (shell-classified; 36 × 36 × 6
+/// C8 grid), clamped at its root under one force inside its area.
+fn plate_under_a_force(options: &str) -> EvalResult {
+    eval_source(&format!(
+        r#"
+structure PlateUnderForce {{
+    let plate = box(180mm, 180mm, 30mm)
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), 180mm, 180mm, 30mm,
+        [PointForce(at: point3(140mm, 90mm, 15mm), force: vec3(0N, 0N, -75N), radius: 10mm)],
+        [FixedSupport(target: face(plate, "root"))], {options}
+    )
+}}
+"#
+    ))
+}
+
+/// The one diagnostic of `eval` carrying `code`, naming `PointForce`.
+fn assert_one_naming_point_force(eval: &EvalResult, code: DiagnosticCode) {
+    let coded: Vec<_> = eval
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(code))
+        .collect();
+    let [diagnostic] = coded.as_slice() else {
+        panic!("expected exactly one {code:?}: {:#?}", eval.diagnostics);
+    };
+    assert!(
+        diagnostic.message.contains("PointForce"),
+        "{:?}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn static_point_force_falls_back_from_the_auto_shell_route_to_tets() {
+    let eval = plate_under_a_force("ElasticOptions(deterministic: true)");
+    assert_no_errors(&eval);
+    assert_one_naming_point_force(&eval, DiagnosticCode::FeaPointTargetShellFallback);
+    let result = cell(&eval, "PlateUnderForce", "result");
+    assert_converged("plate", result);
+    let sag = Displacement::of(result).uz_at([0.14, 0.09, 0.015]);
+    assert!(
+        sag < 0.0,
+        "the plate must sag under the force, uz = {sag:e}"
+    );
+}
+
+#[test]
+fn static_point_force_on_a_forced_shell_route_is_an_error() {
+    assert_failed_with(
+        &plate_under_a_force("ElasticOptions(shell_force: ShellForce.On, deterministic: true)"),
+        "PlateUnderForce",
+        DiagnosticCode::FeaPointTargetRequiresTet,
+        &["PointForce", "#8262"],
+    );
+}
+
+/// `max_refinement_iterations: 0` only bounds the cost should a lane run;
+/// declining them is the subject.
+#[test]
+fn static_point_force_declines_adaptive_refinement_with_a_warning() {
+    let eval = eval_source(
+        r#"
+structure AdaptivePointForce {
+    let beam = box(200mm, 20mm, 10mm)
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), 200mm, 20mm, 10mm,
+        [PointForce(at: point3(200mm, 10mm, 5mm), force: vec3(0N, 0N, -75N), radius: 3mm)],
+        [FixedSupport(target: face(beam, "root"))],
+        ElasticOptions(adaptive: true, max_refinement_iterations: 0, deterministic: true)
+    )
+}
+"#,
+    );
+    assert_no_errors(&eval);
+    assert_one_naming_point_force(&eval, DiagnosticCode::FeaAdaptiveDeclinedPointTarget);
+    let result = cell(&eval, "AdaptivePointForce", "result");
+    assert_converged("single-shot", result);
+    assert!(Displacement::of(result).uz_at([0.2, 0.01, 0.005]) < 0.0);
+}
+
 // ── buckling: the kind is refused, naming its owner (BT11) ───────────────────
 
 /// Both buckling solves refuse a `PointForce`, and the result carries no

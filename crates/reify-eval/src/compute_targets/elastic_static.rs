@@ -6058,55 +6058,92 @@ mod tests {
         }
     }
 
-    // ── task 7189: the shell route never silently drops point supports ───────
+    // ── tasks 7189, 8253: the shell route never drops a coordinate kind ──────
+
+    fn supported_at_a_point() -> SolveBoundary {
+        point_only_boundary(vec![point_target([0.1, 0.01, 0.005], 0.0)])
+    }
+
+    /// A boundary of each set of coordinate kinds, with the names a diagnostic
+    /// gives it.
+    fn coordinate_boundaries() -> [(&'static str, SolveBoundary); 3] {
+        let force = point_forced([0.1, 0.01, 0.005], [0.0, 0.0, -75.0], 0.0);
+        let both = SolveBoundary {
+            point_forces: [force.point_forces.clone(), force.point_forces.clone()].concat(),
+            ..supported_at_a_point()
+        };
+        [
+            ("PointSupport", supported_at_a_point()),
+            ("PointForce", force),
+            ("PointSupport, PointForce", both),
+        ]
+    }
 
     #[test]
-    fn a_tet_route_or_a_pointless_list_keeps_its_route_silently() {
+    fn a_tet_route_or_no_coordinate_kind_keeps_its_route_silently() {
         for shell_force in [ShellForce::Auto, ShellForce::On, ShellForce::Off] {
-            for (route, has_points) in [
-                (ShellRoute::Tet, true),
-                (ShellRoute::Tet, false),
-                (ShellRoute::Shell, false),
+            for (route, boundary) in [
+                (ShellRoute::Tet, supported_at_a_point()),
+                (ShellRoute::Tet, SolveBoundary::default()),
+                (ShellRoute::Shell, SolveBoundary::default()),
             ] {
                 let (routed, diagnostic) =
-                    route_with_point_supports(route, shell_force, has_points);
-                assert_eq!(routed, route, "{shell_force:?}/{route:?}/{has_points}");
+                    route_with_coordinate_kinds(route, shell_force, &boundary);
+                assert_eq!(routed, route, "{shell_force:?}/{route:?}/{boundary:?}");
                 assert!(
                     diagnostic.is_none(),
-                    "{shell_force:?}/{route:?}/{has_points}: {diagnostic:?}"
+                    "{shell_force:?}/{route:?}/{boundary:?}: {diagnostic:?}"
                 );
             }
         }
     }
 
-    #[test]
-    fn an_auto_shell_route_with_points_falls_back_to_tets_with_a_warning() {
-        let (route, diagnostic) =
-            route_with_point_supports(ShellRoute::Shell, ShellForce::Auto, true);
-        assert_eq!(route, ShellRoute::Tet);
-        let diagnostic = diagnostic.expect("the fallback must be visible");
-        assert_eq!(diagnostic.severity, reify_core::Severity::Warning);
-        assert_eq!(
-            diagnostic.code,
-            Some(DiagnosticCode::FeaPointTargetShellFallback)
+    /// `message` lists exactly the coordinate kinds `names`, each once.
+    fn assert_names_the_kinds(message: &str, names: &str) {
+        assert!(
+            message.contains(&format!("({names})")),
+            "the message must list exactly ({names}): {message:?}"
         );
     }
 
     #[test]
-    fn a_forced_shell_route_with_points_is_an_error_naming_its_owner() {
-        let (route, diagnostic) =
-            route_with_point_supports(ShellRoute::Shell, ShellForce::On, true);
-        assert_eq!(route, ShellRoute::Tet, "the shell branch is never entered");
-        let diagnostic = diagnostic.expect("a forced shell route cannot honour points");
-        assert_eq!(diagnostic.severity, reify_core::Severity::Error);
-        assert_eq!(
-            diagnostic.code,
-            Some(DiagnosticCode::FeaPointTargetRequiresTet)
-        );
-        for needle in ["PointSupport", "#8262"] {
+    fn an_auto_shell_route_falls_back_to_tets_naming_the_coordinate_kinds() {
+        for (names, boundary) in coordinate_boundaries() {
+            let (route, diagnostic) =
+                route_with_coordinate_kinds(ShellRoute::Shell, ShellForce::Auto, &boundary);
+            assert_eq!(route, ShellRoute::Tet, "{names}");
+            let diagnostic = diagnostic.expect("the fallback must be visible");
+            assert_eq!(
+                diagnostic.severity,
+                reify_core::Severity::Warning,
+                "{names}"
+            );
+            assert_eq!(
+                diagnostic.code,
+                Some(DiagnosticCode::FeaPointTargetShellFallback),
+                "{names}"
+            );
+            assert_names_the_kinds(&diagnostic.message, names);
+        }
+    }
+
+    #[test]
+    fn a_forced_shell_route_is_an_error_naming_the_coordinate_kinds_and_their_owner() {
+        for (names, boundary) in coordinate_boundaries() {
+            let (route, diagnostic) =
+                route_with_coordinate_kinds(ShellRoute::Shell, ShellForce::On, &boundary);
+            assert_eq!(route, ShellRoute::Tet, "the shell branch is never entered");
+            let diagnostic = diagnostic.expect("a forced shell route cannot honour them");
+            assert_eq!(diagnostic.severity, reify_core::Severity::Error, "{names}");
+            assert_eq!(
+                diagnostic.code,
+                Some(DiagnosticCode::FeaPointTargetRequiresTet),
+                "{names}"
+            );
+            assert_names_the_kinds(&diagnostic.message, names);
             assert!(
-                diagnostic.message.contains(needle),
-                "the message must name {needle:?}: {:?}",
+                diagnostic.message.contains("#8262"),
+                "{names}: the message cites the owner: {:?}",
                 diagnostic.message
             );
         }
