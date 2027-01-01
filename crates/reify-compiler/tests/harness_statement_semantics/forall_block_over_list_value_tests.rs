@@ -8,6 +8,7 @@
 use reify_compiler::CompiledModule;
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_test_support::check_faithful::{FaithfulCheck, check_source_as};
+use reify_test_support::diags_with_code;
 
 /// Check `source` as `reify check` would, as the file
 /// `forall_block_over_list_value.ri`.
@@ -24,17 +25,9 @@ fn root(members: &[&str]) -> String {
     )
 }
 
-fn reports_coded(module: &CompiledModule, code: DiagnosticCode) -> Vec<&Diagnostic> {
-    module
-        .diagnostics
-        .iter()
-        .filter(|d| d.code == Some(code))
-        .collect()
-}
-
 fn list_value_reports(module: &CompiledModule) -> Vec<&Diagnostic> {
-    reports_coded(
-        module,
+    diags_with_code(
+        &module.diagnostics,
         DiagnosticCode::ForallBlockOverListValueNeedsNewEngine,
     )
 }
@@ -237,7 +230,10 @@ fn block_over_a_let_bound_set_keeps_the_set_report() {
     ]));
     let module = check.entry();
 
-    let set_reports = reports_coded(module, DiagnosticCode::ForallBlockOverSetNeedsNewEngine);
+    let set_reports = diags_with_code(
+        &module.diagnostics,
+        DiagnosticCode::ForallBlockOverSetNeedsNewEngine,
+    );
     assert_eq!(
         set_reports.len(),
         1,

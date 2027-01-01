@@ -10,7 +10,9 @@
 //! `elaborate_forall_connect`) are called from `compile_structure_inner`'s
 //! deferred sub-pass, which runs after the main second-pass loop completes
 //! so that `sub_components` and `value_cells` (count cells included) are
-//! fully populated regardless of source order.
+//! fully populated regardless of source order. One link between them is not:
+//! a collection sub written after its count constraint gets its
+//! `SubComponentDecl::count_cell` only after this sub-pass.
 //!
 //! Compile-time count resolution covers three shapes:
 //!   * `ListLiteral` collections — count = `items.len()`, per-element
@@ -31,11 +33,11 @@
 //! zero decls at compile time. A range this engine does not elaborate yet (an
 //! `UnevaluatedRange`: a set, or a list value such as a `let`, a `param` or a
 //! call's result) also emits zero decls, plus one error naming the block. A
-//! collection sub whose count is not yet known is `Deferred`: its per-element
-//! body is captured as a `CompiledForallTemplate` on
-//! `TopologyTemplate.forall_templates`, and `Engine::edit_param`'s
-//! collection-count phase (reify-eval `engine_edit.rs`) re-elaborates it
-//! whenever the count becomes known.
+//! `Deferred` block's per-element body is captured as a
+//! `CompiledForallTemplate` on `TopologyTemplate.forall_templates`, and
+//! `Engine::edit_param`'s collection-count phase (reify-eval `engine_edit.rs`)
+//! re-elaborates it whenever the count becomes known. `ResolveForallOutcome`
+//! says which collections are `Deferred`.
 //!
 //! Captured for runtime re-elaboration: `Constraint` bodies without a
 //! where-clause, and `Connect` bodies whose endpoints parse as a `PortPath`
@@ -49,21 +51,21 @@
 //!
 //! **Criterion 6 — empty collection:** any collection that resolves to zero
 //! elements (a `ListLiteral([])` or a count-cell with value `0`) produces
-//! `Some(vec![])` from `resolve_forall_elements`. All callers iterate over
+//! `Resolved(vec![])` from `resolve_forall_elements`. All callers iterate over
 //! this empty Vec zero times, emitting no decls and no diagnostics. This
 //! property is upheld by the per-element `for` loops in
 //! `elaborate_forall_constraint` and `elaborate_forall_connect`; code that
 //! must only run per-element MUST stay inside those loops.
 //!
-//! **Criterion 7 first-half — undef count, compile time:** a collection sub
-//! whose count cell is missing or non-literal returns
-//! `ResolveForallOutcome::Deferred` from `resolve_forall_elements`. The
-//! callers emit zero decls, and capture a `CompiledForallTemplate`
-//! describing the per-element body so the runtime can re-elaborate when the
-//! count later becomes known — or, for a body that is not captured, emit its
-//! one info diagnostic. A well-formed body raises no error; a captured
-//! body's own errors (a connect endpoint check, a constraint body that does
-//! not compile) are reported once, at capture.
+//! **Criterion 7 first-half — undef count, compile time:** for a collection
+//! sub whose count is not known here, `resolve_forall_elements` returns
+//! `Deferred` or `Skip`, by the rule on `ResolveForallOutcome`. The callers
+//! emit zero decls for either. For `Deferred` they also capture a
+//! `CompiledForallTemplate` describing the per-element body so the runtime can
+//! re-elaborate when the count later becomes known — or, for a body that is
+//! not captured, emit its one info diagnostic. A well-formed body raises no
+//! error; a captured body's own errors (a connect endpoint check, a constraint
+//! body that does not compile) are reported once, at capture.
 //!
 //! **Criterion 7 second-half — runtime re-elaboration:** performed by
 //! `Engine::edit_param` for the captured body shapes listed above. The
@@ -198,7 +200,11 @@ fn block_not_evaluated(
 ///   * `NotElaborated(range)` — a range this engine does not elaborate yet:
 ///     emit zero decls and report the block.
 ///   * `Skip` — non-iterable / type error (diagnostic already emitted, or
-///     anti-cascade), or a collection sub with no count: emit zero decls.
+///     anti-cascade), or a collection sub with no count cell: emit zero decls.
+///
+/// A collection sub's outcome follows its `SubComponentDecl::count_cell`:
+/// `None` gives `Skip`, a cell [`resolve_count_cell_literal`] reads as a
+/// literal gives `Resolved`, and any other cell gives `Deferred`.
 pub(crate) enum ResolveForallOutcome {
     Resolved(Vec<reify_ast::Expr>),
     Deferred {
@@ -210,10 +216,10 @@ pub(crate) enum ResolveForallOutcome {
     Skip,
 }
 
-/// Resolve the collection expression of a `forall` decl to a Vec of
-/// per-element replacement ASTs.
+/// Resolve the collection expression of a `forall` decl, to per-element
+/// replacement ASTs when its elements are known at compile time.
 ///
-/// Returns `Some(elements)` when:
+/// Returns `Resolved(elements)` when:
 ///   * The collection is a `ListLiteral` (any length) — elements are the
 ///     literal items.
 ///   * The collection is an `Ident(name)` referring to a collection sub
@@ -225,23 +231,19 @@ pub(crate) enum ResolveForallOutcome {
 ///     `keyed_members` declaration order. Always `Resolved` at compile time
 ///     because keyed member sets are author-assigned and static.
 ///
+/// Returns `Deferred` or `Skip`, by the rule on [`ResolveForallOutcome`], when
+/// the collection is an `Ident(name)` referring to any other collection sub.
+///
 /// A sub's name may be written `self.<name>` in every case here; the elements
 /// name it bare.
 ///
-/// Returns `None` (caller emits zero decls) when:
-///   * The collection is an `Ident` for a collection sub whose count cell
-///     is missing or non-literal (PRD criterion 7's silent-skip half — defers
-///     re-elaboration to future SchemaNode work).
-///   * The collection's compiled type is `Type::Error` (anti-cascade — the
-///     upstream error has already been emitted by `compile_expr`).
-///
-/// Returns `NotElaborated` (the caller reports the block) when the collection
-/// is any other expression whose compiled type is `Type::Set(_)` or
-/// `Type::List(_)`.
-///
-/// Emits a diagnostic and returns `None` when:
-///   * The collection's compiled type is anything else (Int, Bool, Scalar,
-///     etc.) — a genuinely non-iterable collection expression.
+/// For any other expression the compiled type decides:
+///   * `Type::Set(_)` or `Type::List(_)` — `NotElaborated`; the caller reports
+///     the block.
+///   * `Type::Error` — `Skip` (anti-cascade — the upstream error has already
+///     been emitted by `compile_expr`).
+///   * anything else (Int, Bool, Scalar, etc.) — `Skip`, after emitting a
+///     diagnostic: a genuinely non-iterable collection expression.
 ///
 /// Diagnostic wording mirrors the expression-form forall/exists at
 /// `expr.rs:1791-1799` for symmetry: `cannot iterate over non-collection
@@ -311,7 +313,7 @@ fn sub_collection_elements(
         .iter()
         .find(|s| s.name == name && s.is_collection)
     {
-        // A collection sub without a count cell at all — silent skip.
+        // No count cell at all — see `ResolveForallOutcome`.
         let Some(count_cell) = sub.count_cell.as_ref() else {
             return Some(ResolveForallOutcome::Skip);
         };
@@ -427,8 +429,8 @@ fn classify_unresolved_collection(
 ///     `default_expr` is `Some(Literal(Int(n)))` (one indirection hop).
 ///
 /// Returns `None` for missing cells, missing defaults, non-literal expressions,
-/// non-Int literals, multi-hop indirection, or any other shape. Callers treat
-/// `None` as "skip — emit zero decls, no diagnostic" per PRD criterion 7.
+/// non-Int literals, multi-hop indirection, or any other shape; the caller
+/// defers such a block.
 fn resolve_count_cell_literal(
     value_cells: &[ValueCellDecl],
     count_id: &ValueCellId,
@@ -897,9 +899,8 @@ pub(crate) fn elaborate_forall_connect(
     // PRD criterion 6 — empty-collection path: when `elements` is empty (either
     // a `ListLiteral([])` or a count-cell-zero collection sub), this loop
     // iterates zero times and emits no connections and no diagnostics. The
-    // criterion-7-first-half deferred case (count not yet determined) is
-    // handled by the `let Some(elements) = … else { return; }` early-return
-    // above — it never reaches this loop.
+    // criterion-7-first-half deferred case (count not yet determined) returns
+    // from the `outcome` match above — it never reaches this loop.
     for (i, element) in elements.iter().enumerate() {
         let mut bindings: HashMap<String, reify_ast::Expr> = HashMap::new();
         bindings.insert(decl.variable.clone(), element.clone());
