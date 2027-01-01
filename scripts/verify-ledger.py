@@ -4,10 +4,11 @@
 Owns everything scripts/verify.sh, tests/infra/run_all.sh and
 scripts/seed-warm-lane.sh record about a verify run: the per-run journal and
 the record composed from it, the sccache and concurrency snapshots taken at
-cargo step boundaries, the nextest JUnit build/execution split, the lane seed
-stamp, the infra-harness ancestry check the default ledger applies, and the
-append-only JSONL ledger. Each plan step arrives tagged with its phase by the
-planner; the ledger reads the plan through reify_verify.journalplan, which
+cargo step boundaries, the nextest JUnit build/execution split, what the
+test-unit cache did with each Rust pass's tests, the lane seed stamp, the
+infra-harness ancestry check the default ledger applies, and the append-only
+JSONL ledger. Each plan step arrives tagged with its phase by the planner;
+the ledger reads the plan through reify_verify.journalplan, which
 refuses a tag that is not a reify_verify.phase value, and never interprets a
 command line. Callers only write numeric timing events and invoke these
 subcommands. Schema, activation rules and consumer rules:
@@ -44,12 +45,13 @@ SEED_STAMP_SCHEMA = "reify.lane-seed/1"
 SEED_STAMP_SUFFIX = ".seed-stamp.json"
 AGENT_START_LOG = ".reify-cargo-starts.jsonl"
 FINGERPRINT_PROFILES = ("debug", "release")
+TEST_UNIT_COUNTS = ("replayed", "would_replay", "ran", "programs_left_out", "tests_left_out")
 
 
 # ---------------------------------------------------------------------------
 # Journal: <journal>/plan.json (the executor, through reify_verify.journalplan),
-# meta.json (run-begin), journal.jsonl (step events from verify.sh,
-# observations from boundary), step-<i>.run-all.jsonl (run_all.sh's copy of
+# meta.json (run-begin), journal.jsonl (step events and test-unit counts from
+# verify.sh, observations from boundary), step-<i>.run-all.jsonl (run_all.sh's copy of
 # its C2 event records, through lib_event_log.sh's EVENT_LOG_COPY_TO),
 # errors.log (every instrument failure).
 # ---------------------------------------------------------------------------
@@ -370,11 +372,20 @@ def apply_junit(step, event):
     step["_junit"] = event
 
 
+def apply_test_units(step, event):
+    """What the test-unit cache did with the step's tests, as verify counted it, or why nobody did."""
+    if "reason" in event:
+        step["test_units"] = {"available": False, "reason": event["reason"]}
+        return
+    step["test_units"] = {"class": event.get("class"), **{name: event.get(name) for name in TEST_UNIT_COUNTS}}
+
+
 _EVENT_APPLIERS = {
     "step_begin": apply_step_begin,
     "step_end": apply_step_end,
     "snapshot": apply_snapshot,
     "junit": apply_junit,
+    "test_units": apply_test_units,
 }
 
 
