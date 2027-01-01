@@ -13,7 +13,7 @@
 //! what the stop carries).
 
 use reify_eval_instances::{
-    AnswerFailure, DecisionAnswer, HostAnswer, ReasonAnswer, SolveFailure, StoppedBy,
+    AnswerFailure, BlockedAt, DecisionAnswer, HostAnswer, ReasonAnswer, SolveFailure, StoppedBy,
 };
 use reify_ir::Value;
 
@@ -67,7 +67,7 @@ fn class(answered: &Answered) -> Class {
         }
         Ok(HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::Blocked { .. }))) => {
             Class::Failed(AnswerFailure::Solve(SolveFailure::Blocked {
-                by: Vec::new(),
+                by: BlockedAt::Below(Vec::new()),
                 constraints: Vec::new(),
             }))
         }

@@ -311,7 +311,7 @@ impl FailedSeen {
     /// at `start`. A solve's own failure is read at the unknown's cell,
     /// which shares it, or at its decision, so the solving instance is that
     /// node's ([`cause_follow::solving_instance`]): below the owner, the
-    /// failure is named below the owner ([`SolveFailure::below`]); a start
+    /// failure is named from the owner ([`SolveFailure::below`]); a start
     /// outside the owner, or one that could not be placed, names no
     /// instance below it, and keeps the failure as it is. The start is the
     /// node itself, except for a constraint the solve names as blocking it,
@@ -320,7 +320,7 @@ impl FailedSeen {
         let own = match SolveFailure::own_of(failure) {
             Some(SolvesOwn::Solve(own)) if start.located() == Located::Below => {
                 let instance = cause_follow::solving_instance(at);
-                Some(SolvesOwn::Solve(own.below(&typed(&instance))))
+                Some(SolvesOwn::Solve(own.below(&instance)))
             }
             own => own,
         };
@@ -339,10 +339,10 @@ impl FailedSeen {
     }
 
     /// The failure a solve described where it starts, which shows nothing
-    /// of a trial (C4), named below the walk's owner: a `Blocked`'s steps
-    /// below the owner where it starts below it ([`SolveFailure::below`]);
-    /// none for the cycle ([`FailedSeen::is_cycle`]) and every other
-    /// failure.
+    /// of a trial (C4), named from the walk's owner where it starts below
+    /// it: what a `Blocked` names below the owner, or at the owner's writer
+    /// ([`SolveFailure::below`]); none for the cycle
+    /// ([`FailedSeen::is_cycle`]) and every other failure.
     // G-allow: a solve's acceptance tells an inner solve's own failure by it
     pub fn solves_own(&self) -> Option<SolveFailure> {
         match &self.own {
@@ -733,9 +733,8 @@ pub enum DecisionSeen {
     Absent,
     PresenceUndetermined(Class),
     /// Its solve's own failure, which a reader shares rather than is
-    /// blocked by ([`SolveFailure::is_solves_own`]), named below the walk's
-    /// owner: a `Blocked`'s steps below the owner
-    /// ([`SolveFailure::below`]).
+    /// blocked by ([`SolveFailure::is_solves_own`]), named from the walk's
+    /// owner ([`SolveFailure::below`]).
     SolvesOwn(SolveFailure),
     /// Its solve is on a cycle.
     Cycle,
@@ -841,7 +840,7 @@ async fn decision_of(trial: &Trial<'_>, at: &[Step], step: &Step) -> InnerDecisi
         (Read::Failed, failure, _) => match failure.as_ref().and_then(SolveFailure::own_of) {
             Some(SolvesOwn::Cycle) => DecisionSeen::Cycle,
             // `at` is the solving instance.
-            Some(SolvesOwn::Solve(failure)) => DecisionSeen::SolvesOwn(failure.below(&typed(at))),
+            Some(SolvesOwn::Solve(failure)) => DecisionSeen::SolvesOwn(failure.below(at)),
             None => DecisionSeen::Failed,
         },
     };

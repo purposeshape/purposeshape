@@ -126,7 +126,7 @@ pub use member_kinds::MemberKinds;
 pub use objective_line::{ObjectiveLine, Writer};
 pub use problem::{PlacementAuto, PlacementParameter, UnknownSort};
 pub use rank_record::{PartRanks, RankDid, RankRecord};
-pub use solve_failure::{SolveFailure, UnbuiltSolve};
+pub use solve_failure::{BlockedAt, SolveFailure, UnbuiltSolve};
 pub use solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
 pub use solve_results::{Group, LoopReport, Planning, ReadSource, SolveReport, SolveResult};
 pub use structure_value::{SETTLED_VALUES_FIELD, is_reserved_field};

@@ -13,9 +13,9 @@
 //!   problem `unbuilt`, which names the task that builds it (first used by
 //!   β, #11835);
 //! - `blocked_by_read`: what a read before the first trial that failed
-//!   gives a solve: "blocked", naming what failed by its typed steps, or
-//!   the core's blocked-by where no typed step names it (introduced by
-//!   #11840);
+//!   gives a solve: "blocked", naming what failed by its typed steps, below
+//!   the solve's instance or below the instance that wrote it; or, for a
+//!   problem, which has none, the core's blocked-by (introduced by #11840);
 //! - `optional`: the value of a binding the body's declarer bound to a
 //!   snapshot input, none where the snapshot has no such input (introduced
 //!   by #11840: a solve's reference candidates; ι, #11845: each setting a

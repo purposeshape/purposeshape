@@ -54,8 +54,8 @@ use reify_eval_instances::trial_walk::{
     TermSeen, VerdictSeen, Walked,
 };
 use reify_eval_instances::{
-    Decision, InnerReason, MeasureTree, PlaceName, Reason, TermValue, Trial, TrialVerdict,
-    UnknownName,
+    BlockedAt, Decision, InnerReason, MeasureTree, PlaceName, Reason, TermValue, Trial,
+    TrialVerdict, UnknownName,
 };
 
 use crate::answers::ShowsNothing;
@@ -94,11 +94,13 @@ pub(crate) enum Judgement {
         inner: Option<InnerReason>,
     },
     ShowsNothing(ShowsNothing),
-    /// The solve is blocked by what failed, `by`, by typed steps below its
-    /// instance, and `constraints` names, by the same steps, the counting
-    /// constraints whose failure started there, in the order first read.
+    /// The solve is blocked by what failed, `by`, which says whether its
+    /// typed steps are below the solve's instance or below the instance
+    /// that wrote it; and `constraints` names, by typed steps below the
+    /// solve's instance, the counting constraints whose failure started
+    /// there, in the order first read.
     Blocked {
-        by: Vec<PathStep>,
+        by: BlockedAt,
         constraints: Vec<Vec<PathStep>>,
     },
     /// A read is on a ring of waits.
@@ -229,7 +231,7 @@ struct Judged {
     turned_down_unnamed: bool,
     inner: Option<InnerReason>,
     nothing: Option<ShowsNothing>,
-    blocked: Option<Vec<PathStep>>,
+    blocked: Option<BlockedAt>,
     /// The constraints whose failure started where `blocked` names, each
     /// once, in the order first read.
     blocking: Vec<Vec<PathStep>>,
@@ -295,7 +297,7 @@ impl Judged {
             let start = failed
                 .starts()
                 .first()
-                .map_or_else(Vec::new, PlaceName::typed);
+                .map_or_else(|| BlockedAt::Below(Vec::new()), BlockedAt::of);
             let by = self.blocked.get_or_insert_with(|| start.clone());
             if *by == start
                 && let Some(verdict) = constraint

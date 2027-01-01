@@ -9,7 +9,9 @@
 //! so a claim nothing of the solve reads does not make it wait.
 
 use reify_core::{PathName, PathStep};
-use reify_eval_instances::{AnswerFailure, Class, HostAnswer, SolveFailure, VerdictAnswer};
+use reify_eval_instances::{
+    AnswerFailure, BlockedAt, Class, HostAnswer, SolveFailure, VerdictAnswer,
+};
 use reify_ir::Value;
 
 use crate::ordered_answers::{answers, assert_in_both_orders, candidates, mm, satisfied, violated};
@@ -676,7 +678,7 @@ fn a_placement_with_no_value_above_a_solve_reaches_it_by_path_as_by_name() {
             ],
         );
         let blocked = SolveFailure::Blocked {
-            by,
+            by: BlockedAt::Below(by),
             constraints: Vec::new(),
         };
         assert_below(

@@ -5,6 +5,7 @@
 
 mod answer_check;
 mod argument_text_scenarios;
+mod blocked_read_scenarios;
 mod bookkeeping;
 mod braces_reads_scenarios;
 mod carried_check;

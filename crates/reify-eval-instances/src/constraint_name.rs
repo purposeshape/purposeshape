@@ -9,8 +9,9 @@
 //! owner is named by one of these types; a place below any other root is
 //! typed steps, `Vec<PathStep>`, whose field's doc names that root (the
 //! loop report's places, below the instance that wrote the arguments, in
-//! `solve_results.rs`; what blocks a solve, below its instance, in
-//! `solve_failure.rs`).
+//! `solve_results.rs`), or whose type says which of two it is (what blocks a
+//! solve, `BlockedAt`, below its instance or below the instance that wrote
+//! it, in `solve_failure.rs`).
 //!
 //! A module of its own so that the decision, the reasons and the walk under
 //! a trial each name what they read by importing downward.
