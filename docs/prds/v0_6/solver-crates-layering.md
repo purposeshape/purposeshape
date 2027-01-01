@@ -24,7 +24,7 @@ the following gets exactly one home that the next change edits once:
 - the per-element DOF-layout and MPC-row invariants;
 - the bar/active-set load kernel;
 - the integration-test FEA harness;
-- the gmsh-unavailable fact;
+- ~~the gmsh-unavailable fact;~~ **[Amended 2027-01-01, #8660]** (superseded by S10 R5: κ #8632 cancelled, subsumed by #8935)
 - the spatial index's build/query contract;
 - the constraint solver's slack, Money, centrality, floor and signed-contribution predicates.
 
@@ -45,7 +45,7 @@ invariant moves from "unchecked" to "checked". Named consumers per mechanism:
 | `tensegrity_load_analysis` as a thin call | reify-eval `compute_targets/tensegrity_load.rs` (§3.4) | `harness_fea_solver_e2e/tensegrity_t3b_load.rs`; `crates/reify-solver-elastic/tests/tensegrity_t3b_load.rs` |
 | private `MpcRow` | `apply_mpc_row_elimination`, `buckling_kernel` MPC reduction, reify-eval mixed-region dispatch | `crates/reify-eval/src/engine_build/mixed_region_tests.rs` (mixed tet+shell) |
 | `tests/common/fea_harness.rs` | the 5 FEA integration-test files plus the tensegrity test files | those suites, green |
-| `GeometryError::BackendUnavailable` | `mesher::map_geometry_error`, `volume_refine::map_geometry_error` → elastic_static refinement's "not available in this build" diagnostic | unchanged diagnostic text on a stub build |
+| ~~`GeometryError::BackendUnavailable`~~ **[Amended 2027-01-01, #8660]** (superseded by S10 R5: κ #8632 cancelled, subsumed by #8935) | ~~`mesher::map_geometry_error`, `volume_refine::map_geometry_error` → elastic_static refinement's "not available in this build" diagnostic~~ | ~~unchanged diagnostic text on a stub build~~ |
 | `TetSpatialIndex<'a>` | `resample.rs` (both grid resamplers) | the resample suites; GUI scalar channels through `resample_nodal_to_grid` |
 | `tests/qoi.rs` | the QoI public surface | DWR suites (`crates/reify-solver-elastic/tests/dwr_boundary_tests.rs`) |
 | reify-constraints predicate exports | reify-eval `engine_eval.rs` (§3.5 ConstraintSolver) | `crates/reify-eval/tests/centrality_default.rs`, `robustness_floor_signal.rs`, `continuous_cost_min_example_e2e.rs`; `crates/reify-cli/tests/harness_cli/cli_explain.rs` (`explain_centrality.ri`) |
@@ -72,7 +72,7 @@ These findings are from run `review-all-reify-20261010`. Statements and measurem
 | fk-c940cb1edad4 | `solver.rs::resolve_execution_modes` | low | weakened | Two mirror mode enums and one resolver caller. **See §10 Q1; no leaf here.** |
 | fk-824124d1e74e | `shell_result.rs::ShellStress` | low | confirmed | Dead container. **Already filed: #8528** (adopted, §9). |
 | fk-66ffd82ed984 | `interpolation.rs::TetSpatialIndex` | low | weakened | Every query replays all three build arguments; the tol contract is unchecked. |
-| fk-c497935d4b8a | `volume_refine.rs::map_geometry_error` | low | weakened | gmsh absence is carried as a message substring. |
+| fk-c497935d4b8a | `volume_refine.rs::map_geometry_error` | low | weakened | gmsh absence is carried as a message substring. **[Amended 2027-01-01, #8660]** This key rides on S10 β₁ #8935 (S10 R5; κ #8632 cancelled). |
 | fk-473bb6240e81 | `qoi.rs` | low | confirmed | The 1,613-line test module reaches only public items. The production docs answer reviewers. |
 | fk-e719c0dc7f0d | `reify-constraints/src/solver.rs` | high | confirmed | The file has 9 unlayered concerns, a floor↔core cycle, a derive↔cost cycle, and 143 tests that reach 34 private items. |
 | fk-813c018bf3cf | `engine_eval.rs::scope_qualifies_for_robustness_floor` | medium | confirmed | Five eval-side mirrors of solver predicates rest on a false "no dependency" premise. |
@@ -228,9 +228,10 @@ the findings:
     absent today.
   - `elements/` exists with `mod.rs`; `tests/common/mod.rs` exists (92 lines, tensegrity).
   - `GeometryError` (reify-ir `geometry.rs`) has no exhaustive match outside its own Display impl.
-  - A stub-arm compile of reify-kernel-gmsh is reachable by building with an empty `GMSH_LIB_DIR`
+  - **[Amended 2027-01-01, #8660]** (superseded by S10 R5: κ #8632 cancelled, subsumed by #8935)
+    ~~A stub-arm compile of reify-kernel-gmsh is reachable by building with an empty `GMSH_LIB_DIR`
     (the build script reads it; the `check-manifold-deps.sh` behavioural loop uses the same
-    mechanism).
+    mechanism).~~
   - The non-mod-rs parent-plus-directory layout is in use (`engine_build.rs` + `engine_build/`).
 - **Upstream tasks** (out-of-batch dependencies; real `add_dependency` edges at decompose):
   - #8375 (solver-performance ξ) before δ, ζ, ι. It moves every assembly caller, deletes
@@ -289,12 +290,12 @@ ratchet row lowered to target (D20) where it extracts a primitive. Every leaf's 
 | α #8614 | Adoption-ratchet host for reify-solver-elastic | `crates/reify-solver-elastic/tests/adoption_ratchets.rs` | — (INV cand. 5 enabler) | — | The binary runs on the gate. Its rows (below) are at today's baselines, and seeded self-tests prove each row flags and clears (BT14). |
 | β #8616 | Shell primitives below assembly: `elements/shell_frame.rs` | solver-elastic `elements/`, `shell_assembly`, `geometric_stiffness/membrane`, `shell_kinematics`, `shell_result`, `shell_solve`, `membrane_load`, `shell_boundary` (tests), `lib.rs`; reify-eval test `harness_topology_selector/shell_channels_mapping.rs` (import path); the `ShellFrame::local_to_global` doc pointer in reify-compute-contract `elastic_result.rs` (doc only) | fk-edde1bcefb9f | α | Upward-import row = 0; both cycles gone; BT7 green. Owns the `tilted_q_for_shell_tests` seam. |
 | γ #8618 | `ShellSection`, one guarded condensation, scaled/packing helpers, `DegenerateFormulation` | `shell_assembly`, `shell_result`, `constitutive`, `error_estimator` | fk-bc1e40784fe0 | β, #8528, α | Ratchet rows: `let det_bb =` → 1, `5.0 / 6.0` → 1, inline G → 1 (the `shear_modulus` body), `td[i][j] =` → 0. BT6 new and green; BT7 green. |
-| δ #8619 | `AssemblyElement::new` validating constructor; one release check for both entry points | solver-elastic `assembly/global.rs` and every `AssemblyElement {` site (≈ 95 across solver-elastic src/tests, reify-eval `elastic_static`/`modal_ops`, reify-mesh-morph) | — (prerequisite; fk-188e6a0adc9c is closed by ε) | α, #8375 | BT4 new and green; ratchet row `AssemblyElement {` struct literals outside `global.rs` → 0. |
-| ε #8621 | Private `ElementStiffness` storage; stride doc fixed | `assembly/mod.rs` + the 72 `.data[` sites (`resample`, `p2_tet`, `mass_matrix`, `geometric_stiffness/*`, `tensegrity_load`, `membrane_load`, `shell_assembly`, `membrane_cst`) and tests; **[Amended 2026-10-20, retro-critic R2]** reify-eval `tests/harness_topology_selector/shell_mixed_region_validation.rs` (the one external reader, migrated to `get()`/`n_dofs()`) | fk-188e6a0adc9c | δ, β, γ, ζ | BT5 new and green; ratchet row `.data[` outside `assembly/mod.rs` → 0. Owns the `ElementStiffness.data` seam. |
+| δ #8619 | `AssemblyElement::new` validating constructor; one release check for both entry points | solver-elastic `assembly/global.rs` and every `AssemblyElement {` site (≈ 95 across solver-elastic src/tests, reify-eval `elastic_static`/`modal_ops`, reify-mesh-morph; **[Amended 2027-01-01, #8660]** committed start figure: see below the table) | — (prerequisite; fk-188e6a0adc9c is closed by ε) | α, #8375 | BT4 new and green; ratchet row `AssemblyElement {` struct literals outside `global.rs` → 0. |
+| ε #8621 | Private `ElementStiffness` storage; stride doc fixed | `assembly/mod.rs` + the 72 `.data[` sites (**[Amended 2027-01-01, #8660]** committed start figure: see below the table) (`resample`, `p2_tet`, `mass_matrix`, `geometric_stiffness/*`, `tensegrity_load`, `membrane_load`, `shell_assembly`, `membrane_cst`) and tests; **[Amended 2026-10-20, retro-critic R2]** reify-eval `tests/harness_topology_selector/shell_mixed_region_validation.rs` (the one external reader, migrated to `get()`/`n_dofs()`) | fk-188e6a0adc9c | δ, β, γ, ζ | BT5 new and green; ratchet row `.data[` outside `assembly/mod.rs` → 0. Owns the `ElementStiffness.data` seam. |
 | ζ #8626 | `tensegrity_load_analysis` as a thin call of `membrane_load_analysis` | `tensegrity_load.rs`, `membrane_load.rs`, `lib.rs` | fk-8f79315fc7e8 | α, #8375 | BT9 green; ratchet row: definitions of `member_force_delta` / `bar_axial_force_delta` / `GROUNDING_DIAGONAL` → 1 each; one orphan-grounding policy pinned by a test. |
 | η #8628 | `ForceDensityProblem`, `MemberKind::admits`, nested input errors, one stencil-parameterised fixed-point driver | `form_find.rs`, `form_find_free.rs`, `lib.rs`; reify-eval `compute_targets/form_find.rs` (error mapping only) | fk-63218ffb51cd | α | BT1, BT2 new and green; BT3 green. Ratchet rows: `MemberKind::Cable =>` in production → 1 (`admits`); `is_anchor[a] = true` in production → 1. `map_ff_error` gone. |
 | θ #8629 | Private `MpcRow` fields; delete the literal smoke test and doctest; true module docs | `mpc.rs`, `lib.rs`, `buckling_kernel.rs`; reify-eval `engine_build/mixed_region_tests.rs` | fk-20c32882531a | α | BT8 new and green; ratchet row `MpcRow {` literals outside `impl MpcRow` → 0; mixed-region tests green. |
-| ι #8630 | One FEA harness in `tests/common/fea_harness.rs`; one conflict-checking `dedup_bcs` | `crates/reify-solver-elastic/tests/*.rs`, `tests/common/` | fk-95dd3ef3a20a | α, #8375 | Ratchet row "top-level non-`test_` fn name defined in > 1 file under tests/" → 0 (today 38 names / 69 extra copies). A mis-specified duplicate BC panics in every suite. |
+| ι #8630 | One FEA harness in `tests/common/fea_harness.rs`; one conflict-checking `dedup_bcs` | `crates/reify-solver-elastic/tests/*.rs`, `tests/common/` | fk-95dd3ef3a20a | α, #8375 | Ratchet row "top-level non-`test_` fn name defined in > 1 file under tests/" → 0 (today 38 names / 69 extra copies; **[Amended 2027-01-01, #8660]** committed start figure: see below the table). A mis-specified duplicate BC panics in every suite. |
 | κ #8632 | **[Amended 2026-10-20, retro-critic R2]** **Dead text: cancelled 2026-10-14, subsumed by S10 β₁ #8935 (S10 R5).** ~~`GeometryError::BackendUnavailable`; structural routing in both `map_geometry_error` | reify-ir `geometry.rs`; reify-kernel-gmsh `mesh_profile_2d.rs`, `refine_volume.rs`, `lib.rs`; solver-elastic `mesher.rs`, `volume_refine.rs` | fk-c497935d4b8a | — | BT10 green; `msg.contains(STUB_UNAVAILABLE_MARKER)` gone; the stub arm compiles with an empty `GMSH_LIB_DIR`.~~ |
 | λ #8637 | `TetSpatialIndex<'a>` owns its mesh borrow and tol; `TetShape<'a>` carries its mesh | `interpolation.rs`, `resample.rs`, `volume_refine.rs` | fk-66ffd82ed984 | — | BT11 green; `locate` takes only the point. |
 | μ #8640 | `qoi.rs` tests to `tests/qoi.rs`; reviewer prose out of production docs | `qoi.rs`, `tests/qoi.rs` | fk-473bb6240e81 | — | `tests/qoi.rs` runs the 20 tests unchanged; `qoi.rs` has no `#[cfg(test)]` module. |
@@ -314,6 +315,23 @@ production (3 → 1) (η); `MpcRow {` literals outside the impl (2 → 0, θ); c
 helpers (69 → 0, ι). The implementer re-measures each baseline at α's tree; the counts above are
 the review's.
 
+**[Amended 2027-01-01, #8660]** What α's host committed when it landed (`76ab230b82`, #8614) differs from
+this paragraph and the leaf cells as follows. Each figure holds for the row's scope:
+
+- upward `shell_assembly` imports: 5, not 8. The scope is C3's layers only (`elements/`,
+  `geometric_stiffness/`, `shell_kinematics.rs`, `membrane_load.rs`); the review's 8 also counted
+  `shell_result.rs` and `shell_solve.rs`, which sit above assembly.
+- `AssemblyElement {` literals outside `global.rs`: 39, in this crate's `src/` and `tests/` only.
+  The δ cell's "≈ 95" also counts reify-eval and reify-mesh-morph.
+- `.data[`: 74 (`src/` and `tests/`, excluding `assembly/mod.rs` and `resample.rs`), not 72.
+- duplicated test helpers: 84 extra copies, not 69. The census includes `tests/common/`.
+- `MemberKind::Cable =>`: 4, not 6, and `is_anchor[a] = true`: 1, not 3, because task #7553
+  collapsed copies before α landed.
+
+The other rows match. #8783's own figures for two of these (38 and 76) were measured at an earlier
+tree, `54222c4dcd`. The current baselines live in the two crates' `tests/adoption_ratchets.rs`, not
+here.
+
 ## 10. Open questions
 
 Lead rulings (2026-10-12, program doc "Resolved decisions — pass 1 open questions"): Q1 → (A), fk-c940cb1edad4 stamped on #8375 and #8381, no leaf; ~~Q2 → (A), κ in wave 1, S10 consumes~~ (superseded by S10 R5: κ #8632 cancelled 2026-10-14, subsumed by S10 β₁ #8935); Q3 → (A), both into solver/core (D17). #8581 and #8449 cancelled as subsumed by ξ #8653.
@@ -326,9 +344,10 @@ Lead rulings (2026-10-12, program doc "Resolved decisions — pass 1 open questi
      `enum AssemblyMode` absent.
 
    Suggested: (A).
-2. **GeometryError ownership.** The G4 table names no owner for reify-ir's `GeometryError`; S10 owns
+2. **GeometryError ownership.** **[Amended 2027-01-01, #8660]** (superseded by S10 R5: κ #8632 cancelled, subsumed by #8935)
+   ~~The G4 table names no owner for reify-ir's `GeometryError`; S10 owns
    the `GeometryKernel` trait and typed replies. Default: κ adds the one variant and its Display
-   arm in wave 1, and S10 consumes it. Alternative: hold κ on S10 (wave 2) with `x_seam_wait`.
+   arm in wave 1, and S10 consumes it. Alternative: hold κ on S10 (wave 2) with `x_seam_wait`.~~
 3. **D17 extension of the ruling.** Co-locating `constraints_witness` alone does not close the
    floor↔core cycle, because `floor_infeasible_diagnostic` also calls it. Default: both move to
    `solver/core`. Alternative: `constraints_witness` takes the re-solve as a closure and stays in
