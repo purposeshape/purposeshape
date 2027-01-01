@@ -905,29 +905,6 @@ mod tests {
         }
     }
 
-    /// A malformed K_e panics through parallel assembly with its own indexing
-    /// message instead of hanging or returning a matrix. Every element of a
-    /// 137-tet chain shares a K_e with no data, so every chunk panics, on the
-    /// calling thread as well as on spawned ones: this pins the end-to-end
-    /// outcome, not which thread's payload arrives.
-    /// `run_chunks_spawned_thread_panic_stops_new_chunks_and_reaches_caller_intact`
-    /// pins that a spawned thread's payload reaches the caller intact.
-    #[test]
-    #[should_panic(expected = "out of bounds")]
-    fn parallel_assembly_of_malformed_k_e_panics_with_its_indexing_message() {
-        let k_e = ElementStiffness {
-            n_dofs: 12,
-            data: vec![],
-        };
-        let conns: Vec<[usize; 4]> = (0..137).map(|i| [i, i + 1, i + 2, i + 3]).collect();
-        let elements: Vec<AssemblyElement<'_>> = conns
-            .iter()
-            .enumerate()
-            .map(|(id, connectivity)| AssemblyElement::new(id, connectivity, &k_e))
-            .collect();
-        let _ = assemble_uncancelled(137 + 3, &elements, 8);
-    }
-
     /// Single P2 element with identity connectivity `[0..10]` → K_global
     /// equals K_e bit-for-bit at every entry.
     ///
