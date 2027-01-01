@@ -67,7 +67,14 @@ from executor_harness import (  # noqa: E402
     tool_knob,
 )
 from scope_record_harness import discard_clone, the_clone  # noqa: E402
-from units_client_stand_in import CLIENT_VARIABLE, SESSION_VARIABLES, Call, StandIn, build_answer  # noqa: E402
+from units_client_stand_in import (  # noqa: E402
+    CLIENT_VARIABLE,
+    SESSION_VARIABLES,
+    Call,
+    StandIn,
+    build_answer,
+    session_report,
+)
 from verify_plan_builders import debug_spec, nextest_run, recording_runner  # noqa: E402
 
 from reify_verify import atomicfile, execute, nextest, programs, testunits  # noqa: E402
@@ -88,6 +95,7 @@ from reify_verify.plan import (  # noqa: E402
 from reify_verify.programs import PassFiles, PassName, Program  # noqa: E402
 from reify_verify.sweep import BackgroundVerdict  # noqa: E402
 from reify_verify.testcounts import TestTally  # noqa: E402
+from reify_verify.unitdocuments import Uncounted, UnitClass, UnitCounts  # noqa: E402
 
 FILES = PassFiles(PassName.DEBUG)
 # A pass over a workspace of two packages that share the test name `common`, less gamma, which it does not cover.
@@ -225,6 +233,20 @@ class InProcess(unittest.TestCase):
         self.write(FILES.open_document, document(built))
         return session.open(TestUnitsOpen(FILES), STEP_ENV, self.rebuild)
 
+    def narrowed(self, *binary_ids, tests=("t",), **extra) -> testunits.TestUnits:
+        """A session whose begin left `binary_ids` out."""
+        self.stand_in.leaves_out(dict.fromkeys(units(*binary_ids), tests))
+        session = self.opened(**extra)
+        with self.lines(0):
+            self.begin(session)
+        return session
+
+    def config(self, text: str) -> str:
+        """A nextest config holding `text`; its path."""
+        path = self.root / "nextest.toml"
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
 
 class TestOpenUnits(InProcess):
     """(1) Whether this verify makes calls at all is $DF_VERIFY_UNITS's to say."""
@@ -234,8 +256,9 @@ class TestOpenUnits(InProcess):
         with self.lines(0):
             found.begin(TestUnitsBegin(FILES), STEP_ENV)
             self.assertEqual(found.open(TestUnitsOpen(FILES), STEP_ENV, self.rebuild), 0)
-            self.assertIs(found.step_env(run_step(), STEP_ENV), STEP_ENV)
+            self.assertIs(found.step_env(0, run_step(), STEP_ENV), STEP_ENV)
             found.close()
+            self.assertEqual((found.counts_by_step(), found.left_out_tests()), ({}, {}))
         self.assertEqual((self.stand_in.calls(), self.rebuilds, self.pass_files()), ((), 0, self.named_files))
 
     def test_no_session_makes_no_call_and_prints_nothing(self):
@@ -399,14 +422,6 @@ class TestOpenCall(InProcess):
          {"status": 1, "stderr": f"no journal at /x/{RAW}\n"}, f"/x/{RAW_SHOWN}"),
     )
 
-    def narrowed(self, *binary_ids, tests=("t",), **extra) -> testunits.TestUnits:
-        """A session whose begin left `binary_ids` out."""
-        self.stand_in.leaves_out(dict.fromkeys(units(*binary_ids), tests))
-        session = self.opened(**extra)
-        with self.lines(0):
-            self.begin(session)
-        return session
-
     def test_the_call_as_the_contract_states_it(self):
         session = self.opened()
         with self.lines(0):
@@ -514,18 +529,13 @@ class TestOpenCall(InProcess):
 class TestStepEnv(InProcess):
     """(7) Only a pass's run is handed the session, and what the runner needs beside it."""
 
-    def config(self, text: str) -> str:
-        path = self.root / "nextest.toml"
-        path.write_text(text, encoding="utf-8")
-        return str(path)
-
     def test_a_run_step_and_no_other_is_handed_the_session(self):
         config = self.config('[profile.default]\nslow-timeout = { period = "60s", terminate-after = 2 }\n')
         runner = recording_runner(config=NextestConfig(config, ConfigOrigin.OVERRIDE))
         session = self.opened()
-        for step in nextest.emit_steps(debug_spec(), runner):
+        for index, step in enumerate(nextest.emit_steps(debug_spec(), runner)):
             with self.subTest(command=type(step.command).__name__), self.lines(0):
-                given = session.step_env(step, STEP_ENV)
+                given = session.step_env(index, step, STEP_ENV)
                 if not isinstance(pass_body(step.command), NextestRun):
                     self.assertIs(given, STEP_ENV)
                     continue
@@ -544,12 +554,12 @@ class TestStepEnv(InProcess):
         session = self.opened()
         with self.lines(1, config, "a while"):
             for _ in range(2):
-                self.assertNotIn("REIFY_TEST_UNITS_LIMIT_SECS", session.step_env(run, STEP_ENV))
+                self.assertNotIn("REIFY_TEST_UNITS_LIMIT_SECS", session.step_env(0, run, STEP_ENV))
 
     def test_a_config_without_a_limit_gives_none_and_says_nothing(self):
         run = run_step(config_file=self.config("[profile.default]\nretries = 0\n"))
         with self.lines(0):
-            self.assertNotIn("REIFY_TEST_UNITS_LIMIT_SECS", self.opened().step_env(run, STEP_ENV))
+            self.assertNotIn("REIFY_TEST_UNITS_LIMIT_SECS", self.opened().step_env(0, run, STEP_ENV))
 
 
 class TestSmallestTestLimit(unittest.TestCase):
@@ -653,8 +663,177 @@ class TestClose(InProcess):
             session.close()
 
 
+class TestSessionCounts(InProcess):
+    """(10) A closed session's report says what ran, was replayed or would have been: on the closing lines, per step
+    for the ledger, and per pass for the attestation (task 12930)."""
+
+    RUN = 7
+    # Two passes: 2 replays, 2 would-be replays and 5 others; with the one test of alpha::only left out, 3 replays.
+    DECIDED = {
+        "alpha@debug$a": "replay", "alpha@debug$b": "replay", "alpha@debug$c": "would_replay", "alpha@debug$d": "run",
+        "beta@debug+gui$a": "would_replay", **{f"beta@debug+gui${test}": "run" for test in "bcde"},
+    }
+    LEFT = {"alpha::only@debug": ("t",)}
+    OF_DEBUG = UnitCounts(UnitClass.RUST, replayed=3, would_replay=1, ran=1, programs_left_out=1, tests_left_out=1)
+
+    def ran(self, session: testunits.TestUnits) -> testunits.TestUnits:
+        """`session`, which has handed itself to the debug pass's run, step RUN, and not to the step before it."""
+        config = self.config("[profile.default]\nretries = 0\n")
+        before = Step(StepKind.SENTINEL, Phase.BOOKKEEPING, TestUnitsOpen(FILES), None, None)
+        for index, step in ((self.RUN - 1, before), (self.RUN, run_step(config_file=config))):
+            session.step_env(index, step, STEP_ENV)
+        return session
+
+    def left_out(self, *binary_ids, **extra) -> testunits.TestUnits:
+        """A session that has run its debug pass without `binary_ids`, each holding the one test `t`."""
+        session = self.narrowed(*binary_ids, **extra)
+        with self.lines(0):
+            self.assertEqual(self.open(session), 0)
+        return self.ran(session)
+
+    def closed(self, session: testunits.TestUnits) -> list[str]:
+        """What closing `session` prints."""
+        with tempfile.TemporaryFile() as captured:
+            with stderr_to(captured.fileno()):
+                session.close()
+            captured.seek(0)
+            return captured.read().decode("utf-8").splitlines()
+
+    def assert_uncounted(self, session: testunits.TestUnits, *parts: str) -> None:
+        """Every query answers that there are no counts, and why."""
+        counts = session.counts_by_step()
+        self.assertEqual(set(counts), {self.RUN})
+        self.assertIsInstance(counts[self.RUN], Uncounted)
+        for part in parts:
+            self.assertIn(part, counts[self.RUN].reason)
+
+    @staticmethod
+    def class_line(unit_class: str, replayed: int, would_replay: int, ran: int, programs_left_out: int) -> str:
+        return (
+            f"verify.sh: test-unit cache: {unit_class}: {replayed} tests replayed, {would_replay} would have replayed "
+            f"but ran, {ran} others ran, {programs_left_out} programs not built"
+        )
+
+    def test_one_line_per_class_follows_the_line_naming_the_outcomes(self):
+        session = self.left_out("alpha::only")
+        self.stand_in.reports(session_report(self.DECIDED, self.LEFT))
+        outcomes, *rest = self.closed(session)
+        self.assertIn(testunits.REPORT, outcomes)
+        self.assertEqual(rest, [self.class_line("rust", 3, 2, 5, 1)])
+
+    def test_each_class_of_the_report_has_its_line(self):
+        document = session_report({"alpha@debug$a": "run"})
+        document["units"] += session_report({"test_a.sh": "replay", "test_b.sh": "run"}, unit_class="infra")["units"]
+        self.stand_in.reports(document)
+        self.assertEqual(
+            self.closed(self.opened())[1:], [self.class_line("rust", 0, 0, 1, 0), self.class_line("infra", 1, 0, 1, 0)]
+        )
+
+    def test_what_close_printed_need_not_be_kept_to_be_counted(self):
+        (self.root / testunits.REPORT).mkdir()
+        self.stand_in.reports(session_report(self.DECIDED))
+        session = self.ran(self.opened())
+        kept, *rest = self.closed(session)
+        self.assertIn("cannot be kept", kept)
+        self.assertEqual(rest, [self.class_line("rust", 2, 2, 5, 0)])
+        self.assertIsInstance(session.counts_by_step()[self.RUN], UnitCounts)
+
+    def test_the_run_step_has_its_own_passs_counts(self):
+        session = self.left_out("alpha::only")
+        self.stand_in.reports(session_report(self.DECIDED, self.LEFT))
+        self.assert_uncounted(session, "not closed")
+        self.closed(session)
+        self.assertEqual(session.counts_by_step(), {self.RUN: self.OF_DEBUG})
+
+    def test_a_second_close_says_nothing_more_and_keeps_the_answers(self):
+        session = self.left_out("alpha::only")
+        self.stand_in.reports(session_report(self.DECIDED, self.LEFT))
+        self.closed(session)
+        self.stand_in.reports(None)
+        self.assertEqual(self.closed(session), [])
+        self.assertEqual(session.counts_by_step(), {self.RUN: self.OF_DEBUG})
+        self.assertEqual(session.left_out_tests(), {PassName.DEBUG: 1})
+
+    def test_a_close_that_fails_counts_nothing_and_says_only_so(self):
+        for label, canned, part in (
+            ("exit 1", {"status": 1, "stderr": "a fault\n"}, "close exited 1 (a fault)"),
+            ("a hang", {"hang": True}, f"close took longer than {SHORT} s"),
+        ):
+            with self.subTest(label):
+                self.stand_in.answers("close", **canned)
+                session = self.ran(self.opened(**deadlines(canned)))
+                (line,) = self.closed(session)
+                self.assertIn(part, line)
+                self.assert_uncounted(session, part)
+
+    def test_a_report_it_cannot_count_is_one_line(self):
+        report = str(self.stand_in.session / "report.json")
+        for label, document, part in (
+            ("missing", None, os.strerror(errno.ENOENT)),
+            ("incomplete", session_report(self.DECIDED, complete=False), "complete"),
+            ("no JSON", "{", "JSON"),
+        ):
+            with self.subTest(label):
+                (self.stand_in.session / "report.json").unlink(missing_ok=True)
+                self.stand_in.reports(document)
+                session = self.ran(self.opened())
+                outcomes, line = self.closed(session)
+                self.assertIn(testunits.REPORT, outcomes)
+                self.assertTrue(line.startswith(testunits.SAYS), line)
+                for said in (report, part):
+                    self.assertIn(said, line)
+                self.assert_uncounted(session, report, part)
+                self.assertEqual(session.left_out_tests(), {}, "every program was built")
+
+    def test_a_pass_that_went_without_programs_says_how_many_tests_they_hold(self):
+        session = self.narrowed("alpha::only", tests=("t", "u"))
+        with self.lines(0):
+            self.assertEqual(self.open(session), 0)
+        self.assertIsInstance(session.left_out_tests()[PassName.DEBUG], Uncounted)
+        self.closed(session)
+        self.assertEqual(session.left_out_tests(), {PassName.DEBUG: 2})
+
+    def test_a_failed_close_leaves_the_tests_left_out_uncounted(self):
+        self.stand_in.answers("close", status=1, stderr="a fault\n")
+        session = self.left_out("alpha::only")
+        self.closed(session)
+        self.assertEqual(session.left_out_tests(), {PassName.DEBUG: session.counts_by_step()[self.RUN]})
+        self.assert_uncounted(session, "close exited 1")
+
+    def test_a_pass_built_after_all_went_without_nothing(self):
+        session = self.narrowed("alpha::only")
+        self.stand_in.answers("open", status=1, stderr="gone\n")
+        with self.lines(1, "open"):
+            self.open(session)
+        self.ran(session)
+        self.closed(session)
+        self.assertEqual((self.rebuilds, session.left_out_tests()), (1, {}))
+        self.assertEqual(session.counts_by_step(), {self.RUN: UnitCounts(UnitClass.RUST)})
+
+    def test_a_library_built_with_another_is_not_left_out(self):
+        """`--lib` builds beta's and with it alpha's, which begin left out (TestBegin)."""
+        session = self.left_out("alpha", "alpha::only")
+        self.closed(session)
+        self.assertEqual(session.left_out_tests(), {PassName.DEBUG: 1})
+
+    def test_a_report_that_disagrees_with_open_about_what_was_left_out_is_not_counted(self):
+        for label, left_out, named in (
+            ("a program missing", {}, "alpha::only@debug"),
+            ("a program too many", {**self.LEFT, "beta@debug": ("t",)}, "beta@debug"),
+            ("other tests", {"alpha::only@debug": ("u",)}, "alpha::only@debug"),
+        ):
+            with self.subTest(label):
+                self.name_pass()
+                session = self.left_out("alpha::only")
+                self.stand_in.reports(session_report(self.DECIDED, left_out))
+                _, line = self.closed(session)
+                self.assertIn(named, line)
+                self.assert_uncounted(session, named)
+                self.assertIsInstance(session.left_out_tests()[PassName.DEBUG], Uncounted)
+
+
 class TestCleanUp(InProcess):
-    """(10) The run's records and its temporary files do not depend on how its close call goes."""
+    """(11) The run's records and its temporary files do not depend on how its close call goes."""
 
     FINISHES = ("verdict", "detect", "journal", "tally", "config")
 
