@@ -129,7 +129,10 @@ fn is_wrapper_pair(param: &Type, arg: &Type) -> bool {
 
 fn vector_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
     match (param, arg) {
-        (Type::Vector { n: param_n, .. }, Type::Vector { n: arg_n, .. }) if param_n == arg_n => {
+        // An arg arity of 0 is one the compiler could not see, so it cannot disagree.
+        (Type::Vector { n: param_n, .. }, Type::Vector { n: arg_n, .. })
+            if param_n == arg_n || *arg_n == 0 =>
+        {
             quantity_verdict(param, arg)
         }
         // Spec §4.9 VectorN row: a rank-1 tensor is legal whatever its element count.
@@ -622,6 +625,10 @@ mod tests {
     #[test]
     fn vector_checks_arity_and_quantity_slot() {
         let (length, mass, real, int) = (length(), mass(), real(), Type::Int);
+        let vector_of_unknown_arity = |quantity: &Type| Type::Vector {
+            n: 0,
+            quantity: Box::new(quantity.clone()),
+        };
         let reject = ArgVerdict::Reject(ParamFamily::Vector);
         assert_rows(&[
             (
@@ -635,6 +642,21 @@ mod tests {
                 Type::vec3(length.clone()),
                 Type::vec2(length.clone()),
                 reject,
+            ),
+            (
+                "unknown arity (n = 0)",
+                Type::vec3(length.clone()),
+                vector_of_unknown_arity(&length),
+                ArgVerdict::Accept,
+            ),
+            (
+                "unknown arity, other quantity",
+                Type::vec3(length.clone()),
+                vector_of_unknown_arity(&mass),
+                ArgVerdict::QuantityConflict {
+                    param_q: &length,
+                    arg_q: &mass,
+                },
             ),
             (
                 "rank-1 tensor of any n",

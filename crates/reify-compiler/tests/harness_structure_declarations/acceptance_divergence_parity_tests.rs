@@ -179,6 +179,31 @@ fn vector_rejects_other_arity() {
     )]);
 }
 
+/// The compiler cannot count the components of `vec(xs)`, nor the rows of `matrix(rows)`,
+/// when the list is a name. Such a vector is judged by its quantity alone.
+#[test]
+fn vector_of_unknown_arity_is_judged_by_its_quantity() {
+    const LISTS: &str = "    let xs = [1mm, 2mm, 3mm]\n    \
+         let rows = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]";
+    let probe = |name, param, arg| Probe {
+        root_members: LISTS,
+        ..Probe::new(name, param, arg)
+    };
+    const PRODUCT: &str = "matrix(rows) * vec3(1mm, 2mm, 3mm)";
+    for (name, arg) in [
+        ("vector_from_list", "vec(xs)"),
+        ("vector_from_product", PRODUCT),
+    ] {
+        probe(name, "Vector3<Length>", arg).assert_verdict(SILENT);
+        probe(name, "Vector3<Mass>", arg).assert_verdict(&[(
+            DiagnosticCode::ArgTypeMismatch,
+            "argument 'm' has quantity 'Scalar[m]' but param 'm' requires quantity 'Scalar[kg]' \
+             (the compared shape 'Vector0<Scalar[m]>' is otherwise accepted at \
+             'Vector3<Scalar[kg]>'; only the quantity slot disagrees)",
+        )]);
+    }
+}
+
 #[test]
 fn vector_quantity_slot_rejects_dimensionless_and_other_dimension_args() {
     Probe::new("vector_int", "Vector3<Length>", "vec3(1, 2, 3)").assert_verdict_at_every_site(&[(
@@ -373,15 +398,27 @@ fn matrix_judges_a_non_square_arg_by_its_rows_and_cols() {
 }
 
 /// `transpose` of a 2×3 value is 3×2, whether it was built by `matrix(…)` or typed
-/// `Matrix<2, 3, …>`, so a 3×2 slot accepts it and a 2×3 slot rejects the Matrix one.
+/// `Matrix<2, 3, …>`, so a 3×2 slot accepts either and a 2×3 slot rejects either.
 #[test]
 fn matrix_judges_a_transposed_arg_by_its_true_shape() {
+    const UNSWAPPED: &[(DiagnosticCode, &str)] = &[(
+        DiagnosticCode::ArgTypeMismatch,
+        "argument 'm' has type 'Matrix3x2<Scalar[m]>' but param 'm' requires type \
+         'Matrix2x3<Scalar[m]>'",
+    )];
+    const TRANSPOSED_LITERAL: &str = "transpose(matrix([[1mm, 2mm, 3mm], [4mm, 5mm, 6mm]]))";
     Probe::new(
-        "matrix_transposed_tensor",
+        "matrix_transposed_literal",
         "Matrix<3, 2, Length>",
-        "transpose(matrix([[1mm, 2mm, 3mm], [4mm, 5mm, 6mm]]))",
+        TRANSPOSED_LITERAL,
     )
     .assert_verdict_at_every_site(SILENT);
+    Probe::new(
+        "matrix_transposed_literal_unswapped",
+        "Matrix<2, 3, Length>",
+        TRANSPOSED_LITERAL,
+    )
+    .assert_verdict_at_every_site(UNSWAPPED);
     const TWO_BY_THREE: &str = "    param a : Matrix<2, 3, Length> = undef";
     Probe {
         root_members: TWO_BY_THREE,
@@ -400,11 +437,7 @@ fn matrix_judges_a_transposed_arg_by_its_true_shape() {
             "transpose(a)",
         )
     }
-    .assert_verdict(&[(
-        DiagnosticCode::ArgTypeMismatch,
-        "argument 'm' has type 'Matrix3x2<Scalar[m]>' but param 'm' requires type \
-         'Matrix2x3<Scalar[m]>'",
-    )]);
+    .assert_verdict(UNSWAPPED);
 }
 
 #[test]
