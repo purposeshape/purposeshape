@@ -18,6 +18,8 @@
 //
 // Run it with `reify eval examples/fea/gantry_head_force.ri`.
 
+module gantry_head_force
+
 import std.fea.multi_case
 import std.materials.fea
 import std.si_units

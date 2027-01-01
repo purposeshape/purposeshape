@@ -20,6 +20,8 @@
 // evaluation's warm state, and `ShellForce.Off`, since only the tet path
 // places a force at a coordinate.
 
+module gantry_head_force
+
 import std.fea.multi_case
 import std.materials.fea
 import std.si_units
