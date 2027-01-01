@@ -14,9 +14,7 @@
 //! report, the expression compiler's warnings among them.
 
 mod affect_closures;
-mod affect_forms;
 mod affect_sources;
-mod affects_by_handed;
 #[cfg(test)]
 mod affects_test_support;
 mod applied_constraint;
@@ -29,6 +27,7 @@ mod auto_anchors;
 mod auto_placement;
 mod braces;
 mod braces_let_types;
+mod by_handed;
 mod can_affect;
 mod can_read;
 mod collection_counts;
@@ -37,6 +36,7 @@ mod constructor_auto;
 mod constructor_sites;
 mod count_constraint;
 mod default_roots;
+mod definition_forms;
 mod definition_list;
 mod definition_scope;
 mod definition_units;
@@ -94,6 +94,7 @@ mod subject_path;
 mod subject_reads;
 mod table_affects;
 mod table_collections;
+mod table_frame;
 mod table_reads;
 mod table_walk;
 mod tradeoff_objective;
@@ -110,10 +111,10 @@ use std::path::Path;
 
 use reify_core::Diagnostic;
 
-pub use affects_by_handed::AffectsByHanded;
 pub use argument_holding::{Holding, holding, own_argument_holds, own_by_name, own_by_path};
 pub use argument_texts::ArgumentTexts;
-pub use can_read::written_with_braces;
+pub use by_handed::ByHanded;
+pub use can_read::{WrittenInstance, written_with_braces};
 pub use connection::{ConnectEnd, Connection, Connector, EndAt};
 pub use constructor_auto::ConstructorAuto;
 pub use constructor_sites::{ConstructorSite, ConstructorSites, SiteArgument};
@@ -145,7 +146,7 @@ pub use table_affects::{
     ObjectiveAffects, PlaceAffects, Reach, Reached, ReachedDirectly, Source, SourceAffects,
     TableAffects, TermAffects, TieClass, UnknownsRead, WriterRead, WrittenValue,
 };
-pub use table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
+pub use table_reads::{InputRead, ReadPlace, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};
 pub use unit::{Argument, ArgumentScope, PathArgument, Unit, Units};
 pub use unit_content::UnitContent;

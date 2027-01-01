@@ -21,7 +21,7 @@
 //! This is every path some instance of a definition of that shape may be
 //! handed. Which of them one instance is handed, where that decides which
 //! of the definition's arguments hold, is its form
-//! ([`crate::affect_forms`]), which takes them from [`written_paths`].
+//! ([`crate::definition_forms`]), which takes them from [`written_paths`].
 
 use std::collections::{BTreeSet, HashMap};
 

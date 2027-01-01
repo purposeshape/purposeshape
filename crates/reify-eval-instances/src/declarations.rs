@@ -9,7 +9,7 @@
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Binding, Declaration, Hash128, Input, InputKey, KindId, Ref, Step};
-use reify_eval_source::{BranchCondition, HandedPath, MeasureShape};
+use reify_eval_source::{BranchCondition, HandedIn, HandedPath, MeasureShape, ReadPlace};
 use reify_ir::GeometryDescription;
 
 use crate::auto_sites::AutosAt;
@@ -159,8 +159,12 @@ pub(crate) const WRITERS_UNKNOWN: &str = "writers_unknown";
 /// writes one that rule F anchors; the guarded argument's own unit is a
 /// braces assignment, which is unanchored, and is evaluated with none.
 pub(crate) const AUTOS_AT: &str = "autos_at";
-/// The member of its instance a `constrained` node answers for.
+/// The place of its instance a `constrained` node answers for: a member, or
+/// a path handed on through the instance.
 pub(crate) const SUBJECT: &str = "subject";
+/// The paths the declaring instance is handed that tell the records of its
+/// table apart ([`reify_eval_source::ByHanded::telling_apart`]).
+pub(crate) const HANDED_IN: &str = "handed_in";
 /// What a port's body writes ([`WrittenPort`]).
 pub(crate) const PORT: &str = "port";
 
@@ -1047,11 +1051,16 @@ pub(crate) fn problem(position: Position) -> Declaration {
         .bind(MEMBER_KINDS, Binding::Passed(Ref::binding(MEMBER_KINDS)))
 }
 
-/// Whether the member `subject` of the declaring instance is constrained:
+/// Whether what `subject` names of the declaring instance is constrained:
 /// passed the instance's table and definition, as its problem is at
 /// `position`, bound to the instance, whose guard cells it reads, and
-/// holding `subject` as a constant.
-pub(crate) fn constrained(subject: &PathName, position: Position) -> Declaration {
+/// holding as constants `subject` and `handed`, by which it picks the record
+/// of the table.
+pub(crate) fn constrained(
+    subject: &ReadPlace,
+    handed: &HandedIn,
+    position: Position,
+) -> Declaration {
     let chosen = |name: &str| Binding::Passed(Ref::binding(at_position(name, position)));
     Declaration::new(kind_ids::CONSTRAINED)
         .bind(DECLARER, Binding::Declarer(Vec::new()))
@@ -1060,6 +1069,10 @@ pub(crate) fn constrained(subject: &PathName, position: Position) -> Declaration
         .bind(
             SUBJECT,
             Binding::Constant(Input::of(subject.clone(), content_of(subject))),
+        )
+        .bind(
+            HANDED_IN,
+            Binding::Constant(Input::of(handed.clone(), content_of(handed))),
         )
 }
 

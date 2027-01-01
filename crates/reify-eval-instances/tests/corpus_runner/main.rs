@@ -13,6 +13,7 @@ mod children_limit;
 mod claim_scenarios;
 mod compile_step;
 mod connection_scenarios;
+mod constrained_by_path_scenarios;
 mod corpus_tree;
 mod counts_relation;
 mod debug_mode;

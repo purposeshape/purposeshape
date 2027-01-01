@@ -3,7 +3,7 @@
 //! directly"): the relation a problem carries for the arguments and braces
 //! its instance was actually given, built from the second output's relation
 //! of its definition for the paths the instance is handed
-//! (`reify_eval_source::AffectsByHanded`) without evaluating anything.
+//! (`reify_eval_source::ByHanded`) without evaluating anything.
 //!
 //! The relation is compositional. A problem names its own constraints and
 //! those of each instance one level below it; it names an instance below by

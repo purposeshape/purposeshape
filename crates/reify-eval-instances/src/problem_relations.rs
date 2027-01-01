@@ -51,7 +51,7 @@ use crate::affect::{
     UnknownsBelow,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
-use crate::given_arguments::GivenArguments;
+use crate::given_arguments::{GivenArguments, handed_in};
 use crate::problem::{GuardAt, GuardedLink, LinkGuards, Problem, UnknownAt};
 use crate::step_map;
 use crate::written_braces::WrittenBraces;
@@ -72,7 +72,7 @@ fn records<'t>(
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&'t WrittenBraces>,
 ) -> (&'t TableAffects, Option<&'t TableAffects>) {
-    let handed = arguments.map(GivenArguments::handed_in).unwrap_or_default();
+    let handed = handed_in(arguments);
     (
         table.affects_by_handed().where_handed(&handed),
         braces.map(|braces| braces.table.affects_by_handed().where_handed(&handed)),

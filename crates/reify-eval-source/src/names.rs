@@ -1,7 +1,8 @@
 //! A set of names, each once, in the order of their text: what the second
 //! output's relations (`table_reads.rs`, `table_affects.rs`) hold names in.
-//! A leaf module, so each relation's module can hold names without
-//! importing the other (INV-ARCH-1).
+//! A leaf module, so `table_affects.rs` can hold names without importing
+//! `table_reads.rs`, which takes `HandedPath` from it: the import between
+//! the two is one-way (INV-ARCH-1).
 
 use reify_core::PathName;
 

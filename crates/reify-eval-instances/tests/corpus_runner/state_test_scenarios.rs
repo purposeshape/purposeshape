@@ -85,6 +85,79 @@ fn a_sub_s_constraint_counts_through_the_argument_it_is_given() {
     assert_eq!(k(&source("sub a = P(x: t) where on")), boolean(false));
 }
 
+/// Of two unguarded arguments one body writes for one parameter the first
+/// holds (decision D19 of docs/prds/solve-on-the-core.md), so the second
+/// does not count. None of several holds where one is under a guard, so
+/// each counts.
+#[test]
+fn an_argument_another_replaces_does_not_count() {
+    let source = |arguments: &str| {
+        format!(
+            "{P}structure def A {{ param t : Length = 1mm  param on : Bool = true  \
+             sub a : P {{ {arguments} }}  let k = constrained(t) }}\n"
+        )
+    };
+    assert_eq!(k(&source("x = 5mm  x = self.t")), boolean(false));
+    assert_eq!(k(&source("x = self.t  x = 5mm")), boolean(true));
+    assert_eq!(
+        k(&source("x = 5mm where self.on  x = self.t")),
+        boolean(true)
+    );
+}
+
+/// Of a sub declared in two arms of a `where`, what a declaration writes, an
+/// argument or a constraint in its braces, counts where that one is chosen.
+#[test]
+fn what_a_declaration_of_a_sub_writes_counts_where_that_one_is_chosen() {
+    let source = |on: &str, first: &str, second: &str| {
+        format!(
+            "{P}structure def Q {{ param x : Length = 1mm }}\n\
+             structure def A {{ param t : Length = 1mm  param on : Bool{on}  \
+             where on {{ {first} }} else {{ {second} }}  let k = constrained(t) }}\n"
+        )
+    };
+    for (counts, other) in [
+        ("sub a : P { x = self.t }", "sub a : P { x = 5mm }"),
+        (
+            "sub a : Q { constraint self.t >= 1mm }",
+            "sub a : Q { x = 5mm }",
+        ),
+        // The braces of each arm read what that arm gives.
+        (
+            "sub a : Q { x = self.t  constraint x >= 1mm }",
+            "sub a : Q { x = 5mm  constraint x >= 1mm }",
+        ),
+    ] {
+        assert_eq!(k(&source(" = true", counts, other)), boolean(true));
+        assert_eq!(k(&source(" = false", other, counts)), boolean(true));
+        assert_eq!(k(&source(" = false", counts, other)), boolean(false));
+        assert_eq!(k(&source(" = true", other, counts)), boolean(false));
+        for (first, second) in [(counts, other), (other, counts)] {
+            assert_eq!(
+                k(&source("", first, second)),
+                HostAnswer::Value(Value::Undef),
+                "which is chosen is undetermined"
+            );
+        }
+    }
+}
+
+/// A constraint that reads a parameter two subs down reads what is given it
+/// on the way, by name at each level.
+#[test]
+fn a_constraint_on_a_parameter_two_subs_down_counts_through_both_arguments() {
+    let source = |read: &str| {
+        format!(
+            "structure def Leaf {{ param x : Length = 1mm  param y : Length = 1mm }}\n\
+             structure def Mid {{ param a : Length = 1mm  sub leaf : Leaf {{ x = self.a }} }}\n\
+             structure def A {{ param t : Length = 1mm  sub m : Mid {{ a = self.t }}  \
+             constraint self.m.leaf.{read} <= 9mm  let k = constrained(t) }}\n"
+        )
+    };
+    assert_eq!(k(&source("x")), boolean(true));
+    assert_eq!(k(&source("y")), boolean(false), "`t` gives `x` alone");
+}
+
 /// A constraint written in the braces of a guarded sub is there as the
 /// sub is: undefined where its guard is, false where the sub is absent, true
 /// where it is present.
