@@ -1685,7 +1685,7 @@ merge_deep:
 # tree has no target/ and this command builds nothing first. A member that provisions
 # reify-audit through reify_audit_guard then builds it cold inside scan_tree_budget_secs
 # (whether it fits is unmeasured). Cases that need the reify CLI skip, which run_all.sh
-# records as PASS, so their scan result proves nothing.
+# records as PASS, so the scan drops such a red as not reproduced.
 # Rollback: remove this block or set scan: off. Green tier: reload_config.
 merge_evidence:
   scan: auto
