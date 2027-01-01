@@ -135,7 +135,9 @@ fn an_objective_reached_only_through_another_solve_leaves_the_unknown_to_the_def
 /// By the argument's value and by its guard, by name and by path; by
 /// whether the sub is there; one instance down; by both kinds of route at
 /// once; and for an unknown that is an `auto` written for a sub, as the
-/// whole argument, by path, or inside a constructor's call.
+/// whole argument, by path, or inside a constructor's call. No ruling
+/// covers the rows with a `where`: specification 1 gives the route through
+/// a guard or a count as PROPOSED, and its Part 5, point 21, leaves it open.
 #[test]
 fn an_unknown_an_objective_reads_directly_is_not_left_to_the_default() {
     let beside = [
