@@ -76,6 +76,7 @@ impl ElementStiffness {
     }
 
     /// Every entry in row-major order: entry `(i, j)` is at `i * n_dofs + j`.
+    // G-allow: part of ElementStiffness's accessor contract (docs/prds/v0_6/solver-crates-layering.md D8); its callers are test modules, the crate doctest and tests/ files, which this audit excludes
     pub fn as_row_major(&self) -> &[f64] {
         &self.data
     }
