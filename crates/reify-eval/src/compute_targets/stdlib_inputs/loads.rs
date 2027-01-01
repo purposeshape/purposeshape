@@ -286,9 +286,9 @@ pub(crate) fn decode_loads(
     Ok(DecodedLoads { loads, omitted })
 }
 
-/// The item `index` (0-based) of the list, as `path` reads it: an `Undef` item, or one with an unresolved
-/// position, is `Unresolved`. A kind `path` refuses is refused before any of
-/// its fields is read.
+/// The item `index` (0-based) of the list, as `path` reads it: an `Undef`
+/// item, or one with an unresolved position, is `Unresolved`. A kind `path`
+/// refuses is refused before any of its fields is read.
 fn decode_load(item: &Value, index: usize, path: LoadPath) -> Result<LoadSpec, InputDecodeError> {
     let data = structure_fields(item, LOAD)?;
     let kind = load_kind(&data.type_name)?;

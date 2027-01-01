@@ -133,6 +133,7 @@ mod tests {
         );
         assert!(off_body_errors([(PointTargetKind::Support, &on_body)], &cube, h_max).is_empty());
     }
+
     // ── point_singularity_info (coordinate-target-fea C9) ───────────────────
 
     #[test]
