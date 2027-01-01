@@ -441,7 +441,8 @@ Critique: `~/.claude/review-all/review-all-reify-20261010/retro-critic/S14.json`
   amended); ξ₂'s signal gains `assert-module-scc.py check` green with no {domain, solver} SCC.
 - **M1.** ρ #8660 gains the post-π re-point step (§9 ρ row). §7.1 gains the G4 row for P2 (#6678,
   #6680, #6677) and P4 (#6722, #6737) on `solver.rs`; §3.1 lists them. Declined: M1 without the
-  re-point step.
+  re-point step. **[Amended 2027-01-01, #8660]** The pass ran; each re-pointed task's details carry
+  its own anchor map.
 - **M4 (ε #8621).** The manifest binding "no external reader" is corrected (FAIL→corrected):
   `crates/reify-eval/tests/harness_topology_selector/shell_mixed_region_validation.rs` reads
   `ke.data` / `ke.n_dofs`; ε migrates it to `get()` / `n_dofs()` and the file joins ε's files (§9 ε
