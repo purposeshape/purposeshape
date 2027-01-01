@@ -303,7 +303,7 @@ void volume_to_mesh_ffi(
     //   - points (Vec3s): world-space vertex positions
     //   - triangles (Vec3I): triangle index triples
     //   - quads (Vec4I): quad index quadruples
-    // We triangulate each quad (i,j,k,l) into two triangles: (i,j,k) and (i,k,l).
+    // We triangulate each quad (i,j,k,l) into two triangles: (i,k,j) and (i,l,k).
     std::vector<openvdb::Vec3s> points;
     std::vector<openvdb::Vec3I> triangles;
     std::vector<openvdb::Vec4I> quads;
@@ -331,26 +331,19 @@ void volume_to_mesh_ffi(
         out_vertices.push_back(static_cast<float>(p.z()));
     }
 
-    // Emit triangles → out_indices.
+    // volumeToMesh winds its faces clockwise seen from outside, so each
+    // triangle is emitted reversed.
+    const auto push_reversed = [&out_indices](uint32_t a, uint32_t b, uint32_t c) {
+        out_indices.push_back(a);
+        out_indices.push_back(c);
+        out_indices.push_back(b);
+    };
     for (const auto& t : triangles) {
-        out_indices.push_back(static_cast<uint32_t>(t.x()));
-        out_indices.push_back(static_cast<uint32_t>(t.y()));
-        out_indices.push_back(static_cast<uint32_t>(t.z()));
+        push_reversed(t[0], t[1], t[2]);
     }
-    // Triangulate each quad (i,j,k,l) → (i,j,k) + (i,k,l).
     for (const auto& q : quads) {
-        uint32_t i = static_cast<uint32_t>(q.x());
-        uint32_t j = static_cast<uint32_t>(q.y());
-        uint32_t k = static_cast<uint32_t>(q.z());
-        uint32_t l = static_cast<uint32_t>(q.w());
-        // First triangle: (i, j, k)
-        out_indices.push_back(i);
-        out_indices.push_back(j);
-        out_indices.push_back(k);
-        // Second triangle: (i, k, l)
-        out_indices.push_back(i);
-        out_indices.push_back(k);
-        out_indices.push_back(l);
+        push_reversed(q[0], q[1], q[2]);
+        push_reversed(q[0], q[2], q[3]);
     }
 }
 

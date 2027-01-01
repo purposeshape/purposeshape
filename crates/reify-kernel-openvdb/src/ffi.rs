@@ -67,8 +67,8 @@ pub mod ffi {
         // `iso_level`: isovalue (0.0 = zero level-set / SDF surface).
         // `adaptivity`: in [0, 1]; 0.0 = uniform MC, 1.0 = max adaptive.
         //
-        // Quads from volumeToMesh are triangulated into two triangles each:
-        //   (i, j, k) and (i, k, l) for quad (i, j, k, l).
+        // How quads are split and which way the triangles wind: the header's
+        // doc block.
         //
         // Single call — marching cubes runs exactly once.
         // out_vertices and out_indices are appended in-place (caller supplies
