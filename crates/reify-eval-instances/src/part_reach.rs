@@ -11,23 +11,23 @@
 //! The relation is per level, so a reader composes it instance by
 //! instance: at the owner the part is its unknowns; one level below, the
 //! inputs of each instance it reaches, a parameter or a path handed into it
-//! (a claim's, followed one level at a time, leaf ψ₄ #12087), and the names
-//! of its writer it can affect, which that instance's braces read; an
-//! instance whose existence it can affect, or whose inputs the source does
-//! not show, is reached whole, and so is everything below it. Where it
-//! cannot tell, an unknown can affect: a place the relation does not list
-//! answers [`Affects::Unlisted`], never "no".
+//! (a claim's, followed one level at a time, leaf ψ₄ #12087), or what that
+//! instance's braces read of the owner through `self` (#13156), each as the
+//! relation lists it; an instance whose existence it can affect, or whose
+//! inputs the source does not show, is reached whole, and so is everything
+//! below it. Where it cannot tell, an unknown can affect: a place the relation
+//! does not list answers [`Affects::Unlisted`], never "no".
 //!
 //! What reads an objective directly (specification 1, "Reads directly";
 //! leaf ζ #11842) is composed the same way, one unknown of the part at a
 //! time ([`DirectReach`]), over what the relation lists each unknown and
 //! input to reach directly one level below: every route its value comes
 //! into the instance by without passing through another solve's answer, an
-//! argument by name or by path, its guard, a name its braces read, or
-//! whether the instance exists (introduced by #13160). So a solve and the
-//! walk never disagree on what an objective it uses reads directly.
+//! argument by name or by path, its guard, a read its braces make of the
+//! instance above, or whether the instance exists (introduced by #13160). So
+//! a solve and the walk never disagree on what an objective it uses reads
+//! directly.
 
-use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use reify_core::{PathElement, PathStep};
@@ -88,21 +88,12 @@ impl PartReach {
     }
 
     /// Each instance one level below that an affecting unknown's or
-    /// input's reach names, once, with what they reach there together: for
-    /// one reached through its inputs, those, then the writer's names the
-    /// part can affect, which are the same for every one of them.
+    /// input's reach names, once, with what they reach there together.
     fn reached_below(&self, index: &RelationIndex<'_>) -> ReachedBelow {
-        let mut found = below_of(
+        below_of(
             self.reaches(index.relation())
                 .flat_map(|reach| &reach.below),
-        );
-        let writer = LazyCell::new(|| self.writer_names(index));
-        for (_, reach) in &mut found {
-            if let PartReach::Moving { inputs, .. } = reach {
-                inputs.extend(writer.iter().cloned());
-            }
-        }
-        found
+        )
     }
 
     /// The constraints of the instance whose relation is `relation` that
@@ -221,8 +212,6 @@ impl PartReach {
     /// directly: every one, whole, for [`PartReach::Whole`]; otherwise what
     /// the relation lists each unknown and input the part moves to reach
     /// directly, so not one reached only through another solve's answer.
-    /// Those lists name what an instance's braces read, so no name of the
-    /// writer is added here, as [`PartReach::below`] adds them.
     fn below_directly(&self, relation: &ProblemRelation) -> ReachedBelow {
         if *self == PartReach::Whole {
             return every_below_whole(relation);
@@ -276,18 +265,6 @@ impl PartReach {
                 .iter()
                 .filter(move |given| holds(inputs, &given.input)),
         )
-    }
-
-    /// The names of the instance whose relation `index` is of that an
-    /// unknown or an input the part names can affect, as the writer's names
-    /// the braces it writes read.
-    fn writer_names(&self, index: &RelationIndex<'_>) -> Vec<Input> {
-        let (unknowns, inputs) = self.moved();
-        index
-            .names_affected_by(unknowns, inputs)
-            .into_iter()
-            .map(Input::Writer)
-            .collect()
     }
 
     /// The unknowns and the inputs the part names: none for

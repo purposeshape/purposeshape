@@ -1,8 +1,9 @@
 //! What each value a definition writes for an instance one level below
-//! reads of unknowns (PRD 5.3 item 5, leaf γ₁ #11836): an argument, a
-//! writer name a constraint of its braces reads, and an argument of the
-//! constructor call a made value is. Each is read for the definition's own
-//! unknowns and for the unknowns of the instances one level below.
+//! reads of unknowns (PRD 5.3 item 5, leaf γ₁ #11836): an argument, what a
+//! constraint or an objective of its braces reads of the definition's
+//! instance through `self` (#13156), and an argument of the constructor call a
+//! made value is. Each is read for the definition's own unknowns and for the
+//! unknowns of the instances one level below.
 
 use std::collections::HashSet;
 
@@ -21,12 +22,11 @@ use crate::table_affects::{ArgumentReads, Source, UnknownsRead, WrittenValue};
 use crate::table_walk::{Frame, named, own_units, walk};
 use crate::unit::{ArgumentScope, Unit};
 
-/// What each argument `form` writes, and each of its names a constraint of
-/// the braces it writes reads, reads of unknowns; an argument another
-/// replaces is not listed. `direct`
-/// must be the closures that leave out the edges through a solve: through
-/// the others, a read of an unknown below would also answer what that
-/// unknown's solve is given.
+/// What each argument `form` writes, and each read of it a constraint or an
+/// objective of the braces it writes makes, reads of unknowns; an argument
+/// another replaces is not listed. `direct` must be the closures that leave
+/// out the edges through a solve: through the others, a read of an unknown
+/// below would also answer what that unknown's solve is given.
 pub(crate) fn argument_reads<'d>(
     direct: &AffectClosures<'_, 'd>,
     form: Form<'d>,
@@ -79,28 +79,17 @@ pub(crate) fn argument_reads<'d>(
                     below: reads.listed(direct),
                 });
             }
-            for (name, read) in direct.braces_reads(form, below) {
+            for (read, sources) in direct.braces_reads(form, below) {
                 let mut reads = BelowReads::default();
-                let mut visited = HashSet::new();
-                for held in named(&definition.members, &name) {
-                    for unit in own_units(held) {
-                        let unit = definition.units.get(unit);
-                        reader.unknown_reads(
-                            frame,
-                            None,
-                            unit,
-                            &unit.tree,
-                            &mut reads,
-                            &mut visited,
-                        );
-                    }
-                }
+                // A loop comes back through all the cell reads, whichever member
+                // of its value the line takes.
+                reader.reads_into(form, &read.cell_steps(), &mut reads, &mut HashSet::new());
                 found.push(ArgumentReads {
                     read: WrittenValue::Writer {
                         steps: steps.clone(),
-                        name,
+                        read,
                     },
-                    own: own(read),
+                    own: own(sources),
                     below: reads.listed(direct),
                 });
             }
@@ -225,8 +214,9 @@ impl<'d> Reader<'_, '_, 'd> {
     }
 
     /// Adds to `reads` what a read of `steps` from an instance of `form`
-    /// reads of the unknowns of the instances one level below it, following
-    /// its `let`s.
+    /// reads of the unknowns of the instances one level below it: of the one
+    /// it goes into, and through the text of the member it reads, its guard's
+    /// included.
     fn reads_into(
         &self,
         form: Form<'d>,
@@ -237,37 +227,43 @@ impl<'d> Reader<'_, '_, 'd> {
         let Some((PathStep::Member(name), rest)) = steps.split_first() else {
             return;
         };
-        let forms = self.direct.forms();
+        let first_read = visited.insert((false, name.clone()));
+        let (key, inner) = entry_read(rest);
         for member in named(&form.definition.members, name) {
-            let written = readable_below(forms, form, member);
-            if !written.is_empty() {
-                let (key, rest) = entry_read(rest);
-                for below in written.iter().filter(|below| below.key.read_by(key)) {
-                    if let Some(target) = below.target {
-                        self.read_below(target, below.key.steps(), rest, reads);
-                    }
-                }
-                continue;
-            }
-            if member.kind == MemberKind::Collection || member.parameter || member.unknown {
-                continue;
-            }
-            let Some(unit) = member.unit else {
-                continue;
-            };
-            let unit = form.definition.units.get(unit);
-            if let Some(made) = made_value(unit)
-                && let Some(target) = forms.made(&made.definition)
-                && !rest.is_empty()
+            for below in readable_below(self.direct.forms(), form, member)
+                .iter()
+                .filter(|below| below.key.read_by(key))
             {
-                let below = vec![PathStep::Member(name.clone()), PathStep::Made(made.chain)];
-                self.read_below(target, below, rest, reads);
+                if let Some(target) = below.target {
+                    self.read_below(target, below.key.steps(), inner, reads);
+                }
+            }
+            if !rest.is_empty()
+                && let Some((target, made)) = self.made_by(form, member)
+            {
+                self.read_below(target, made, rest, reads);
                 continue;
             }
-            if member.kind == MemberKind::Cell && visited.insert((false, name.clone())) {
-                self.unknown_reads(Frame::own(form), None, unit, &unit.tree, reads, visited);
+            if first_read {
+                for unit in own_units(member) {
+                    let unit = form.definition.units.get(unit);
+                    self.unknown_reads(Frame::own(form), None, unit, &unit.tree, reads, visited);
+                }
             }
         }
+    }
+
+    /// The instance the value of `form`'s member `member` is, by its typed
+    /// steps, where the pass sees the constructor call that makes it.
+    fn made_by(&self, form: Form<'d>, member: &'d Member) -> Option<(Form<'d>, Vec<PathStep>)> {
+        let (name, unit) = (member.name.as_ref()?, member.unit?);
+        if member.parameter {
+            return None;
+        }
+        let made = made_value(form.definition.units.get(unit))?;
+        let target = self.direct.forms().made(&made.definition)?;
+        let steps = vec![PathStep::Member(name.clone()), PathStep::Made(made.chain)];
+        Some((target, steps))
     }
 
     /// Adds to `reads` the unknowns of the instance of `target` at `below`

@@ -16,7 +16,7 @@
 //!    request, where the solve read it before its first trial
 //!    ([`given_reads`]), and kept where it answers the cycle: an argument's
 //!    cell at the instance, the instance's cell of a value handed on by
-//!    path (`/handed[p]`), a writer's name at the writer.
+//!    path (`/handed[p]`), what the braces read of the writer at the writer.
 //! 2. The writer's problem is read. Where there is none (a root, an
 //!    instance made or opened), the side has no place of its own and no
 //!    reads.
@@ -26,23 +26,24 @@
 //!    path, and two subs of one definition differ by what is written for
 //!    them alone.
 //! 4. From the writer's relation (`ProblemRelation::arguments`): the
-//!    outgoing reads, each argument or writer's name written for the own
+//!    outgoing reads, each argument or read of the writer written for the own
 //!    instance whose input is kept by 1; the incoming reads, each that reads
 //!    an unknown of the group, kept where its own cell, read at the writer,
 //!    answers the cycle; both in the relation's order. A read is named by
 //!    what is written ([`ReadSource`]): an argument by its unit, which the
-//!    writer's problem gives (`Problem::argument_unit`), a writer's name by
-//!    the name. An argument no child of the writer's problem declares, a
-//!    made instance's (#12998), is named by none, so the report says it has
-//!    no text rather than naming a stand-in. No source text is read here:
-//!    the host attaches it when it shows the report, so an edit of spelling
-//!    alone runs no report node (contract 3.1, 5.4).
+//!    writer's problem gives (`Problem::argument_unit`), a read of the writer
+//!    by its path (`s`, `leaf.t`; `leaf` for a sub read as a value). An
+//!    argument no child of the writer's problem declares, a made instance's
+//!    (#12998), is named by none, so the report says it has no text rather
+//!    than naming a stand-in. No source text is read here: the host attaches
+//!    it when it shows the report, so an edit of spelling alone runs no
+//!    report node (contract 3.1, 5.4).
 
 use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref};
 
 use crate::affect::{ArgumentRead, ArgumentRelation, Input};
-use crate::before_trial::{OwnProblem, ReadFailed, WRITER, given_reads};
+use crate::before_trial::{OwnProblem, ReadFailed, WRITER, cell_at_writer, given_reads};
 use crate::constraint_name::UnknownName;
 use crate::core_seam::{self, Read};
 use crate::problem::Problem;
@@ -67,8 +68,9 @@ pub struct LoopSide {
 /// that reads unknowns of others.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosingRead {
-    /// What is written there: an argument, or a writer's name; none for an
-    /// argument no child of the writer's problem declares.
+    /// What is written there: an argument, or what braces read of the
+    /// writer; none for an argument no child of the writer's problem
+    /// declares.
     pub source: Option<ReadSource>,
     /// The instance it is written for.
     pub of: Vec<PathStep>,
@@ -134,8 +136,7 @@ pub async fn loop_side(
         let outgoing = written_for(&relation.read) == own.as_slice()
             && cycling.contains(&input_of(&relation.read));
         if outgoing
-            || (reads_any(relation, &group)
-                && probe.cycles_at(cx, &cell_at_writer(&relation.read)).await)
+            || (reads_any(relation, &group) && probe.cycles_at(cx, &cell_of(&relation.read)).await)
         {
             reads.push(closing_read(&writer, relation));
         }
@@ -176,22 +177,18 @@ fn written_for(read: &ArgumentRead) -> &[PathStep] {
 fn input_of(read: &ArgumentRead) -> Input {
     match read {
         ArgumentRead::Argument { parameter, .. } => Input::Parameter(parameter.clone()),
-        ArgumentRead::Writer { name, .. } => Input::Writer(name.clone()),
+        ArgumentRead::Writer { read, .. } => Input::Writer(read.clone()),
     }
 }
 
 /// The cell `read` gives, at the writer: the argument's cell of the
-/// instance it is written for, or the writer's name.
-fn cell_at_writer(read: &ArgumentRead) -> Ref {
+/// instance it is written for, or the one the braces read.
+fn cell_of(read: &ArgumentRead) -> Ref {
     match read {
-        ArgumentRead::Argument { steps, parameter } => step_map::core_steps(steps)
-            .unwrap_or_else(|step| {
-                panic!("the second output names an instance below by steps the instance declares: {step:?}")
-            })
-            .into_iter()
-            .chain([step_map::member(parameter)])
-            .fold(Ref::binding(WRITER), Ref::step),
-        ArgumentRead::Writer { name, .. } => Ref::binding(WRITER).step(step_map::member(name)),
+        ArgumentRead::Argument { steps, parameter } => {
+            cell_at_writer(&below(steps, vec![PathStep::Member(parameter.clone())]))
+        }
+        ArgumentRead::Writer { read, .. } => cell_at_writer(&read.cell_steps()),
     }
 }
 
@@ -235,15 +232,15 @@ fn closing_read(writer: &Problem, relation: &ArgumentRelation) -> ClosingRead {
 }
 
 /// What `read` is written as: an argument, by its unit
-/// ([`Problem::argument_unit`]); a writer's name, by the name. None for an
-/// argument no child of the writer's problem declares: its bare parameter is
-/// not the read as written.
+/// ([`Problem::argument_unit`]); a read of the writer, by its path. None for
+/// an argument no child of the writer's problem declares: its bare parameter
+/// is not the read as written.
 fn source_of(writer: &Problem, read: &ArgumentRead) -> Option<ReadSource> {
     match read {
         ArgumentRead::Argument { steps, parameter } => writer
             .argument_unit(steps, parameter)
             .map(ReadSource::Argument),
-        ArgumentRead::Writer { name, .. } => Some(ReadSource::WriterName(name.clone())),
+        ArgumentRead::Writer { read, .. } => Some(ReadSource::Writer(read.clone())),
     }
 }
 

@@ -598,8 +598,8 @@ pub(crate) fn measure_answer(measured: &Measured) -> MeasureAnswer {
 }
 
 /// The answer a report gives: each closing read by its source text, which
-/// `texts` holds for an argument by the input key of its unit, and a
-/// writer's name by the name. A read whose source is not named, or whose
+/// `texts` holds for an argument by the input key of its unit, and a read
+/// of the writer by its path. A read whose source is not named, or whose
 /// argument has no text in `texts`, is shown as having none. Each text is
 /// shown once, where it is first: two arguments written alike are two
 /// sources, which the report names apart.
@@ -609,7 +609,7 @@ pub(crate) fn report_answer(
 ) -> ReportAnswer {
     let shown = |source: &ReadSource| match source {
         ReadSource::Argument(unit) => texts.get(unit).map(|text| text.to_string()),
-        ReadSource::WriterName(name) => Some(name.as_str().to_string()),
+        ReadSource::Writer(read) => Some(read.text()),
     };
     ReportAnswer {
         for_loop: report.for_loop.as_ref().map(|report| {
@@ -882,7 +882,7 @@ mod tests {
 
     use reify_core::{PathName, PathStep};
     use reify_eval_core::{Erased, InputKey};
-    use reify_eval_source::Sense;
+    use reify_eval_source::{Sense, WriterRead};
     use reify_ir::Value;
 
     use super::{
@@ -1327,7 +1327,7 @@ mod tests {
                 closing_reads: vec![
                     argument("a.len"),
                     argument("b.len"),
-                    Some(ReadSource::WriterName(name("span"))),
+                    Some(ReadSource::Writer(WriterRead::own(name("span")))),
                 ],
                 auto_at: vec![typed(&["a", "k"]), typed(&["b", "k"])],
             }),

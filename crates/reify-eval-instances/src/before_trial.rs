@@ -27,8 +27,9 @@ use std::sync::Arc;
 
 use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref, Step};
+use reify_eval_source::WriterRead;
 
-use crate::affect::{Input, InputAffects, ProblemRelation, Reach};
+use crate::affect::{BelowReach, Input, InputAffects, ProblemRelation, Reach, Reached};
 use crate::cause::Class;
 use crate::cause_follow::{self, FollowerSeam, Following};
 use crate::constraint_name::{ConstraintName, GuardName, Located, PlaceName, UnknownName};
@@ -36,6 +37,7 @@ use crate::core_seam::{self, Answered, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
 use crate::problem::{GuardAt, GuardedLink, PlacementAuto, Problem, ProblemUnknown, UnknownSort};
+use crate::relation_index::RelationIndex;
 use crate::relation_steps::{holds as listed_in, step};
 use crate::solve_failure::SolveFailure;
 use crate::step_map;
@@ -137,48 +139,42 @@ impl OwnProblem {
     }
 
     /// The inputs given to the group of `unknowns` (decision D6;
-    /// specification Part 5 point 11, per group): each input of the
-    /// relation that reaches a constraint, or an instance below, that an
-    /// unknown of the group reaches, or that affects a term of an objective
-    /// an unknown of the group affects too, the problem's own or one its
-    /// instance writes in the braces of an instance below; and each name of
-    /// the braces' writer
-    /// that a braces constraint counting for no unknown of the problem
-    /// reads, since whether an unknown reaches that name through the
-    /// writer's cells is the writer's, which the problem cannot tell, and
-    /// where the source cannot tell, it counts (specification 1,
-    /// "Counts"); in the relation's order.
+    /// specification Part 5 point 11, per group), in the relation's order.
+    /// An input of the relation is given where one of these holds:
     ///
-    /// A value handed on by path that reaches an instance below is given
-    /// only where something can read it: a constraint or an objective term
-    /// inside that instance, at any depth, or such a shared term. A claim is there only where the subs
-    /// on its path are, which the group can decide, so a solve that read
-    /// one nothing reads would wait on itself for nothing. One that is read
-    /// is given what depends on the group's own answer, a cycle (ruled
-    /// 2026-12-08).
+    /// - It reaches a constraint an unknown of the group reaches, or affects
+    ///   a term of an objective one affects, the problem's own or one its
+    ///   instance writes in the braces of an instance below.
+    /// - An instance below is common to it and the group
+    ///   ([`GroupBelow::shares`]) and, for a parameter or a value handed on by
+    ///   path, something inside that instance can read it
+    ///   ([`InputAffects::read_inside`]).
+    /// - It is what a braces constraint counting for no unknown of the problem
+    ///   reads of the braces' writer: the problem cannot tell whether an
+    ///   unknown reaches that through the writer's cells, and where the source
+    ///   cannot tell, it counts (specification 1, "Counts").
+    ///
+    /// The reasons, with the programs that need each rule, are in PRD 5.3: "As
+    /// built (#13156)", and leaf ψ₄'s for a value handed on by path.
     pub(crate) fn inputs_given_to(&self, unknowns: &[UnknownName]) -> Vec<Input> {
         let relation = &self.0.relation;
+        let index = RelationIndex::of(relation);
         let in_group: HashSet<&UnknownName> = unknowns.iter().collect();
         let counting = counted(self.reaches_of(&in_group));
-        let reached: HashSet<&[PathStep]> = self
-            .reaches_of(&in_group)
-            .flat_map(|reach| &reach.below)
-            .inspect(|_| step())
-            .map(|below| below.steps.as_slice())
-            .collect();
+        let group = GroupBelow::of(self.reaches_of(&in_group), &index);
         let sharing_a_term = self.inputs_sharing_a_term(&in_group);
         let shares = |given: &InputAffects| {
-            let read_there = |steps: &Vec<PathStep>| match given.input {
-                Input::Handed(_) => listed_in(&given.read_inside, steps),
-                Input::Parameter(_) | Input::Writer(_) => true,
+            let read_there = |below: &BelowReach| match given.input {
+                Input::Parameter(_) | Input::Handed(_) => {
+                    listed_in(&given.read_inside, &below.steps)
+                }
+                Input::Writer(_) => true,
             };
             let mut constraints = given.reach.constraints.iter().inspect(|_| step());
             let mut below = given.reach.below.iter().inspect(|_| step());
             sharing_a_term.contains(&given.input)
                 || constraints.any(|constraint| counting.contains(constraint))
-                || below.any(|below| {
-                    reached.contains(below.steps.as_slice()) && read_there(&below.steps)
-                })
+                || below.any(|below| group.shares(below, &index) && read_there(below))
         };
         // Asked for a writer's name only, so found only where one is given.
         let counting_for_one =
@@ -268,6 +264,51 @@ impl OwnProblem {
     /// The problem itself, shared, never copied.
     pub(crate) fn shared(&self) -> Arc<Problem> {
         Arc::clone(&self.0)
+    }
+}
+
+/// The instances below that a group of unknowns reaches, by their steps.
+struct GroupBelow<'p> {
+    /// Those it reaches in any way.
+    reached: HashSet<&'p [PathStep]>,
+    /// Those it reaches whole ([`Reached::Whole`]).
+    whole: HashSet<&'p [PathStep]>,
+    /// Those it goes into ([`RelationIndex::goes_into`]).
+    gone_into: HashSet<&'p [PathStep]>,
+}
+
+impl<'p> GroupBelow<'p> {
+    fn of(reaches: impl Iterator<Item = &'p Reach>, index: &RelationIndex<'_>) -> Self {
+        let mut group = GroupBelow {
+            reached: HashSet::new(),
+            whole: HashSet::new(),
+            gone_into: HashSet::new(),
+        };
+        for below in reaches.flat_map(|reach| &reach.below) {
+            step();
+            let steps = below.steps.as_slice();
+            group.reached.insert(steps);
+            if below.reached == Reached::Whole {
+                group.whole.insert(steps);
+            }
+            if index.goes_into(below) {
+                group.gone_into.insert(steps);
+            }
+        }
+        group
+    }
+
+    /// Whether the instance an input reaches as `below` says is common to it
+    /// and the group: both reach it and one of them whole
+    /// ([`Reached::Whole`]), so the relation lists no line of it to compare;
+    /// or both go into it ([`RelationIndex::goes_into`]). Where neither holds,
+    /// anything the two share there is a line of the instance's braces, which
+    /// is compared as a constraint or a term (PRD 5.3, "As built (#13156)").
+    fn shares(&self, below: &BelowReach, index: &RelationIndex<'_>) -> bool {
+        let steps = below.steps.as_slice();
+        self.whole.contains(steps)
+            || (below.reached == Reached::Whole && self.reached.contains(steps))
+            || (self.gone_into.contains(steps) && index.goes_into(below))
     }
 }
 
@@ -392,7 +433,10 @@ pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
 pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
     let outside = &problem.0.outside;
     let arguments = outside.arguments.iter().cloned().map(Input::Parameter);
-    let writer = outside.writer.iter().cloned().map(Input::Writer);
+    let writer = outside
+        .writer
+        .iter()
+        .map(|name| Input::Writer(WriterRead::own(name.clone())));
     read_given(cx, problem, arguments.chain(writer).collect()).await
 }
 
@@ -408,8 +452,10 @@ pub(crate) struct GivenRead {
 impl GivenRead {
     /// Where `input` is read: a parameter's argument at the parameter's
     /// cell, a value handed on by path at the instance's cell of it,
-    /// `/handed[p]`, and a name of the braces' writer at the writer. The one
-    /// place each kind of input is mapped to where it is read.
+    /// `/handed[p]`, and what the braces read of their writer at the very cell
+    /// the line reads, below the writer: a member's, or the value of an
+    /// instance a function takes (`/as-value`). The one place each kind of
+    /// input is mapped to where it is read.
     ///
     /// A plain value's cell is there whatever the subs on the path are
     /// ([`crate::handed_cells`]), so a guard on the path the solve's own
@@ -433,7 +479,7 @@ impl GivenRead {
                         .collect(),
                 ),
             ),
-            Input::Writer(name) => (Ref::binding(WRITER).step(step_map::member(name)), None),
+            Input::Writer(read) => (cell_at_writer(&read.cell_steps()), None),
         };
         Self { input, at, below }
     }
@@ -632,6 +678,23 @@ impl FollowerSeam for Plain<'_> {
     }
 }
 
+/// The ref of the cell at the typed steps `steps` below the solve's writer.
+///
+/// # Panics
+///
+/// On a typed step no kind of this crate declares a child at: the second
+/// output names a cell of the writer, or of an instance below it, by a
+/// member, an element, a connector or a made site, or the value of one of
+/// these instances by `/as-value`.
+pub(crate) fn cell_at_writer(steps: &[PathStep]) -> Ref {
+    step_map::core_steps(steps)
+        .unwrap_or_else(|step| {
+            panic!("the second output names a cell below the writer by steps it declares: {step:?}")
+        })
+        .into_iter()
+        .fold(Ref::binding(WRITER), Ref::step)
+}
+
 /// The ref of the node at `steps` below the solve's instance.
 pub(crate) fn below_instance<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Ref {
     steps
@@ -646,9 +709,9 @@ mod tests {
 
     use std::sync::Arc;
 
-    use reify_eval_source::{DefinitionList, HandedPath};
+    use reify_eval_source::{DefinitionList, HandedPath, WriterRead};
 
-    use super::{GivenRead, INSTANCE, OwnProblem, ReadFailed, WRITER};
+    use super::{GivenRead, INSTANCE, OwnProblem, ReadFailed, WRITER, cell_at_writer, given_reads};
     use crate::affect::{Affectors, Input};
     use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
     use crate::problem::{GuardedLink, UnknownSort};
@@ -871,7 +934,10 @@ mod tests {
         assert_eq!(own.inputs_given_to(&x), Vec::<Input>::new());
         assert_eq!(
             own.inputs_given_to(&y),
-            [Input::Parameter(name("note")), Input::Writer(name("s"))]
+            [
+                Input::Parameter(name("note")),
+                Input::Writer(WriterRead::own(name("s")))
+            ]
         );
     }
 
@@ -894,12 +960,46 @@ mod tests {
         let own = written_problem(&definitions, "Motor", "Rig", "m");
         for member in ["shaft_d", "w"] {
             let group = [unknown_named(&own, member)];
+            let read: Vec<Ref> = given_reads(&own, own.inputs_given_to(&group))
+                .into_iter()
+                .map(|read| read.at)
+                .collect();
             assert!(
-                own.inputs_given_to(&group)
-                    .contains(&Input::Writer(name("f"))),
-                "{member}'s group is given `f`"
+                read.contains(&cell_at_writer(&[PathStep::Member(name("f"))])),
+                "{member}'s group is given what the line reads of the writer, the value `f`"
             );
         }
+    }
+
+    /// What a group is given of its braces' writer is read at the very cell the
+    /// line reads: a member of another sub at that member, and a sub that a
+    /// function takes at its value, which is there only by what the sub is
+    /// given. Reading the sub alone, which says only that it is there, would
+    /// take in nothing of an outer trial, and the solve would wait for the
+    /// outer one (#13156).
+    #[test]
+    fn what_a_line_of_the_braces_reads_is_read_at_its_own_cell() {
+        let definitions = compiled(
+            "structure def Leaf { param t : Length = 1mm }\n\
+             fn t_of(leaf : Leaf) -> Length { leaf.t }\n\
+             structure def Plate { let x : Length = auto }\n\
+             structure def Asm { sub leaf : Leaf   sub p : Plate { constraint x >= self.leaf.t   \
+             constraint x >= t_of(self.leaf) } }\n",
+        );
+        let own = written_problem(&definitions, "Plate", "Asm", "p");
+        let group = [unknown_named(&own, "x")];
+        let read: Vec<Ref> = given_reads(&own, own.inputs_given_to(&group))
+            .into_iter()
+            .map(|read| read.at)
+            .collect();
+        let leaf = Ref::binding(WRITER).step(member_step("leaf"));
+        assert_eq!(
+            read,
+            [
+                leaf.clone().step(step_map::as_value()),
+                leaf.step(member_step("t")),
+            ]
+        );
     }
 
     /// A link whose guard no unknown of the group can affect is read

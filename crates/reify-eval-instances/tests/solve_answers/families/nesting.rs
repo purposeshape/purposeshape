@@ -22,6 +22,10 @@
 //! - "two levels of nesting": 2.4 over three owners.
 //! - "the outer unknown passed inside an expression": 2.2, "Used. ...
 //!   passed inside an expression such as `t = u * 2`", for a constraint.
+//! - "the outer unknown read in the inner instance's braces, in a sibling's
+//!   value": 2.4 where nothing the inner instance is given holds the outer
+//!   unknown: only a line of its braces reads it, through the value of a
+//!   sibling that is given it (#13156).
 //! - "an `auto` written as a sub's argument": 1, "Unknown: ... the
 //!   instance that receives it decides nothing for that parameter".
 //! - "two subs of one definition given different arguments" and "... given
@@ -115,6 +119,19 @@ pub fn how_passed() -> Vec<Case> {
         .unknown("Asm.a", "k", "Asm.a.k", &[Int(1), Int(3), Int(5)])
         .equality("Asm/constraint[0]")
         .equality("Asm.a/constraint[0]"),
+        Case::new(
+            "the outer unknown read in the inner instance's braces, in a sibling's value",
+            "Asm",
+            "structure def Leaf { param t : Int }\n\
+             structure def Inner { pub let k : Int = {k} }\n\
+             fn t_of(leaf : Leaf) -> Int { leaf.t }\n\
+             structure def Asm { let u : Int = {u}   sub leaf : Leaf { t = u }   \
+             sub a : Inner { constraint k == t_of(self.leaf) + 1 }   constraint self.a.k == 2 }",
+        )
+        .unknown("Asm", "u", "Asm.u", &ZERO_TO_TWO)
+        .unknown("Asm.a", "k", "Asm.a.k", &[Int(1), Int(2), Int(3)])
+        .equality("Asm/constraint[0]")
+        .equality("Asm.a/braces/constraint[0]"),
         Case::new(
             "an `auto` written as a sub's argument",
             "Asm",

@@ -45,7 +45,7 @@ pub(crate) struct ReportKind;
 impl Kind for ReportKind {
     type Out = SolveReport;
     const ID: KindId = kind_ids::REPORT;
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
 
     async fn run(cx: &Cx) -> Produced<SolveReport> {
         let solve = Ref::binding(SOLVE);
@@ -149,6 +149,7 @@ mod tests {
     use reify_eval_core::InputKey;
     use reify_eval_instances::loop_side::{ClosingRead, LoopSide};
     use reify_eval_instances::{LoopReport, ReadSource};
+    use reify_eval_source::WriterRead;
 
     use super::loop_report;
 
@@ -236,12 +237,12 @@ mod tests {
 
     /// A closing read no child of the writer's problem declares an argument
     /// for names no source, and is reported as having none, never as a
-    /// stand-in, beside a writer's name, named by the name.
+    /// stand-in, beside a read of the writer, named by its path.
     #[test]
     fn a_closing_read_is_reported_by_its_source_or_as_having_none() {
-        let span = Some(ReadSource::WriterName(
+        let span = Some(ReadSource::Writer(WriterRead::own(
             PathName::new("span").expect("a test name is a name"),
-        ));
+        )));
         let named = ClosingRead {
             source: span.clone(),
             ..read("a", "b")

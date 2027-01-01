@@ -8,7 +8,7 @@ use reify_core::{CallChain, DefinitionName, InstancePath, PathStep};
 use super::DirectRoutes;
 use crate::affect_sources::Sources;
 use crate::affects_test_support::{
-    accepted, affects, affects_handed, braces_affects, handed_path, name,
+    accepted, affects, affects_handed, braces_affects, handed_path, name, writer,
 };
 use crate::table_affects::{BelowDirectly, ReachedDirectly, Source, TableAffects};
 
@@ -219,13 +219,13 @@ fn a_source_of_a_name_the_braces_read_reaches_them_by_that_name() {
         &member("u"),
         &[
             the_beam(),
-            through(&[step("b")], &[Source::Writer(name("x"))]),
+            through(&[step("b")], &[Source::Writer(writer("x"))]),
         ],
         &[],
     );
     let braces = braces_affects(&output, "Top", "b");
     assert!(
-        braces.of(&Source::Writer(name("x"))).is_some(),
+        braces.of(&Source::Writer(writer("x"))).is_some(),
         "the braces read `x`: {braces:#?}"
     );
     for held in &braces.sources {

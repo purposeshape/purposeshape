@@ -9,8 +9,9 @@
 //! Leaf δ builds the planning node, ε₂ the solve and η the report; leaf ζ
 //! (#11842) added each part's ranks to the solve's result (5.8).
 
-use reify_core::{PathName, PathStep};
+use reify_core::PathStep;
 use reify_eval_core::{Hash128, InputKey};
+use reify_eval_source::WriterRead;
 
 use crate::constraint_name::UnknownName;
 use crate::content::content_of;
@@ -72,8 +73,9 @@ pub struct LoopReport {
 pub enum ReadSource {
     /// An argument as written: the input key of the unit its expression is.
     Argument(InputKey),
-    /// A name of the scope that wrote the instance's braces, read there.
-    WriterName(PathName),
+    /// What the instance's braces read, through `self`, of the instance that
+    /// wrote them, by its path (#13156).
+    Writer(WriterRead),
 }
 
 impl Planning {

@@ -12,8 +12,8 @@
 //! problem lists as an unknown, or a constructor's or an argument's `auto`
 //! at its site (a claim's included, written by path), is that unknown; a
 //! parameter its declarer gives, a path handed into the instance that
-//! continues below it (leaf ψ₄ #12087), or a name of its braces' writer, is
-//! an input; a parameter given under a guard is both. Any other source is
+//! continues below it (leaf ψ₄ #12087), or what its braces read of their
+//! writer, is an input; a parameter given under a guard is both. Any other source is
 //! fixed for this instance: a parameter that keeps its default, at a root
 //! or where no argument is written, and a path the definition can be
 //! handed that this instance is not.
@@ -126,11 +126,17 @@ pub(crate) fn relation_of(
         .chain(braced.into_iter().flat_map(|braced| &braced.objectives))
         .map(|objective| names.objective(objective))
         .collect();
+    let braces_terms: Vec<Affectors> = own
+        .braces_terms
+        .iter()
+        .map(|sources| names.affectors(sources))
+        .collect();
     let groups = groups::of(&groups::Listed {
         problem,
         sources: &names.unknowns,
         unknowns: &unknowns,
         objectives: &objectives,
+        braces_terms: &braces_terms,
         own,
         braced,
     });
@@ -154,15 +160,12 @@ pub(crate) fn relation_of(
         unknowns,
         inputs,
         objectives,
-        braces_terms: own
-            .braces_terms
-            .iter()
-            .map(|sources| names.affectors(sources))
-            .collect(),
+        braces_terms,
         groups,
         arguments,
         places,
         instances_below: own.instances_below.clone(),
+        given_to_solves_below: own.below_given.clone(),
     }
 }
 
@@ -265,7 +268,7 @@ impl Names {
             .into_iter()
             .flat_map(|braced| &braced.sources)
             .filter_map(|held| match &held.source {
-                Source::Writer(name) => Some((held.source.clone(), Input::Writer(name.clone()))),
+                Source::Writer(read) => Some((held.source.clone(), Input::Writer(read.clone()))),
                 Source::Member(_) | Source::Auto(_) | Source::Handed(_) => None,
             });
         Self {
@@ -377,9 +380,9 @@ impl Names {
                     steps: steps.clone(),
                     parameter: parameter.clone(),
                 },
-                WrittenValue::Writer { steps, name } => ArgumentRead::Writer {
+                WrittenValue::Writer { steps, read } => ArgumentRead::Writer {
                     steps: steps.clone(),
-                    name: name.clone(),
+                    read: read.clone(),
                 },
             },
             own: self.unknowns.among(&reads.own),
@@ -413,11 +416,13 @@ impl Names {
 }
 
 /// The inputs `reached` names of an instance below, typed: each parameter,
-/// then each path handed into it.
+/// then each path handed into it, then what its braces read of the problem's
+/// instance.
 fn below_inputs(reached: &InputsReached) -> Vec<Input> {
     let parameters = reached.inputs.iter().cloned().map(Input::Parameter);
     let handed = reached.handed.iter().cloned().map(Input::Handed);
-    parameters.chain(handed).collect()
+    let writer = reached.writer.iter().cloned().map(Input::Writer);
+    parameters.chain(handed).chain(writer).collect()
 }
 
 /// What a source reaches directly of one instance below, typed.
@@ -426,7 +431,7 @@ fn below_inputs(reached: &InputsReached) -> Vec<Input> {
 ///
 /// On an input named by an `auto`, which the second output refuses to
 /// record: it names what reaches an instance below by that instance's
-/// parameters, the paths it is handed and the names its braces read, and an
+/// parameters, the paths it is handed and what its braces read, and an
 /// `auto` is an unknown of its own.
 fn reached_directly(below: &BelowDirectly) -> BelowReach {
     let reached = match &below.reached {
@@ -437,7 +442,7 @@ fn reached_directly(below: &BelowDirectly) -> BelowReach {
                 .map(|input| match input {
                     Source::Member(parameter) => Input::Parameter(parameter.clone()),
                     Source::Handed(path) => Input::Handed(path.clone()),
-                    Source::Writer(name) => Input::Writer(name.clone()),
+                    Source::Writer(read) => Input::Writer(read.clone()),
                     Source::Auto(site) => panic!(
                         "the second output names an instance below's input by what it is given, \
                          not by an unknown: {site:?}"

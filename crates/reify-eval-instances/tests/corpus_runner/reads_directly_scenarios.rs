@@ -5,7 +5,7 @@
 //! it directly where its value can reach the objective without passing
 //! through another unknown some solve decides. That holds by whatever route
 //! the value comes: an argument by name or by path, its guard, whether the
-//! sub is there, a name its braces read, one instance down or several.
+//! sub is there, what its braces read, one instance down or several.
 
 use reify_eval_instances::{DecisionAnswer, HostAnswer, ReasonAnswer, SettledBy};
 use reify_ir::Value;
@@ -81,8 +81,9 @@ fn decision(written: &str, unknown: &str, inner: &[&str]) -> DecisionAnswer {
 /// `u` reaches the objective only through the answer of `a`'s solve, so no
 /// objective reads it directly and the default chooses it: by name, by
 /// path, one or two subs down, in a keyed entry, through the argument's
-/// guard or the sub's own, through a `let`, and where `a` and what reads it
-/// are one instance below the owner of `u`.
+/// guard or the sub's own, through a `let` or a sibling's member that a sub's
+/// braces read, and where `a` and what reads it are one instance below the
+/// owner of `u`.
 #[test]
 fn an_objective_reached_only_through_another_solve_leaves_the_unknown_to_the_default() {
     let beside = [
@@ -105,6 +106,7 @@ fn an_objective_reached_only_through_another_solve_leaves_the_unknown_to_the_def
         "sub m : MidF { leaf.t = self.a.k }",
         "let w = self.a.k  sub p : LeafD { constraint t >= self.w - 200mm  minimize min(self.w, \
          5mm) }",
+        "sub leaf : LeafD { t = self.a.k }  sub p : LeafD { minimize self.leaf.t }",
     ]
     .map(|rest| {
         (
@@ -153,6 +155,7 @@ fn an_unknown_an_objective_reads_directly_is_not_left_to_the_default() {
         "sub p : Flat { t = self.v }",
         "sub m : MidFlat { leaf.t = self.v }",
         "sub p : LeafD { constraint t >= self.v - 200mm  minimize min(self.v, 5mm) }",
+        "sub leaf : LeafD { t = self.v }  sub p : LeafD { minimize min(self.leaf.t, 5mm) }",
     ]
     .map(|rest| (top_with_inner(rest), "Top.u", &[][..]));
     let by_both = [(

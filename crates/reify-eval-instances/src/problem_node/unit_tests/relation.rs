@@ -8,7 +8,7 @@
 use reify_core::{
     AutoAnchor, AutoSite, AutoSiteSegment, CallChain, InstancePath, PathName, PathStep,
 };
-use reify_eval_source::HandedPath;
+use reify_eval_source::{HandedPath, WriterRead};
 
 use super::models::{GAP_MODELS, SOURCE, answered_relation, frames, name, problem, root_problem};
 use crate::affect::{
@@ -173,7 +173,8 @@ fn a_written_argument_records_the_unknowns_it_reads() {
 /// for the braces constraint; `span` for `base >= span` and, through what
 /// `base`'s own solve is given, for `base <= 100mm` (specification 1,
 /// "Counts"); seen from a writer whose `s` is an unknown, `s` reaches the
-/// child through `span` and names the braces constraint below.
+/// child through `span` and through the read `s` of its braces, and names the
+/// braces constraint below.
 #[test]
 fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
     let source = format!(
@@ -187,7 +188,7 @@ fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
     assert!(base.contains(&at("/braces/constraint[0]")), "{relation:#?}");
     assert!(base.contains(&at("/constraint[0]")), "{relation:#?}");
     let writer = relation
-        .of_input(&Input::Writer(name("s")))
+        .of_input(&Input::Writer(WriterRead::own(name("s"))))
         .unwrap_or_else(|| panic!("the writer's `s` is an input: {relation:#?}"));
     assert_eq!(counted(writer), [at("/braces/constraint[0]")]);
     let span = relation
@@ -207,7 +208,10 @@ fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
         below(s),
         [(
             vec![PathStep::Member(name("asm"))],
-            Some(vec![param("span")])
+            Some(vec![
+                param("span"),
+                Input::Writer(WriterRead::own(name("s")))
+            ])
         )]
     );
 }

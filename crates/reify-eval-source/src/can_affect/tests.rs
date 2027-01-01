@@ -4,11 +4,12 @@
 use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, PathStep};
 
 use crate::affects_test_support::{
-    accepted, affects, affects_handed, braces_affects, braces_affects_handed, name, table,
+    accepted, affects, affects_handed, braces_affects, braces_affects_handed, name, table, writer,
+    writer_below, writer_value,
 };
 use crate::table_affects::{
     ArgumentReads, BelowGuards, GuardAffects, HandedPath, InputsReached, Reach, Reached, Source,
-    TableAffects, WrittenValue,
+    TableAffects, WriterRead, WrittenValue,
 };
 
 fn member(text: &str) -> Source {
@@ -112,6 +113,36 @@ fn an_unknown_given_to_a_made_value_reaches_its_member_precisely() {
     assert!(d.braces_constraints.is_empty());
 }
 
+/// A line of braces that takes a member of a structure value of the writer
+/// reads the one cell the value is, and is affected by what is given for that
+/// member alone, as a line of the writer's own body is: the unknown given for
+/// another member neither affects the line nor reaches the instance by it. So
+/// the braces' terms and the writer's say the same of one line.
+#[test]
+fn a_braces_read_of_a_structure_values_member_is_precise_and_reads_the_values_cell() {
+    let output = accepted(&format!(
+        "{PLATE}structure def Leaf {{ param v : Length = 1mm }}\n\
+         structure def Top {{ param u : Length = auto  param x : Length = auto  \
+         let d = Plate(t: self.x, w: self.u)  sub f : Leaf {{ constraint self.d.w <= 30mm }} }}\n"
+    ));
+    let top = affects(&output, "Top");
+    let read = writer("d").going_on(&[step("w")]);
+    assert_eq!(read.text(), "d.w");
+    assert_eq!(read.cell_steps(), vec![step("d")]);
+
+    let f = braces_affects(&output, "Top", "f");
+    assert_eq!(writer_reads(f), vec![&read]);
+    assert_eq!(
+        *inputs_at(reach(top, &member("u")), &[step("f")]),
+        InputsReached {
+            writer: vec![read],
+            braces_constraints: vec![0],
+            ..InputsReached::default()
+        }
+    );
+    assert_eq!(below(reach(top, &member("x")), &[step("f")]), None);
+}
+
 /// instance-made-behind-named-function and
 /// inline-or-wrapped-constructor-same-answer: the pass reads the named
 /// function's body, through its `let`s, so `mk(u)` answers as `Plate(t:
@@ -190,6 +221,25 @@ fn a_count_reaches_every_element_whole() {
     assert_eq!(below(n, &[step("vents")]), Some(&Reached::Whole));
 }
 
+/// A forall block reads each entry of its collection at the member it names,
+/// though it reads no entry by its key: what any entry is given for that
+/// member can affect the block's verdicts, and what one is given for another
+/// member cannot (#13156).
+#[test]
+fn a_forall_block_is_affected_by_what_any_entry_is_given_for_the_member_it_reads() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm   param v : Length = 1mm }\n\
+         structure def Asm { let x : Length = auto   let y : Length = auto   \
+         let z : Length = auto   sub xs : Keyed<Leaf> { \"a\" => { t = x   v = z } \
+         \"b\" => { t = y } }   forall e in self.xs: constraint e.t <= 20mm   \
+         constraint z >= 1mm }\n",
+    );
+    let asm = affects(&output, "Asm");
+    assert_eq!(reach(asm, &member("x")).constraints, vec![0]);
+    assert_eq!(reach(asm, &member("y")).constraints, vec![0]);
+    assert_eq!(reach(asm, &member("z")).constraints, vec![1]);
+}
+
 /// A constraint in an alternative counts for each source its guard or its
 /// body reads, and where it has no unit (memory fcd24aaa) for every source
 /// of its table.
@@ -255,13 +305,14 @@ fn a_braces_constraint_is_reached_from_the_writer_name_it_reads() {
     ));
     let braces = braces_affects(&output, "Top", "a");
     assert_eq!(
-        reach(braces, &Source::Writer(name("s"))).constraints,
+        reach(braces, &Source::Writer(writer("s"))).constraints,
         vec![0]
     );
     assert_eq!(reach(braces, &member("len")).constraints, vec![0]);
     let top = affects(&output, "Top");
     let s = inputs_at(reach(top, &member("s")), &[step("a")]);
     assert!(s.inputs.is_empty(), "`s` gives `a` no argument");
+    assert_eq!(s.writer, vec![writer("s")]);
     assert_eq!(s.braces_constraints, vec![0]);
     let g = inputs_at(reach(top, &member("g")), &[step("a")]);
     assert_eq!(input_names(g), vec!["len"]);
@@ -270,6 +321,254 @@ fn a_braces_constraint_is_reached_from_the_writer_name_it_reads() {
         g.braces_constraints,
         vec![0],
         "the braces constraint reads `len`"
+    );
+}
+
+/// The writer's reads the braces table `braces` lists, in its order.
+fn writer_reads(braces: &TableAffects) -> Vec<&WriterRead> {
+    braces
+        .sources
+        .iter()
+        .filter_map(|held| match &held.source {
+            Source::Writer(read) => Some(read),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Braces that read a member of another sub of their writer name it by its
+/// path, whichever of a constraint and an objective's term reads it: what
+/// can affect that member reaches the instance the braces are written for,
+/// and what can affect another member of the same sub does not (#13156).
+#[test]
+fn a_braces_read_of_a_siblings_member_is_named_by_that_member() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm   param v : Length = 1mm }\n\
+         structure def Top { param u : Length = auto   param x : Length = auto   \
+         constraint u >= 1mm   constraint x >= 1mm   sub leaf : Leaf { t = u   v = x }   \
+         sub f : Leaf { constraint self.leaf.t <= 20mm }   \
+         sub g : Leaf { maximize self.leaf.v * self.u } }\n",
+    );
+    let top = affects(&output, "Top");
+    let (u, x) = (reach(top, &member("u")), reach(top, &member("x")));
+    let (leaf_t, leaf_v) = (
+        writer_below("leaf", None, "t"),
+        writer_below("leaf", None, "v"),
+    );
+
+    let f = braces_affects(&output, "Top", "f");
+    assert_eq!(writer_reads(f), vec![&leaf_t]);
+    assert_eq!(
+        reach(f, &Source::Writer(leaf_t.clone())).constraints,
+        vec![0]
+    );
+    assert_eq!(
+        *inputs_at(u, &[step("f")]),
+        InputsReached {
+            writer: vec![leaf_t],
+            braces_constraints: vec![0],
+            ..InputsReached::default()
+        }
+    );
+    assert_eq!(below(x, &[step("f")]), None, "`x` gives `leaf.v` alone");
+
+    let g = braces_affects(&output, "Top", "g");
+    assert_eq!(writer_reads(g), vec![&writer("u"), &leaf_v]);
+    let [objective] = g.objectives.as_slice() else {
+        panic!("`g`'s braces write one objective: {g:#?}");
+    };
+    let [term] = objective.terms.as_slice() else {
+        panic!("a product is one term: {objective:#?}");
+    };
+    assert_eq!(
+        term.sources,
+        [Source::Writer(writer("u")), Source::Writer(leaf_v.clone())]
+    );
+    for (unknown, read) in [(x, leaf_v), (u, writer("u"))] {
+        assert_eq!(
+            *inputs_at(unknown, &[step("g")]),
+            InputsReached {
+                writer: vec![read],
+                ..InputsReached::default()
+            }
+        );
+    }
+}
+
+/// A keyed entry's member is named with its key, so what is given to
+/// another entry does not reach it. A forall block in the braces reads the
+/// collection, for which entries it has, and the member it names of each.
+#[test]
+fn a_braces_read_of_a_keyed_sibling_is_named_with_its_key() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm }\n\
+         structure def Top { param u : Length = auto   constraint u >= 1mm   \
+         sub xs : Keyed<Leaf> { \"a\" => { t = u } \"b\" => { t = 2mm } }   \
+         sub f : Leaf { constraint self.xs[\"a\"].t <= 20mm }   \
+         sub g : Leaf { constraint self.xs[\"b\"].t <= 20mm }   \
+         sub h : Leaf { forall e in self.xs: constraint e.t <= 20mm } }\n",
+    );
+    let u = reach(affects(&output, "Top"), &member("u"));
+    let reads = |sub: &str| {
+        let braces = braces_affects(&output, "Top", sub);
+        writer_reads(braces)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let of_a = writer_below("xs", Some("a"), "t");
+    assert_eq!(of_a.text(), "xs[\"a\"].t");
+    assert_eq!(reads("f"), vec![of_a.clone()]);
+    assert_eq!(inputs_at(u, &[step("f")]).writer, vec![of_a.clone()]);
+    assert_eq!(reads("g"), [writer_below("xs", Some("b"), "t")]);
+    assert_eq!(
+        below(u, &[step("g")]),
+        None,
+        "`u` gives the entry `a` alone"
+    );
+    assert_eq!(
+        reads("h"),
+        [
+            writer("xs"),
+            of_a.clone(),
+            writer_below("xs", Some("b"), "t")
+        ]
+    );
+    let h = inputs_at(u, &[step("h")]);
+    assert_eq!(h.writer, [of_a]);
+    assert_eq!(h.braces_constraints, [0]);
+}
+
+/// A sub or a keyed entry that braces read as a value, a function's argument,
+/// is named as one, and a collection read so, what `.count` counts, by the
+/// value of each entry beside which entries it has. What can affect the value
+/// is what can affect a parameter of it, or a value it is handed by path: an
+/// unknown that reaches another member alone does not (#13156).
+#[test]
+fn a_braces_read_of_an_instance_as_a_value_is_affected_by_its_parameters() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm   pub let x : Length = auto }\n\
+         structure def Mid { sub leaf : Leaf }\n\
+         fn t_of(leaf : Leaf) -> Length { leaf.t }\n\
+         structure def Top { param u : Length = auto   param v : Length = auto   \
+         constraint u >= 1mm   constraint v >= 1mm   \
+         sub leaf : Leaf { t = u   constraint x >= self.v }   \
+         sub mid : Mid { leaf.t = u }   \
+         sub xs : Keyed<Leaf> { \"a\" => { t = u } \"b\" => { t = 2mm } }   \
+         sub f : Leaf { constraint t_of(self.leaf) <= 20mm }   \
+         sub g : Leaf { constraint t_of(self.xs[\"a\"]) <= 20mm }   \
+         sub h : Leaf { constraint self.xs.count >= 1 }   \
+         sub i : Leaf { constraint t_of(self.mid.leaf) <= 20mm } }\n",
+    );
+    let top = affects(&output, "Top");
+    let (u, v) = (reach(top, &member("u")), reach(top, &member("v")));
+    let (a, b) = (writer_value("xs", Some("a")), writer_value("xs", Some("b")));
+    assert_eq!(a.text(), "xs[\"a\"]");
+    let of_mid = WriterRead::as_value(vec![(name("mid"), None), (name("leaf"), None)]);
+    assert_eq!(of_mid.text(), "mid.leaf");
+    for (sub, read, reached) in [
+        (
+            "f",
+            vec![writer_value("leaf", None)],
+            vec![writer_value("leaf", None)],
+        ),
+        ("g", vec![a.clone()], vec![a.clone()]),
+        ("h", vec![writer("xs"), a.clone(), b], vec![a]),
+        ("i", vec![of_mid.clone()], vec![of_mid]),
+    ] {
+        let braces = braces_affects(&output, "Top", sub);
+        assert_eq!(
+            writer_reads(braces),
+            read.iter().collect::<Vec<_>>(),
+            "`{sub}`'s reads"
+        );
+        assert_eq!(
+            *inputs_at(u, &[step(sub)]),
+            InputsReached {
+                writer: reached,
+                braces_constraints: vec![0],
+                ..InputsReached::default()
+            },
+            "`u` reaches `{sub}`"
+        );
+        assert_eq!(below(v, &[step(sub)]), None, "`v` gives no parameter");
+    }
+}
+
+/// A read of the writer that comes back to the instance the braces are written
+/// for is a read of that instance: by its name, by its entry's key, as a value,
+/// or among the entries of its collection. It is no read of the writer (#13156).
+#[test]
+fn a_braces_read_that_comes_back_to_its_own_instance_is_of_that_instance() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm   param v : Length = 1mm }\n\
+         fn t_of(leaf : Leaf) -> Length { leaf.t }\n\
+         structure def Top { sub f : Leaf { constraint self.f.t <= 20mm   \
+         constraint t_of(self.f) <= 20mm   minimize self.f.v } }\n",
+    );
+    let f = braces_affects(&output, "Top", "f");
+    assert_eq!(writer_reads(f), Vec::<&WriterRead>::new());
+    assert_eq!(reach(f, &member("t")).constraints, [0, 1]);
+    assert_eq!(reach(f, &member("v")).constraints, [1]);
+    let [objective] = f.objectives.as_slice() else {
+        panic!("`f`'s braces write one objective: {f:#?}");
+    };
+    assert_eq!(objective.terms[0].sources, sources(&["v"]));
+    assert_eq!(objective.reads_directly, sources(&["v"]));
+}
+
+/// The value of an instance also carries what it is handed by path, as the
+/// parameter at the end of the path answers it. So what is handed can affect
+/// the value, and so can what decides whether a sub on the path is there, here
+/// an unknown of the instance that `v` bounds. Neither bears on the value of
+/// `plain`, another instance of the definition, which is handed nothing
+/// (#13156).
+#[test]
+fn a_value_is_affected_by_what_the_instance_is_handed_by_path() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm }\n\
+         structure def Mid { param p : Length = 1mm   pub let x : Length = auto   \
+         constraint x >= 1mm   sub leaf : Leaf where x > 5mm }\n\
+         fn p_of(mid : Mid) -> Length { mid.p }\n\
+         structure def Top { param u : Length = auto   param v : Length = auto   \
+         constraint u >= 1mm   constraint v >= 1mm   \
+         sub mid : Mid { leaf.t = u   constraint x >= self.v }   \
+         sub f : Leaf { constraint p_of(self.mid) <= 20mm }   \
+         sub plain : Mid { constraint x >= self.v }   \
+         sub g : Leaf { constraint p_of(self.plain) <= 20mm } }\n",
+    );
+    let top = affects(&output, "Top");
+    for source in ["u", "v"] {
+        assert_eq!(
+            below(reach(top, &member(source)), &[step("g")]),
+            None,
+            "`{source}`"
+        );
+        let reached = inputs_at(reach(top, &member(source)), &[step("f")]);
+        assert_eq!(reached.writer, [writer_value("mid", None)], "`{source}`");
+        assert_eq!(reached.braces_constraints, [0], "`{source}`");
+    }
+}
+
+/// A structural query that braces ask of an instance reads what everything
+/// inside it follows from: its parameters and unknowns, the `auto`s it writes
+/// for the instances below it, and what it is handed by path (#13156).
+#[test]
+fn a_braces_query_of_the_writer_reads_what_its_inside_follows_from() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm }\n\
+         structure def Mid { param p : Length = 1mm   let q = p * 2   \
+         sub leaf : Leaf   sub given : Leaf { t = auto }   \
+         sub other : Leaf { constraint self.children.count >= 1 } }\n\
+         structure def Top { sub m : Mid { leaf.t = 2mm } }\n",
+    );
+    assert_eq!(
+        writer_reads(braces_affects(&output, "Mid", "other")),
+        [
+            &writer("p"),
+            &writer_below("leaf", None, "t"),
+            &writer_below("given", None, "t"),
+        ]
     );
 }
 
@@ -445,6 +744,58 @@ fn inputs_a_link_inside_reads_together_are_tied_at_any_depth() {
     assert_eq!(ties("Top3", "t"), vec![vec!["r", "s"], vec!["z"]]);
 }
 
+/// A term of an objective in a sub's braces is under what decides whether the
+/// sub is there (#13156), as a term of the table's own is under its guards: so
+/// it ties `p`, which it reads, with `r`, which the sub's guard reads, and an
+/// owner one level up sees the two in one class.
+#[test]
+fn a_braces_objective_is_affected_by_what_decides_whether_its_sub_is_there() {
+    let output = accepted(
+        "structure def Plain { param t : Length = 1mm }\n\
+         structure def Mid { param p : Length = 1mm   param r : Length = 1mm   \
+         sub other : Plain where self.r > 5mm { maximize self.p } }\n\
+         structure def Top { sub m : Mid { p = 6mm   r = 6mm } }\n",
+    );
+    assert_eq!(
+        affects(&output, "Mid").braces_terms,
+        vec![sources(&["p", "r"])]
+    );
+    let classes: Vec<Vec<&str>> = affects(&output, "Top")
+        .below_ties
+        .iter()
+        .flat_map(|below| &below.classes)
+        .map(|class| names(&class.inputs))
+        .collect();
+    assert_eq!(classes, vec![vec!["p", "r"]]);
+}
+
+/// What an instance below's own solves are given of what its braces read of
+/// the writer (#13156): each read of a constraint, whether or not it counts
+/// for an unknown of the instance, and each read of an objective's term that
+/// reads one too. An instance with no unknown has no solve, and is not listed.
+#[test]
+fn an_instance_below_records_what_its_braces_give_its_own_solves() {
+    let output = accepted(
+        "structure def Plain { param t : Length = 1mm }\n\
+         structure def Solved { param t : Length = 1mm   param w : Length = auto }\n\
+         structure def Mid { param a : Length   param b : Length   param c : Length   \
+         param d : Length   \
+         sub x : Plain { constraint self.a <= 8mm }   \
+         sub y : Solved { constraint self.a <= 8mm   constraint w <= self.b   \
+         maximize self.c * w   maximize self.d } }\n",
+    );
+    let given: Vec<(Vec<PathStep>, Vec<String>)> = affects(&output, "Mid")
+        .below_given
+        .iter()
+        .map(|below| {
+            let reads = below.reads.iter().map(WriterRead::text).collect();
+            (below.steps.clone(), reads)
+        })
+        .collect();
+    let read = ["a", "b", "c"].map(str::to_owned).to_vec();
+    assert_eq!(given, vec![(vec![step("y")], read)]);
+}
+
 /// Each instance below records its inputs' tie classes, a class of one
 /// included, so that an owner's unknowns written into two inputs some link
 /// inside reads together are seen to share it: `OwnerM` writes `u` and `v`
@@ -582,7 +933,7 @@ fn each_guard_records_the_sources_that_can_affect_it() {
     let braces = braces_affects(&output, "Asm", "b");
     assert_eq!(
         braces.guard(argument.index),
-        Some(&[Source::Writer(name("enabled"))][..]),
+        Some(&[Source::Writer(writer("enabled"))][..]),
         "{braces:#?}"
     );
 }
@@ -651,8 +1002,8 @@ fn a_braces_argument_s_guard_is_recorded_in_the_writer_s_terms() {
     }
 }
 
-/// What each written argument, and each writer name a braces constraint
-/// reads, reads of unknowns: the table's own, and one level below those of
+/// What each written argument, and each read of the writer a constraint or an
+/// objective of the braces makes, reads of unknowns: the table's own, and one level below those of
 /// the instance it reads, with the member it reads through where the read
 /// goes deeper (PRD 5.3 item 5, for the report of a loop).
 #[test]
@@ -666,7 +1017,9 @@ fn each_written_argument_records_the_unknowns_it_reads() {
          sub a : Beam { len = u }   sub b : Beam { len = self.a.k }   \
          sub c : Beam { len = self.a.twice }   let w = self.a.k + u   \
          sub d : Beam { len = 3mm   constraint k <= self.w }   sub o : Outer   \
-         sub e : Beam { len = self.o.inner.x } }\n",
+         sub e : Beam { len = self.o.inner.x }   \
+         sub f : Beam { len = 3mm   minimize self.w * k }   \
+         sub g : Beam { len = 3mm   minimize self.a.k * k } }\n",
     );
     let affects = affects(&output, "Loop");
     let argument = |sub: &str| {
@@ -704,16 +1057,22 @@ fn each_written_argument_records_the_unknowns_it_reads() {
         vec![(vec![step("o")], Vec::new(), vec![name("inner")])],
         "the read goes deeper, through `o`'s `inner`"
     );
-    let w = argument_read(
-        affects,
-        &WrittenValue::Writer {
-            steps: vec![step("d")],
-            name: name("w"),
-        },
-    )
-    .unwrap_or_else(|| panic!("the writer name `w` is recorded: {affects:#?}"));
-    assert_eq!(w.own, sources(&["u"]));
-    assert_eq!(below(w), a_k);
+    let read = |sub: &str, read: WriterRead| {
+        let steps = vec![step(sub)];
+        argument_read(affects, &WrittenValue::Writer { steps, read })
+            .unwrap_or_else(|| panic!("what `{sub}`'s braces read is recorded: {affects:#?}"))
+    };
+    for sub in ["d", "f"] {
+        let w = read(sub, writer("w"));
+        assert_eq!(w.own, sources(&["u"]), "`{sub}`");
+        assert_eq!(below(w), a_k, "`{sub}`");
+    }
+    let sibling = read("g", writer_below("a", None, "k"));
+    assert!(
+        sibling.own.is_empty(),
+        "`u` reaches `a`'s `k` through its solve alone"
+    );
+    assert_eq!(below(sibling), a_k);
 }
 
 /// The unknowns an argument reads of an instance below are listed in that

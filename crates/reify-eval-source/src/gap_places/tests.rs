@@ -6,7 +6,7 @@ use std::path::Path;
 
 use reify_core::Severity;
 
-use crate::affects_test_support::{accepted, affects, braces_affects, name, place_sources};
+use crate::affects_test_support::{accepted, affects, braces_affects, name, place_sources, writer};
 use crate::compile_entry;
 use crate::table_affects::{GapPlace, Source, TableAffects};
 
@@ -148,7 +148,7 @@ fn a_braces_table_lists_its_constraints_places() {
     ));
     let braces = braces_affects(&output, "Top", "a");
     let mut expected = named(&["len"]);
-    expected.insert(Source::Writer(name("s")));
+    expected.insert(Source::Writer(writer("s")));
     assert_eq!(sources_of(braces, &GapPlace::Constraint(0)), expected);
     assert!(
         place_sources(braces, &GapPlace::Constraint(1)).is_none(),

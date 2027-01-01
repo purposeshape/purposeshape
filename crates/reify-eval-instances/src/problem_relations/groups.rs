@@ -10,7 +10,8 @@
 //! unknown reaching it whole with every unknown reaching anything inside
 //! it; each tie class of an instance below, whose inputs some link inside
 //! it reads together at any depth, links every unknown reaching one of
-//! those inputs; and each term of an objective of the problem links every
+//! those inputs; and each term of an objective of the problem, or of one its
+//! instance writes in the braces of an instance below (#13156), links every
 //! unknown that can affect it. Every guard and count is taken as "present
 //! if": a link under a guard links as any other. Both sides take their
 //! groups from the one function, `reify_eval_source::link_groups`.
@@ -35,7 +36,7 @@ use reify_eval_source::{BelowTies, Source, TableAffects, TieClass, link_groups};
 
 use super::by_source::BySource;
 use crate::affect::{
-    BelowReach, Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup,
+    Affectors, BelowReach, Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::problem::{GuardAt, Problem};
@@ -51,6 +52,9 @@ pub(super) struct Listed<'a> {
     /// What each of them reaches, in the same order.
     pub(super) unknowns: &'a [UnknownAffects],
     pub(super) objectives: &'a [ObjectiveRelation],
+    /// What can affect each term of an objective the instance writes in the
+    /// braces of an instance below.
+    pub(super) braces_terms: &'a [Affectors],
     /// The relation of the definition's own table.
     pub(super) own: &'a TableAffects,
     /// The relation of the braces its declarer wrote, where it wrote them.
@@ -74,8 +78,10 @@ pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
         .objectives
         .iter()
         .flat_map(|objective| &objective.terms)
-        .map(|term| {
-            term.affected_by
+        .map(|term| &term.affected_by)
+        .chain(listed.braces_terms)
+        .map(|affected_by| {
+            affected_by
                 .unknowns
                 .iter()
                 .inspect(|_| step())
@@ -258,7 +264,7 @@ fn presence_affected_by(listed: &Listed<'_>, at: usize) -> Vec<usize> {
 /// The sources, in the problem's own terms, that can affect `guard`: an
 /// own guard cell's; a guard of the braces the declarer wrote, whatever it
 /// reads: an unknown the instance decides, a value it is given, by name or by
-/// path, or a name of the writer; a guard of an argument the instance writes
+/// path, or what it reads of the writer; a guard of an argument the instance writes
 /// in the braces of a sub or a keyed entry; or a guard test of a hop of a
 /// claim the instance writes, a guard cell of an instance on the claim's
 /// path. None for a guard the second output records nothing of.

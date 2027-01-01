@@ -29,7 +29,7 @@
 use std::collections::HashSet;
 
 use reify_core::{AutoSite, PathName, PathStep};
-use reify_eval_source::HandedPath;
+use reify_eval_source::{BelowGiven, HandedPath, WriterRead};
 
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::relation_steps::step;
@@ -42,22 +42,23 @@ pub struct ProblemRelation {
     /// Each input the instance is given: each parameter its declarer wrote
     /// an argument for or it was made with, in written order, or a handed
     /// line ends at; then each path handed into it that continues below it;
-    /// then each name of its braces' writer that the braces read.
+    /// then what a constraint or an objective of its braces reads of their
+    /// writer.
     pub inputs: Vec<InputAffects>,
     /// Each objective, in the problem's order.
     pub objectives: Vec<ObjectiveRelation>,
     /// What can affect each term of an objective the instance writes in the
     /// braces of an instance below: that instance's objective, which the
     /// problem does not list, but whose term the inputs and unknowns it
-    /// names meet in (leaf ψ₄ #12087).
+    /// names meet in (leaf ψ₄ #12087), and which so links its unknowns.
     pub braces_terms: Vec<Affectors>,
     /// The groups its unknowns fall into, every guard and count taken as
     /// "present if" (specification 1, "Group"), ordered by their first
     /// unknown.
     pub groups: Vec<UnknownGroup>,
     /// What each argument the instance writes for an instance below, and
-    /// each of its names that braces it writes read, reads of unknowns (for
-    /// the report of a loop, PRD 5.8).
+    /// each read of it a constraint or an objective of braces it writes
+    /// makes, reads of unknowns (for the report of a loop, PRD 5.8).
     pub arguments: Vec<ArgumentRelation>,
     /// Each place where an undetermined verdict's cause can start, with
     /// what can affect it: the definition table's places, then the
@@ -68,6 +69,10 @@ pub struct ProblemRelation {
     /// anything reaches it: below an instance reached whole, every one is
     /// reached (leaf γ₂ #11837).
     pub instances_below: Vec<Vec<PathStep>>,
+    /// Each instance one level below, by the steps [`BelowReach::steps`]
+    /// names it by, whose braces give a solve of its own something they read
+    /// of the problem's instance, with what (#13156).
+    pub given_to_solves_below: Vec<BelowGiven>,
 }
 
 impl ProblemRelation {
@@ -151,7 +156,8 @@ pub struct PlaceRelation {
 /// Unknowns of the problem that share a link, directly or through others
 /// of the group: a constraint that counts for both, own, one level below or
 /// inside an instance both reach, a term of one of the problem's
-/// objectives, or a tie class of an instance below's inputs.
+/// objectives or of one its instance writes in the braces of an instance
+/// below, or a tie class of an instance below's inputs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnknownGroup {
     /// Its unknowns, in the problem's order.
@@ -204,8 +210,10 @@ pub enum Input {
     /// hands `m` the path `leaf.t`), or on a line handed down from further
     /// out (leaf ψ₄ #12087).
     Handed(HandedPath),
-    /// A name of the scope that wrote its braces, which they read.
-    Writer(PathName),
+    /// What its braces read, through `self`, of the instance that wrote them,
+    /// by its path: a member of that instance or of one below it, or one below
+    /// it read as a value (#13156).
+    Writer(WriterRead),
 }
 
 /// What one unknown or input can affect: the constraints that count for it,
@@ -239,15 +247,41 @@ pub enum Reached {
     /// Through whether it exists, or in a way the source does not show:
     /// every constraint inside it counts.
     Whole,
-    /// Through these of its inputs, each a parameter it is given an
-    /// argument for ([`Input::Parameter`]) or a path handed into it
-    /// ([`Input::Handed`]): parameters first, then handed paths. A list of
-    /// what is reached directly ([`UnknownAffects::directly`]) also names,
-    /// last, each name of the problem's instance that the instance's braces
-    /// read ([`Input::Writer`]), which a [`Reach`] never does: a reader of
-    /// that takes them from the problem's places. A reader follows them
+    /// Through these of its inputs: each parameter it is given an argument
+    /// for ([`Input::Parameter`]), then each path handed into it
+    /// ([`Input::Handed`]), then what its braces read of the problem's
+    /// instance, which wrote them ([`Input::Writer`]). A reader follows them
     /// through that instance's own problem, which lists each as an input.
     Inputs(Vec<Input>),
+}
+
+impl Reached {
+    /// Whether the instance is reached through what it is given: whole, a
+    /// parameter or a path handed into it. One reached only through what its
+    /// braces read of their writer is not. When two sources that reach an
+    /// instance have it in common is `before_trial::GroupBelow::shares`'s to
+    /// say.
+    pub(crate) fn through_what_it_is_given(&self) -> bool {
+        match self {
+            Reached::Whole => true,
+            Reached::Inputs(inputs) => inputs
+                .iter()
+                .inspect(|_| step())
+                .any(|input| !matches!(input, Input::Writer(_))),
+        }
+    }
+
+    /// Whether the instance is reached through one of the reads `reads` its
+    /// braces make of their writer.
+    pub(crate) fn through_writer(&self, reads: &HashSet<&WriterRead>) -> bool {
+        match self {
+            Reached::Whole => false,
+            Reached::Inputs(inputs) => inputs
+                .iter()
+                .inspect(|_| step())
+                .any(|input| matches!(input, Input::Writer(read) if reads.contains(read))),
+        }
+    }
 }
 
 /// One objective of the problem.
@@ -309,11 +343,11 @@ pub enum ArgumentRead {
         steps: Vec<PathStep>,
         parameter: PathName,
     },
-    /// The instance's name `name`, which a constraint of the braces written
-    /// for the instance at `steps` below reads.
+    /// What a constraint or an objective of the braces written for the
+    /// instance at `steps` below reads of the instance.
     Writer {
         steps: Vec<PathStep>,
-        name: PathName,
+        read: WriterRead,
     },
 }
 

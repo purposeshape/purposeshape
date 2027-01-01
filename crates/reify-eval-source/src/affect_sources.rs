@@ -2,10 +2,13 @@
 //! form's table ([`crate::affect_forms`]): its unknowns and parameters, the
 //! `auto`s anchored at its members and at what it writes one level below,
 //! and the `auto`s it writes by path (its claims, leaf ψ₄ #12087) with the
-//! guard tests of each hop. These are the names every layer above reads and
-//! records by; nothing here reads a closure.
+//! guard tests of each hop; and how it names what a table's braces read of
+//! the instance that wrote them ([`braces_read`], #13156), and the entries a
+//! forall block's element stands at ([`element_places`]). These are the
+//! names every layer above reads and records by; nothing here reads a
+//! closure.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::hash::Hash;
 
 use indexmap::IndexSet;
@@ -16,12 +19,13 @@ use reify_core::{
 use crate::affect_forms::{BelowKey, Form, Forms, WrittenBelow};
 use crate::constructor_auto::ConstructorAuto;
 use crate::definition_list::Definition;
+use crate::forall_range::{CollectionRoot, ForallOver};
 use crate::hop_declarations::next_definitions;
-use crate::member_table::{DeclaredType, Member};
-use crate::reference_table::Reference;
+use crate::member_table::{DeclaredType, Member, MemberTable};
+use crate::reference_table::{Reference, ReferenceRoot};
 use crate::sub_placement::At;
-use crate::table_affects::{ClaimHops, HopGuards, Source};
-use crate::table_walk::{named, walk};
+use crate::table_affects::{ClaimHops, HopGuards, Source, WriterRead};
+use crate::table_walk::{Frame, named, walk};
 use crate::unit::{Argument, PathArgument, Unit};
 
 /// The sources that can affect one thing.
@@ -53,6 +57,226 @@ pub(crate) fn readable_below<'f, 'd>(
         return &[];
     }
     forms.written(form, member)
+}
+
+/// Where the elements the forall block of `frame` ranges over are, each by the
+/// root and the steps a reference to it has: the entries of a keyed
+/// collection. None for a list collection, whose elements are given nothing,
+/// nor for a block over values, whose own unit is read.
+pub(crate) fn element_places<'d>(
+    forms: &Forms<'d>,
+    frame: Frame<'d, Form<'d>>,
+) -> Vec<(ReferenceRoot, Vec<PathStep>)> {
+    let Some(ForallOver::Collection { root, steps }) = frame.element else {
+        return Vec::new();
+    };
+    let (root, form) = match root {
+        CollectionRoot::Instance => (ReferenceRoot::Instance, Some(frame.instance)),
+        CollectionRoot::Writer => (ReferenceRoot::Writer, frame.writer),
+    };
+    let (Some(form), [PathStep::Member(name)]) = (form, steps.as_slice()) else {
+        return Vec::new();
+    };
+    named(&form.definition.members, name)
+        .into_iter()
+        .flat_map(|member| readable_below(forms, form, member))
+        .map(|entry| (root.clone(), entry.key.steps()))
+        .collect()
+}
+
+/// One thing braces read by a path from the instance that wrote them.
+pub(crate) enum BracesRead {
+    /// A cell of the writer, or of an instance below it.
+    Writer(WriterRead),
+    /// The path comes back to the instance the braces are written for, which
+    /// it reads by these steps from it: `self.other.w` in the braces of
+    /// `other` is its `w`.
+    Itself(Vec<PathStep>),
+}
+
+/// What the braces `braces` read of the instance that wrote them, one of
+/// `writer`, by the steps `steps` from it: each cell the read takes in, named
+/// by its path from the writer. With `whole`, everything inside what the
+/// steps reach, a structural query's, by the cells it all follows from
+/// ([`sources_inside`]).
+///
+/// A path ends at the first member that holds no instance (a parameter, a
+/// `let`, a port), at an instance read as a value, and at a sub whose
+/// definition the pass does not know. The steps left after a structure value
+/// are kept with the read: its one cell is what the line reads, and what can
+/// affect the read is what can affect the member they name. A keyed collection read as a
+/// value is the value of each of its entries, and which entries it has.
+///
+/// It depends on the definitions the read passes through and never on the
+/// form `writer` is, which tells only what arguments decide.
+pub(crate) fn braces_read<'d>(
+    forms: &Forms<'d>,
+    writer: Form<'d>,
+    braces: Option<&'d MemberTable>,
+    steps: &[PathStep],
+    whole: bool,
+) -> Vec<BracesRead> {
+    let mut read = FromWriter {
+        forms,
+        braces,
+        whole,
+        found: Vec::new(),
+    };
+    read.follow(&[], writer, steps);
+    read.found
+}
+
+/// The subs a read of the writer has passed through, each with the key of
+/// the entry it named.
+type Hops = [(PathName, Option<PathKey>)];
+
+/// The walk of one read down from the writer.
+struct FromWriter<'f, 'd> {
+    forms: &'f Forms<'d>,
+    /// The braces the read is written in.
+    braces: Option<&'d MemberTable>,
+    whole: bool,
+    found: Vec<BracesRead>,
+}
+
+impl<'d> FromWriter<'_, 'd> {
+    /// Follows `steps` from the instance of `form` that `through` reaches.
+    fn follow(&mut self, through: &Hops, form: Form<'d>, steps: &[PathStep]) {
+        let (name, after) = match steps.split_first() {
+            Some((PathStep::Member(name), after)) => (name, after),
+            Some((PathStep::Count(name), _)) => return self.member(through, name),
+            Some((PathStep::AsValue, _)) => {
+                return self.read(WriterRead::as_value(through.to_vec()));
+            }
+            _ => {
+                for steps in sources_inside(self.forms, form) {
+                    self.follow(through, form, &steps);
+                }
+                return;
+            }
+        };
+        let (key, inner) = entry_read(after);
+        // Whether the read goes on in one instance alone, whose cells say
+        // whether it is there; a collection's own cell says which it has.
+        let mut entered = false;
+        let mut holds_instances = false;
+        if !inner.is_empty() || self.whole {
+            for member in named(&form.definition.members, name) {
+                for below in readable_below(self.forms, form, member) {
+                    holds_instances = true;
+                    if !below.key.read_by(key) {
+                        continue;
+                    }
+                    let (BelowKey::Written(holder), Some(target)) = (&below.key, below.target)
+                    else {
+                        continue;
+                    };
+                    if through.is_empty() && self.is_of_these_braces(below) {
+                        self.found.push(BracesRead::Itself(inner.to_vec()));
+                    } else {
+                        let mut through = through.to_vec();
+                        through.push((name.clone(), holder.key.clone()));
+                        self.follow(&through, target, inner);
+                    }
+                    entered |= key.is_some() || holder.key.is_none();
+                }
+            }
+        }
+        if entered {
+            return;
+        }
+        let cell = WriterRead::below(through.to_vec(), name.clone());
+        // A structure value is one cell, inside which the read goes on.
+        let goes_on = !holds_instances && !self.whole;
+        self.read(if goes_on { cell.going_on(after) } else { cell });
+    }
+
+    fn member(&mut self, through: &Hops, name: &PathName) {
+        self.read(WriterRead::below(through.to_vec(), name.clone()));
+    }
+
+    fn read(&mut self, read: WriterRead) {
+        self.found.push(BracesRead::Writer(read));
+    }
+
+    /// Whether `below`, one level below the writer, is the instance the braces
+    /// are written for. A braces table is written for one instance alone, and
+    /// both hold the same reference to it, so the same table is the same
+    /// instance.
+    fn is_of_these_braces(&self, below: &WrittenBelow<'d>) -> bool {
+        match (self.braces, below.braces) {
+            (Some(these), Some(of_below)) => std::ptr::eq(these, of_below),
+            _ => false,
+        }
+    }
+}
+
+/// The cells of an instance of `form` that everything inside it follows
+/// from, by their steps from it: each source of its table, at the member, or
+/// the parameter of an instance below, it gives, and each path it is handed.
+/// They stand for what a structural query of the instance reads, since the
+/// query's own cell cannot be read before a trial: `self.children` lists the
+/// very sub the braces are written for. A placement's source is no cell a
+/// line reads, so none stands for it.
+fn sources_inside<'d>(forms: &Forms<'d>, form: Form<'d>) -> Vec<Vec<PathStep>> {
+    let plain = forms.plain(form.definition);
+    let handed = forms.handed_of(form.definition).iter().cloned();
+    own_sources(forms, plain)
+        .into_iter()
+        .chain(handed.map(Source::Handed))
+        .filter_map(|source| match source {
+            Source::Member(name) => Some(vec![PathStep::Member(name)]),
+            Source::Handed(path) => Some(
+                path.through()
+                    .iter()
+                    .chain([path.parameter()])
+                    .cloned()
+                    .map(PathStep::Member)
+                    .collect(),
+            ),
+            Source::Auto(site) => given_at(&site),
+            Source::Writer(_) => None,
+        })
+        .collect()
+}
+
+/// The steps of the member the `auto` at `site` is written for: the
+/// parameter it is an argument for, or the member whose expression it stands
+/// in; none for a placement's or a connector's.
+fn given_at(site: &AutoSite) -> Option<Vec<PathStep>> {
+    let AutoAnchor::Member { name, key } = site.anchor() else {
+        return None;
+    };
+    if site.segments() == [AutoSiteSegment::Placement] {
+        return None;
+    }
+    let entry = key
+        .iter()
+        .map(|key| PathStep::Element(PathElement::Key(key.clone())));
+    let arguments = site.segments().iter().map_while(|segment| match segment {
+        AutoSiteSegment::Argument(name) => Some(PathStep::Member(name.clone())),
+        AutoSiteSegment::Chain(_) | AutoSiteSegment::Placement => None,
+    });
+    Some(
+        [PathStep::Member(name.clone())]
+            .into_iter()
+            .chain(entry)
+            .chain(arguments)
+            .collect(),
+    )
+}
+
+/// The reads of the writer among `read`, each once, in their order.
+pub(crate) fn writer_reads<'s>(read: impl IntoIterator<Item = &'s Sources>) -> Vec<WriterRead> {
+    let reads: BTreeSet<&WriterRead> = read
+        .into_iter()
+        .flatten()
+        .filter_map(|source| match source {
+            Source::Writer(read) => Some(read),
+            Source::Member(_) | Source::Auto(_) | Source::Handed(_) => None,
+        })
+        .collect();
+    reads.into_iter().cloned().collect()
 }
 
 /// Where the constructor `auto`s one unit writes are named, and which of

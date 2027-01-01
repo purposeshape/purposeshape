@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use reify_core::{InstancePath, PathElement, PathStep};
+use reify_core::{InstancePath, PathElement, PathKey, PathStep};
 use reify_eval_instances::affect::Place;
 use reify_eval_instances::{
     AnswerFailure, ChildInstancesAnswer, Host, HostAnswer, Loaded, ProblemAnswer, TermAnswer,
@@ -29,7 +29,8 @@ use crate::program::{path, quiet};
 /// How many levels below the owner the trials look for instances.
 const DEPTH: usize = 4;
 
-/// How many elements of a counted collection or a forall block are read.
+/// How many elements of a counted collection, or of a forall block over what
+/// is read by index, are read.
 const ELEMENTS: u64 = 4;
 
 /// A constraint's state in one trial.
@@ -231,6 +232,7 @@ fn inside(
     let mut terms = Vec::new();
     let mut queue: VecDeque<(InstancePath, usize)> = VecDeque::from([(owner.clone(), 0)]);
     let mut visited = HashSet::new();
+    let mut keys = Vec::new();
     while let Some((instance, depth)) = queue.pop_front() {
         if !visited.insert(instance.clone()) {
             continue;
@@ -250,10 +252,11 @@ fn inside(
                 }));
             }
         }
+        keys.extend(entry_keys(&answer));
         for constraint in &answer.constraints {
             let at = joined(&instance, &constraint.at);
             match host.answer(loaded, &at) {
-                Ok(HostAnswer::Present) => found.extend(block_elements(host, loaded, &at)),
+                Ok(HostAnswer::Present) => found.extend(block_elements(host, loaded, &at, &keys)),
                 _ => found.push(at),
             }
         }
@@ -266,11 +269,42 @@ fn inside(
     (found, terms)
 }
 
-fn block_elements(host: &mut Host, loaded: &Loaded, block: &InstancePath) -> Vec<InstancePath> {
-    (0..ELEMENTS)
-        .map(|index| joined(block, &[PathStep::Element(PathElement::Index(index))]))
-        .take_while(|element| !matches!(host.answer(loaded, element), Ok(HostAnswer::Absent)))
+/// The keys of the keyed collections `answer`'s instance declares.
+fn entry_keys(answer: &ProblemAnswer) -> Vec<PathKey> {
+    answer
+        .children
+        .iter()
+        .filter_map(|child| match &child.instances {
+            ChildInstancesAnswer::Keyed(entries) => Some(entries),
+            _ => None,
+        })
+        .flatten()
+        .map(|entry| entry.key.clone())
         .collect()
+}
+
+/// The constraint of each element of `block` that is there: by index, or, of
+/// a block over a keyed collection, by one of `keys`, those of the instances
+/// visited so far. An instance is visited after the one that wrote its
+/// braces, so a block of the braces finds the writer's.
+fn block_elements(
+    host: &mut Host,
+    loaded: &Loaded,
+    block: &InstancePath,
+    keys: &[PathKey],
+) -> Vec<InstancePath> {
+    let element = |at: PathElement| joined(block, &[PathStep::Element(at)]);
+    let mut found: Vec<InstancePath> = Vec::new();
+    for at in (0..ELEMENTS)
+        .map(PathElement::Index)
+        .chain(keys.iter().cloned().map(PathElement::Key))
+        .map(element)
+    {
+        if !found.contains(&at) && !matches!(host.answer(loaded, &at), Ok(HostAnswer::Absent)) {
+            found.push(at);
+        }
+    }
+    found
 }
 
 fn instances_below(

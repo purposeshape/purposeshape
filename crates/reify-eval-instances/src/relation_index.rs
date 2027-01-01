@@ -1,66 +1,47 @@
-//! A problem's relation read the other way round: which names and which
-//! objective terms an unknown or an input can affect. The relation lists,
-//! for each place and term, what can affect it, and where M unknowns are
-//! joined each of those lists names all M; the composition for a part
-//! ([`crate::part_reach`]) asks for one unknown at a time, so searching the
-//! lists would walk the whole relation once for each of the M.
+//! A problem's relation read the other way round: which objective terms an
+//! unknown or an input can affect, and what the solves of an instance below
+//! are given of what its braces read. The relation lists, for each term, what
+//! can affect it, and where M unknowns are joined each of those lists names
+//! all M; the composition for a part ([`crate::part_reach`]) asks for one
+//! unknown at a time, and what a group is given ([`crate::before_trial`]) for
+//! one instance below at a time, so searching the lists would walk the whole
+//! relation once for each of the M.
 //!
 //! Borrowed from one relation and built by whoever composes over it, once
 //! for each composition; each part of it is built on its first use, since a
 //! part with nothing below it asks for none.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
-use reify_core::PathName;
+use reify_core::PathStep;
+use reify_eval_source::WriterRead;
 
-use crate::affect::{Affectors, Input, Place, ProblemRelation};
+use crate::affect::{Affectors, BelowReach, Input, ProblemRelation};
 use crate::constraint_name::UnknownName;
 use crate::relation_steps::step;
 
 pub(crate) struct RelationIndex<'r> {
     relation: &'r ProblemRelation,
-    /// The member places, each by its position among the relation's places.
-    names: OnceCell<AffectedBy<'r, usize>>,
     /// The terms, each by its objective's position and its own.
     terms: OnceCell<AffectedBy<'r, (usize, usize)>>,
+    /// What the braces of each instance below give a solve of its own, by the
+    /// instance's steps.
+    given_below: OnceCell<HashMap<&'r [PathStep], HashSet<&'r WriterRead>>>,
 }
 
 impl<'r> RelationIndex<'r> {
     pub(crate) fn of(relation: &'r ProblemRelation) -> Self {
         Self {
             relation,
-            names: OnceCell::new(),
             terms: OnceCell::new(),
+            given_below: OnceCell::new(),
         }
     }
 
     pub(crate) fn relation(&self) -> &'r ProblemRelation {
         self.relation
-    }
-
-    /// The names of the instance that one of `unknowns` or `inputs` can
-    /// affect, in the order of the relation's places.
-    pub(crate) fn names_affected_by(
-        &self,
-        unknowns: &[UnknownName],
-        inputs: &[Input],
-    ) -> Vec<PathName> {
-        let places = &self.relation.places;
-        let names = self.names.get_or_init(|| {
-            AffectedBy::of(places.iter().enumerate().filter_map(|(at, held)| {
-                matches!(held.place, Place::Member(_)).then_some((at, &held.affected_by))
-            }))
-        });
-        names
-            .any_of(unknowns, inputs)
-            .into_iter()
-            .filter_map(|at| match &places[at].place {
-                Place::Member(name) => Some(name.clone()),
-                _ => None,
-            })
-            .collect()
     }
 
     /// The terms of the instance's objectives that one of `unknowns` or
@@ -78,6 +59,32 @@ impl<'r> RelationIndex<'r> {
             )
         });
         terms.any_of(unknowns, inputs)
+    }
+
+    /// Whether what `below` is reached through can bear on more of that
+    /// instance than the lines of its braces that read it: the instance is
+    /// reached through what it is given, or through a read of its braces that
+    /// a solve of its own is given, on which that solve's answer then rests.
+    pub(crate) fn goes_into(&self, below: &BelowReach) -> bool {
+        if below.reached.through_what_it_is_given() {
+            return true;
+        }
+        let given_below = self.given_below.get_or_init(|| {
+            let mut found: HashMap<&[PathStep], HashSet<&WriterRead>> = HashMap::new();
+            for given in &self.relation.given_to_solves_below {
+                step();
+                let reads = given.reads.iter().inspect(|_| step());
+                found
+                    .entry(given.steps.as_slice())
+                    .or_default()
+                    .extend(reads);
+            }
+            found
+        });
+        step();
+        given_below
+            .get(below.steps.as_slice())
+            .is_some_and(|reads| below.reached.through_writer(reads))
     }
 }
 
@@ -133,14 +140,16 @@ fn file<'r, A: Eq + Hash, T: Copy>(
 mod tests {
     use std::collections::BTreeSet;
 
-    use reify_core::PathName;
+    use reify_core::{PathName, PathStep};
+    use reify_eval_source::{BelowGiven, WriterRead};
 
     use super::RelationIndex;
     use crate::affect::{
-        Affectors, Input, ObjectiveRelation, Place, PlaceRelation, ProblemRelation, TermRelation,
+        Affectors, BelowReach, Input, ObjectiveRelation, ProblemRelation, Reached, TermRelation,
     };
-    use crate::constraint_name::{ConstraintName, UnknownName};
+    use crate::constraint_name::UnknownName;
     use crate::step_map;
+    use crate::test_support::handed_path;
 
     fn name(text: &str) -> PathName {
         PathName::new(text).expect("an identifier")
@@ -154,48 +163,16 @@ mod tests {
         Input::Parameter(name(text))
     }
 
+    /// What braces read of their writer's own member `text`.
+    fn writer(text: &str) -> Input {
+        Input::Writer(WriterRead::own(name(text)))
+    }
+
     fn affectors(unknowns: &[&str], inputs: &[&str]) -> Affectors {
         Affectors {
             unknowns: unknowns.iter().map(|text| unknown(text)).collect(),
             inputs: inputs.iter().map(|text| param(text)).collect(),
         }
-    }
-
-    /// The names an unknown or an input can affect come in the order of the
-    /// relation's places, each once however many of those asked for affect
-    /// it. A place of any other kind is no name, though one of them affects
-    /// it.
-    #[test]
-    fn the_names_affected_come_in_the_order_of_the_places_and_only_members() {
-        let place = |place: Place, unknowns: &[&str], inputs: &[&str]| PlaceRelation {
-            place,
-            affected_by: affectors(unknowns, inputs),
-        };
-        let first_constraint = ConstraintName::below_owner(vec![step_map::constraint(0)]);
-        let relation = ProblemRelation {
-            places: vec![
-                place(Place::Member(name("z")), &["a", "b"], &[]),
-                place(Place::Element(name("xs")), &["a"], &["p"]),
-                place(Place::Member(name("y")), &["b"], &["p"]),
-                place(Place::Constraint(first_constraint), &["a"], &["p"]),
-                place(Place::Member(name("x")), &["a"], &[]),
-            ],
-            ..ProblemRelation::default()
-        };
-        let index = RelationIndex::of(&relation);
-        let affected = |unknowns: &[&str], inputs: &[&str]| -> Vec<String> {
-            let asked = affectors(unknowns, inputs);
-            index
-                .names_affected_by(&asked.unknowns, &asked.inputs)
-                .iter()
-                .map(|name| name.as_str().to_owned())
-                .collect()
-        };
-        assert_eq!(affected(&["a"], &[]), ["z", "x"]);
-        assert_eq!(affected(&["a", "b"], &[]), ["z", "y", "x"]);
-        assert_eq!(affected(&[], &["p"]), ["y"]);
-        assert_eq!(affected(&["a"], &["p"]), ["z", "y", "x"]);
-        assert_eq!(affected(&["elsewhere"], &["q"]), Vec::<String>::new());
     }
 
     /// A term is named by its objective's position and its own there, each
@@ -231,5 +208,46 @@ mod tests {
             BTreeSet::from([(0, 0), (0, 1), (1, 0), (1, 1)])
         );
         assert_eq!(affected(&["elsewhere"], &["q"]), BTreeSet::new());
+    }
+
+    /// An instance below reached whole, or through a parameter or a path
+    /// handed into it, is gone into. One reached only through what its braces
+    /// read of their writer is where a solve of its own is given that very
+    /// read, and not where one is given another, or where only another
+    /// instance's solve is given it.
+    #[test]
+    fn a_read_of_the_braces_goes_into_an_instance_whose_own_solve_is_given_it() {
+        let at = |member: &str| vec![PathStep::Member(name(member))];
+        let relation = ProblemRelation {
+            given_to_solves_below: vec![
+                BelowGiven {
+                    steps: at("b"),
+                    reads: vec![WriterRead::own(name("s"))],
+                },
+                BelowGiven {
+                    steps: at("c"),
+                    reads: vec![WriterRead::own(name("t"))],
+                },
+            ],
+            ..ProblemRelation::default()
+        };
+        let index = RelationIndex::of(&relation);
+        let goes_into = |member: &str, reached: Reached| {
+            index.goes_into(&BelowReach {
+                steps: at(member),
+                reached,
+            })
+        };
+        let through = |inputs: Vec<Input>| Reached::Inputs(inputs);
+        assert!(goes_into("d", Reached::Whole));
+        assert!(goes_into("d", through(vec![writer("s"), param("p")])));
+        assert!(goes_into(
+            "d",
+            through(vec![Input::Handed(handed_path("leaf.t"))])
+        ));
+        assert!(goes_into("b", through(vec![writer("q"), writer("s")])));
+        assert!(!goes_into("b", through(vec![writer("t")])));
+        assert!(goes_into("c", through(vec![writer("t")])));
+        assert!(!goes_into("d", through(vec![writer("s")])));
     }
 }
