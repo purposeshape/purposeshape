@@ -61,16 +61,15 @@ class TestCounts(SessionCountsCase):
 
     def test_each_pass_has_its_own_counts_and_the_class_their_sum(self):
         counts = self.counts(session_report(DECIDED))
-        self.assertEqual(counts.of_pass(PassName.DEBUG), UnitCounts(RUST, replayed=2, would_replay=1))
-        self.assertEqual(counts.of_pass(PassName.DEBUG_GUI), UnitCounts(RUST, would_replay=1, ran=2))
+        self.assertEqual(counts.by_pass[PassName.DEBUG], UnitCounts(RUST, replayed=2, would_replay=1))
+        self.assertEqual(counts.by_pass[PassName.DEBUG_GUI], UnitCounts(RUST, would_replay=1, ran=2))
         self.assertEqual(counts.by_class, (UnitCounts(RUST, replayed=2, would_replay=2, ran=2),))
         self.assertEqual(counts.left_out, {})
 
     def test_a_class_of_no_pass_counts_under_its_class_alone(self):
-        document = session_report({"tests/infra/test_a.sh": "run", "tests/infra/test_b.sh": "replay"}, unit_class="infra")
-        counts = self.counts(document)
+        counts = self.counts(session_report({"test_a.sh": "run", "test_b.sh": "replay"}, unit_class="infra"))
         self.assertEqual(counts.by_class, (UnitCounts(INFRA, replayed=1, ran=1),))
-        self.assertEqual([counts.of_pass(name) for name in PassName], [UnitCounts(RUST)] * len(PassName))
+        self.assertEqual(counts.by_pass, dict.fromkeys(PassName, UnitCounts(RUST)))
 
     def test_the_classes_come_in_one_order_whatever_the_reports(self):
         infra, rust = session_report({"test_a.sh": "run"}, unit_class="infra"), session_report(ONE)
@@ -80,7 +79,7 @@ class TestCounts(SessionCountsCase):
     def test_a_report_of_no_unit_names_no_class(self):
         counts = self.counts(session_report({}))
         self.assertEqual((counts.by_class, counts.left_out), ((), {}))
-        self.assertEqual(counts.of_pass(PassName.RELEASE), UnitCounts(RUST))
+        self.assertEqual(counts.by_pass[PassName.RELEASE], UnitCounts(RUST))
 
     def test_what_the_reader_does_not_use_may_change(self):
         """dark-factory's leaf E1 replaced the fields of `divergences` under the same schema."""
@@ -101,9 +100,9 @@ class TestProgramsLeftOut(SessionCountsCase):
     def test_its_tests_are_replays_that_no_runner_reported(self):
         counts = self.counts(session_report(ONE, self.LEFT))
         expected = UnitCounts(RUST, replayed=2, ran=1, programs_left_out=1, tests_left_out=2)
-        self.assertEqual((counts.of_pass(PassName.DEBUG), counts.by_class), (expected, (expected,)))
+        self.assertEqual((counts.by_pass[PassName.DEBUG], counts.by_class), (expected, (expected,)))
         self.assertEqual(counts.left_out, {"beta@debug": frozenset({"a", "m::b"})})
-        self.assertEqual(counts.of_pass(PassName.RELEASE), UnitCounts(RUST))
+        self.assertEqual(counts.by_pass[PassName.RELEASE], UnitCounts(RUST))
 
     def test_its_tests_listed_as_units_too_count_once(self):
         """The shape dark-factory's leaf G may give."""
@@ -120,9 +119,10 @@ class TestRefusals(SessionCountsCase):
     """A report that cannot be counted is a ValueError naming what is wrong with it; a missing one an OSError."""
 
     def assert_refused(self, label: str, document: dict | list | str, part: str) -> None:
-        with self.subTest(label), self.assertRaises(ValueError) as refused:
-            self.counts(document)
-        self.assertIn(part, str(refused.exception), label)
+        with self.subTest(label):
+            with self.assertRaises(ValueError) as refused:
+                self.counts(document)
+            self.assertIn(part, str(refused.exception))
 
     def test_a_document_that_is_no_complete_report(self):
         whole = session_report(ONE)
@@ -146,8 +146,8 @@ class TestRefusals(SessionCountsCase):
             ("a decision that is no text", [{**unit, "decision": ["run"]}], "decision"),
             ("an unknown class", [{**unit, "class": "docs"}], "class"),
             ("a Rust unit of no test", [{**unit, "test_unit": "alpha@debug"}], "alpha@debug"),
-            ("a Rust unit of no pass", [{**unit, "test_unit": "alpha$a"}], "alpha$a"),
-            ("a Rust unit of an unknown pass", [{**unit, "test_unit": "alpha@bench$a"}], "alpha@bench$a"),
+            ("a Rust unit of no pass", [{**unit, "test_unit": "alpha$a"}], "'alpha'"),
+            ("a Rust unit of an unknown pass", [{**unit, "test_unit": "alpha@bench$a"}], "alpha@bench"),
             ("one unit twice", [unit, {**unit, "decision": "replay"}], "alpha@debug$a"),
         ):
             self.assert_refused(label, {**whole, "units": units}, part)
