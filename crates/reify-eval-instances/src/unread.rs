@@ -24,7 +24,6 @@ use crate::part_reach::{DirectReach, PartReach};
 pub struct Unread {
     /// Whether the source says a constraint may be inside it, at any depth;
     /// so it does wherever it cannot tell.
-    // G-allow: a solve's acceptance turns a candidate down for one (reify-eval-solve)
     pub may_hold_constraint: bool,
     pub terms: UnreadTerms,
 }
@@ -33,8 +32,8 @@ pub struct Unread {
 /// a part could not enter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadTerms {
-    /// What was not there, the instance or a collection of them, typed below
-    /// the solve's owner, as the steps of an
+    /// What was not there, an instance, a collection of them or a cell of an
+    /// absent one, typed below the solve's owner, as the steps of an
     /// [`ObjectiveLine`](crate::ObjectiveLine) are: each objective inside is
     /// of an instance at or below these steps.
     pub at: Vec<PathStep>,
