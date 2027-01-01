@@ -23,7 +23,8 @@ use super::fault_injection::{self, ReservationSite};
 use super::outcome::{FactorReuse, NpdSite, SolveFailure, SolveStop};
 use super::policy::FactorEstimate;
 
-pub(crate) const F64_BYTES: u64 = size_of::<f64>() as u64;
+const F64_BYTES: u64 = size_of::<f64>() as u64;
+const INDEX_BYTES: u64 = size_of::<usize>() as u64;
 
 /// The symbolic structure of a factor: fill-reducing permutation, variant
 /// (simplicial or supernodal) and the factor's sparsity.
@@ -120,17 +121,27 @@ impl Symbolic {
     /// `rhs ← A⁻¹·rhs` with `values`, the numeric factor on this structure.
     /// `Err(requested)` when the solve scratch cannot be reserved.
     fn solve_in_place(&self, values: &[f64], rhs: MatMut<'_, f64>) -> Result<(), u64> {
-        let scratch = self
-            .inner
-            .solve_in_place_scratch::<f64>(rhs.ncols(), Par::Seq);
-        let mut buffer = MemBuffer::try_new(scratch).map_err(|_| scratch.size_bytes() as u64)?;
+        let mut scratch = self.solve_scratch(rhs.ncols())?;
+        self.solve_with_scratch(values, rhs, &mut scratch);
+        Ok(())
+    }
+
+    /// The workspace of a solve of `ncols` right-hand sides, or `Err(requested)`
+    /// when it cannot be reserved.
+    fn solve_scratch(&self, ncols: usize) -> Result<MemBuffer, u64> {
+        let scratch = self.inner.solve_in_place_scratch::<f64>(ncols, Par::Seq);
+        MemBuffer::try_new(scratch).map_err(|_| scratch.size_bytes() as u64)
+    }
+
+    /// [`Self::solve_in_place`] in a [`Self::solve_scratch`] for at least
+    /// `rhs`'s columns.
+    fn solve_with_scratch(&self, values: &[f64], rhs: MatMut<'_, f64>, scratch: &mut MemBuffer) {
         LltRef::new(&self.inner, values).solve_in_place_with_conj(
             Conj::No,
             rhs,
             Par::Seq,
-            MemStack::new(&mut buffer),
+            MemStack::new(scratch),
         );
-        Ok(())
     }
 
     fn numeric_scratch(&self) -> StackReq {
@@ -162,6 +173,17 @@ impl Factor {
     /// reserved.
     pub(crate) fn solve_in_place(&self, rhs: MatMut<'_, f64>) -> Result<(), u64> {
         self.symbolic.solve_in_place(&self.values, rhs)
+    }
+
+    /// The workspace of repeated [`Self::solve_with_scratch`] calls on `ncols`
+    /// right-hand sides. `Err(requested)` when it cannot be reserved.
+    pub(crate) fn solve_scratch(&self, ncols: usize) -> Result<MemBuffer, u64> {
+        self.symbolic.solve_scratch(ncols)
+    }
+
+    /// [`Self::solve_in_place`] without an allocation.
+    pub(crate) fn solve_with_scratch(&self, rhs: MatMut<'_, f64>, scratch: &mut MemBuffer) {
+        self.symbolic.solve_with_scratch(&self.values, rhs, scratch);
     }
 }
 
@@ -325,6 +347,25 @@ impl DirectTier {
                 phase: SolvePhase::Substitute,
             })?;
         Ok(((0..rhs.len()).map(|i| u[(i, 0)]).collect(), reuse))
+    }
+}
+
+/// The size of the column-major copy that a factorisation of an `n`×`n` matrix
+/// of `nnz` stored entries reads: `n+1` column pointers, and an index and a
+/// value per entry. A row-major copy has the same size.
+pub(crate) fn column_major_bytes(n: usize, nnz: usize) -> u64 {
+    (n as u64 + 1)
+        .saturating_mul(INDEX_BYTES)
+        .saturating_add((nnz as u64).saturating_mul(INDEX_BYTES + F64_BYTES))
+}
+
+/// The typed failure for a `FaerError` of an analysis in `phase`, whose
+/// reservations are bounded by `requested`, its input's [`column_major_bytes`].
+pub(crate) fn analyse_failure(error: FaerError, requested: u64, phase: SolvePhase) -> SolveFailure {
+    match error {
+        FaerError::OutOfMemory => SolveFailure::OutOfMemory { requested, phase },
+        FaerError::IndexOverflow => SolveFailure::IndexOverflow,
+        other => unreachable!("faer 0.24's FaerError has no variant {other:?}"),
     }
 }
 

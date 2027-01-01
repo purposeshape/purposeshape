@@ -15,9 +15,9 @@ use reify_ir::{OpaqueState, ParamNotApplicable, Value};
 use reify_solver_elastic::boundary::{UnanchoredComponent, unanchored_components};
 use reify_solver_elastic::diagnostics::CgCapExhausted;
 use reify_solver_elastic::linear_solve::{
-    CachedFactor, FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind, SolveControl,
-    SolveEvent, SolveFailure, SolveLimits, SolvePolicy, SolveReport, SolveStop, SpdSolver,
-    SpdSystem, Strategy, StrategyReason, SystemInvalid, choose_strategy,
+    CachedFactor, FactorReuse, LinearSolverChoice, NearNullspace, NpdSite, PreconditionerKind,
+    SolveControl, SolveEvent, SolveFailure, SolveLimits, SolvePolicy, SolveReport, SolveStop,
+    SpdSolver, SpdSystem, Strategy, StrategyReason, SystemInvalid, choose_strategy,
 };
 use reify_solver_elastic::{
     AssemblyElement, CgSolverOptions, DirichletBc, apply_dirichlet_row_elimination,
@@ -293,7 +293,7 @@ pub(crate) fn solve_static(
 
     let warm_for = |strategy| better_start.filter(|_| matches!(strategy, Strategy::Pcg(_)));
 
-    let system = SpdSystem::new(k)
+    let system = SpdSystem::new(k, NearNullspace::of_nodes(mesh.coords.to_vec()))
         .map_err(|invalid| StaticSolveStop::Failed(system_error(invalid, mesh.coords)))?;
     let prepare = |system, cached: Option<&CachedFactor>| {
         let (choice, policy) = (options.choice, &edge.policy);
@@ -340,6 +340,15 @@ pub(crate) fn solve_static(
         }
         SolverUse::Dropped => (solve(&mut prepare(system, None)?)?, None, None),
     };
+    if let Some(hierarchy) = solution.report.hierarchy {
+        tracing::debug!(
+            levels = hierarchy.levels,
+            coarsest_dofs = hierarchy.coarsest_dofs,
+            operator_complexity = hierarchy.operator_complexity,
+            iterations = solution.report.iterations,
+            "AMG hierarchy of a static solve"
+        );
+    }
     Ok(StaticSolution {
         donation: StaticWarmState::new(Arc::clone(&solution.u), kept_factor).into(),
         u: solution.u,
@@ -423,7 +432,6 @@ fn warm_start_beneficial(
 fn strategy_name(strategy: Strategy) -> &'static str {
     match strategy {
         Strategy::Direct => "direct",
-        Strategy::Pcg(PreconditionerKind::Jacobi) => "jacobi-pcg",
         Strategy::Pcg(PreconditionerKind::SmoothedAggregation) => "amg-pcg",
     }
 }
@@ -595,6 +603,16 @@ fn solve_failure_error(failure: SolveFailure, coords: &[[f64; 3]]) -> Diagnostic
         } => not_positive_definite(&format!(
             "found at conjugate-gradient iteration {iteration}"
         )),
+        // The finest level's DOFs are the mesh's own; a coarser level's stand
+        // for whole aggregates of nodes.
+        SolveFailure::NotPositiveDefinite {
+            site: NpdSite::CoarseLevel { level: 0, dof },
+        } => indefinite_at_dof(dof, coords),
+        SolveFailure::NotPositiveDefinite {
+            site: NpdSite::CoarseLevel { level, .. },
+        } => not_positive_definite(&format!(
+            "found on level {level} of the multigrid hierarchy"
+        )),
         SolveFailure::FactorExceedsCeiling { predicted, ceiling } => coded_error(
             DiagnosticCode::FeaDirectFactorTooLarge,
             format!(
@@ -620,6 +638,12 @@ fn system_error(invalid: SystemInvalid, coords: &[[f64; 3]]) -> Diagnostic {
         | SystemInvalid::NonCanonical
         | SystemInvalid::NonFiniteEntry { .. } => {
             panic!("INV: assemble_stiffness returns a finite canonical square matrix: {invalid}")
+        }
+        SystemInvalid::NearNullspaceLength { .. }
+        | SystemInvalid::UnknownNode { .. }
+        | SystemInvalid::UnknownComponent { .. }
+        | SystemInvalid::NonFiniteCoordinate { .. } => {
+            panic!("INV: the mesh K is assembled on has finite nodes, three DOFs each: {invalid}")
         }
     }
 }
@@ -691,6 +715,7 @@ mod tests {
     use reify_solver_elastic::{
         AssemblyElement, ElementOrder, ElementStiffness, IsotropicElastic, element_stiffness,
     };
+    use reify_test_support::CapturingSubscriberBuilder;
 
     use super::{
         LinearSolveOptions, PROGRESS_STRIDE, SolveEdge, StaticMesh, StaticSolution,
@@ -863,6 +888,11 @@ mod tests {
         SolveEdge::new(None, None, policy)
     }
 
+    /// A policy whose AMG hierarchy coarsens the 243-DOF bar.
+    fn coarsening() -> SolvePolicy {
+        SolvePolicy::coarsening_to(60)
+    }
+
     /// `diagnostic` carries `code`, and its message contains every needle.
     fn assert_reports(diagnostic: &Diagnostic, code: DiagnosticCode, needles: &[&str]) {
         assert_eq!(diagnostic.code, Some(code), "{diagnostic:?}");
@@ -929,7 +959,7 @@ mod tests {
             &strategy_info(&solution.report, None),
             DiagnosticCode::FeaLinearSolveStrategy,
             &[
-                "jacobi-pcg",
+                "amg-pcg",
                 "exceeds",
                 &format!("{factor_bytes} bytes"),
                 "1536 bytes (1.5 KiB)",
@@ -938,12 +968,12 @@ mod tests {
     }
 
     #[test]
-    fn an_iterative_request_runs_jacobi_pcg_and_says_requested() {
+    fn an_iterative_request_runs_amg_pcg_and_says_requested() {
         let solution = Bar::new().solved(options(LinearSolverChoice::Iterative));
         let report = &solution.report;
         assert_eq!(
             report.decision.strategy,
-            Strategy::Pcg(PreconditionerKind::Jacobi)
+            Strategy::Pcg(PreconditionerKind::SmoothedAggregation)
         );
         assert_eq!(report.decision.reason, StrategyReason::Requested);
         let iterations = report.iterations.expect("PCG counts its iterations");
@@ -951,12 +981,41 @@ mod tests {
         assert_reports(
             &strategy_info(report, None),
             DiagnosticCode::FeaLinearSolveStrategy,
-            &[
-                "jacobi-pcg",
-                "requested",
-                &format!("{iterations} iterations"),
-            ],
+            &["amg-pcg", "requested", &format!("{iterations} iterations")],
         );
+    }
+
+    /// PRD S13 fixes what the Info says, and it is replayed from the
+    /// persistent cache; the hierarchy's shape goes to the debug log.
+    #[test]
+    fn an_amg_solve_logs_its_hierarchy_at_debug_level_and_not_in_its_info() {
+        let (subscriber, capture) = CapturingSubscriberBuilder::new(tracing::Level::DEBUG)
+            .target_prefix("reify_eval::compute_targets::static_linear_solve")
+            .build();
+        let solution = tracing::subscriber::with_default(subscriber, || {
+            let solution = Bar::new()
+                .solve(
+                    options(LinearSolverChoice::Iterative),
+                    &edge_with(coarsening()),
+                )
+                .expect("the bar solves");
+            Bar::new().solved(options(LinearSolverChoice::Direct));
+            solution
+        });
+        let shape = solution.report.hierarchy.expect("an AMG solve");
+        let events = capture.fields_by_event();
+        let [event] = events.as_slice() else {
+            panic!("expected the AMG solve's event alone, got {events:?}");
+        };
+        let info = strategy_info(&solution.report, None).message;
+        for (field, value) in [
+            ("levels", shape.levels.to_string()),
+            ("coarsest_dofs", shape.coarsest_dofs.to_string()),
+            ("operator_complexity", shape.operator_complexity.to_string()),
+        ] {
+            assert_eq!(event.get(field), Some(&value), "{field}: {event:?}");
+            assert!(!info.contains(field), "{info}");
+        }
     }
 
     #[test]
@@ -1066,7 +1125,7 @@ mod tests {
         assert_reports(
             &strategy_info(&c.report, c.factor_from.as_deref()),
             DiagnosticCode::FeaLinearSolveStrategy,
-            &["jacobi-pcg", "requested"],
+            &["amg-pcg", "requested"],
         );
         assert!(!c.info().contains("reused"), "{}", c.info());
     }
@@ -1217,11 +1276,11 @@ mod tests {
     fn an_exhausted_pcg_cap_fails_naming_the_strategy_and_the_count() {
         let mut capped = options(LinearSolverChoice::Iterative);
         capped.limits.max_iter = 1;
-        let error = Bar::new().failed(capped, &SolveEdge::detached());
+        let error = Bar::new().failed(capped, &edge_with(coarsening()));
         assert_reports(
             &error,
             DiagnosticCode::FeaCgCapExhausted,
-            &["E_FEA_CG_CAP_EXHAUSTED", "jacobi-pcg", "1/1"],
+            &["E_FEA_CG_CAP_EXHAUSTED", "amg-pcg", "1/1"],
         );
     }
 
@@ -1289,6 +1348,18 @@ mod tests {
             DiagnosticCode::FeaStiffnessNotPositiveDefinite,
             &["iteration 7"],
         );
+        assert_reports(
+            &not_pd(NpdSite::CoarseLevel { level: 0, dof: 5 }),
+            DiagnosticCode::FeaStiffnessNotPositiveDefinite,
+            &["node 1", "axis z", "(0.500000, 0.250000, 0.000000) m"],
+        );
+        let coarse = not_pd(NpdSite::CoarseLevel { level: 2, dof: 5 });
+        assert_reports(
+            &coarse,
+            DiagnosticCode::FeaStiffnessNotPositiveDefinite,
+            &["level 2"],
+        );
+        assert!(!coarse.message.contains("node 1"), "{}", coarse.message);
     }
 
     // ── the engine edge: progress and cancel ─────────────────────────────────
@@ -1314,12 +1385,12 @@ mod tests {
 
         /// An edge that reports here and that this sink can cancel.
         fn edge(self: &Arc<Self>) -> SolveEdge<'static> {
+            self.edge_with(SolvePolicy::default())
+        }
+
+        fn edge_with(self: &Arc<Self>, policy: SolvePolicy) -> SolveEdge<'static> {
             let sink: Arc<dyn SolverProgressSink> = self.clone();
-            SolveEdge::new(
-                Some(sink),
-                Some(self.cancel.clone()),
-                SolvePolicy::default(),
-            )
+            SolveEdge::new(Some(sink), Some(self.cancel.clone()), policy)
         }
 
         fn updates(&self) -> Vec<Update> {
@@ -1359,8 +1430,13 @@ mod tests {
     fn an_iterative_solve_reports_its_phases_and_strided_iterations() {
         let sink = RecordingSink::new(|_| false);
         let solution = Bar::new()
-            .solve(options(LinearSolverChoice::Iterative), &sink.edge())
+            .solve(
+                options(LinearSolverChoice::Iterative),
+                &sink.edge_with(coarsening()),
+            )
             .expect("the bar solves");
+        let levels = usize::from(solution.report.hierarchy.expect("an AMG solve").levels);
+        assert!(levels >= 2, "premise: {levels} level");
         let iterations = solution.report.iterations.expect("PCG counts iterations");
         assert!(
             iterations > PROGRESS_STRIDE,
@@ -1368,18 +1444,20 @@ mod tests {
         );
 
         let updates = sink.updates();
-        let [iterate, reported @ .., verify] = updates.as_slice() else {
-            panic!("expected two phase entries, got {updates:?}");
+        // Each level's setup, then Iterate.
+        let (entries, rest) = updates.split_at(levels + 1);
+        assert_eq!(entries, vec![("amg-pcg", 0, 1.0); levels + 1]);
+        let [reported @ .., verify] = rest else {
+            panic!("expected iterations and Verify, got {updates:?}");
         };
-        // Iterate, then Verify.
-        assert_eq!([iterate, verify], [&("jacobi-pcg", 0, 1.0); 2]);
+        assert_eq!(*verify, ("amg-pcg", 0, 1.0));
         let expected: Vec<u32> = (1..=iterations)
             .filter(|&iter| iter == 1 || iter % PROGRESS_STRIDE == 0)
             .collect();
         let iters: Vec<u32> = reported.iter().map(|&(_, iter, _)| iter).collect();
         assert_eq!(iters, expected);
         for (kind, iter, residual) in reported {
-            assert_eq!(*kind, "jacobi-pcg");
+            assert_eq!(*kind, "amg-pcg");
             assert!(residual.is_finite() && *residual > 0.0, "iteration {iter}");
         }
         assert!(reported[reported.len() - 1].2 < reported[0].2);
@@ -1405,8 +1483,8 @@ mod tests {
         ));
         assert_eq!(
             first_iteration.updates().len(),
-            2,
-            "Iterate, then iteration 1"
+            3,
+            "the one level's setup, Iterate, then iteration 1"
         );
 
         let analyse = RecordingSink::new(|&(kind, iter, _)| (kind, iter) == ("direct", 0));
@@ -1688,7 +1766,9 @@ mod tests {
                 ..options(LinearSolverChoice::Iterative)
             };
             let (after, calls) = Bar::new().loaded(-1200.0).solved_after(&before, iterative);
-            assert_eq!(calls, (0, 0));
+            // The hierarchy's own coarsest factor: on the donated factor
+            // there would be no call.
+            assert_eq!(calls, (1, 1));
             assert!(after.report.iterations.is_some(), "PCG solved it");
             assert_eq!(after.warm_started, !deterministic);
         }

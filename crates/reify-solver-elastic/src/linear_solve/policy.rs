@@ -6,9 +6,13 @@ use super::outcome::SolveFailure;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
-/// The tier every iterative decision names. γ flips this one line to
-/// `SmoothedAggregation`.
-const ITERATIVE_TIER: Strategy = Strategy::Pcg(PreconditionerKind::Jacobi);
+/// The factorisation work up to which Direct was the cheaper tier on every
+/// measured system: PRD
+/// `docs/prds/v0_6/elastic-static-solver-performance.md` §3 P8.
+const AUTO_DIRECT_WORK_BUDGET: f64 = 1e9;
+
+/// The tier every iterative decision names.
+const ITERATIVE_TIER: Strategy = Strategy::Pcg(PreconditionerKind::SmoothedAggregation);
 
 /// The caller's tier request (`ElasticOptions.linear_solver`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -18,16 +22,20 @@ pub enum LinearSolverChoice {
     Iterative,
 }
 
-/// Engine-configured budgets, in bytes of the predicted factor.
+/// The engine's configuration of a solve: the budgets that pick its tier, and
+/// how the iterative one coarsens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SolvePolicy {
-    /// Auto picks Direct only when the factor fits in this many bytes.
+    /// Auto picks Direct only when the predicted factor fits in this many
+    /// bytes.
     pub auto_direct_budget: u64,
     /// An explicit Direct request fails when the factor exceeds this.
     pub direct_ceiling: u64,
     /// Auto picks Direct only when the predicted factorisation flops fit
-    /// in this; `None` leaves the work term off.
+    /// in this; `None` leaves the work term off. The default's calibration is
+    /// PRD §3 P8.
     pub auto_direct_work_budget: Option<f64>,
+    pub amg: AmgParams,
 }
 
 impl Default for SolvePolicy {
@@ -35,7 +43,53 @@ impl Default for SolvePolicy {
         Self {
             auto_direct_budget: 2 * GIB,
             direct_ceiling: 8 * GIB,
-            auto_direct_work_budget: None,
+            auto_direct_work_budget: Some(AUTO_DIRECT_WORK_BUDGET),
+            amg: AmgParams::default(),
+        }
+    }
+}
+
+impl SolvePolicy {
+    /// The default policy, but the AMG hierarchy coarsens to at most
+    /// `coarse_max` DOFs.
+    ///
+    /// This is for driving the iterative tier on a small model: one of at most
+    /// the default [`AmgParams::coarse_max`] DOFs is a single factored level,
+    /// so the tier solves it directly, in one iteration.
+    pub fn coarsening_to(coarse_max: usize) -> Self {
+        Self {
+            amg: AmgParams {
+                coarse_max,
+                ..AmgParams::default()
+            },
+            ..Self::default()
+        }
+    }
+}
+
+/// How the AMG tier coarsens. Its defaults are the measured configuration of
+/// PRD §3 P3.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AmgParams {
+    /// Two blocks are strongly coupled when the Frobenius norm of their
+    /// coupling reaches this fraction of the geometric mean of their own.
+    pub theta: f64,
+    /// A level of at most this many DOFs is the coarsest, and is factored.
+    pub coarse_max: usize,
+    /// The level with this number, counting from 1, is the coarsest.
+    pub max_levels: u8,
+    /// A level whose coarse level would keep more than this fraction of its
+    /// DOFs is the coarsest: clamped DOFs never coarsen.
+    pub stall_ratio: f64,
+}
+
+impl Default for AmgParams {
+    fn default() -> Self {
+        Self {
+            theta: 0.05,
+            coarse_max: 4000,
+            max_levels: 12,
+            stall_ratio: 0.9,
         }
     }
 }
@@ -53,7 +107,6 @@ pub struct FactorEstimate {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PreconditionerKind {
-    Jacobi,
     SmoothedAggregation,
 }
 

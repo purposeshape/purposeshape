@@ -1,6 +1,6 @@
-// The examples/fea_cantilever_smoke.ri cantilever (its CG solve needs about
-// 718 iterations at the default cg_tolerance) under ElasticOptions(max_iter:
-// 5000), for crates/reify-cli/tests/harness_cli_eval/cli_eval_fea_cg_cap.rs.
+// A 2 m cantilever of 5,082 DOFs (its CG solve needs about 19 iterations at
+// the default cg_tolerance) under ElasticOptions(max_iter: 5000), for
+// crates/reify-cli/tests/harness_cli_eval/cli_eval_fea_cg_cap.rs.
 // `reify eval` exits 0 and prints the converged result.
 module fea_cg_cap_sufficient
 
@@ -10,7 +10,7 @@ import std.si_units
 import std.solver.elastic
 
 structure FeaCgCapSufficient {
-    param length : Length = 1000mm
+    param length : Length = 2000mm
     param width  : Length = 100mm
     param height : Length = 100mm
 

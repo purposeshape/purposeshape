@@ -6031,12 +6031,9 @@ mod tests {
     /// sitting on the x_min face gets coordinate-selected into the Dirichlet
     /// clamp set even though it belongs to no element. `assemble_global_stiffness`
     /// sizes K at `3 * coords.len()`, so an orphan's row/column are entirely
-    /// zero. The CG solver's Jacobi preconditioner
-    /// (`reify_solver_elastic::solver::extract_diag_jacobi`) unconditionally
-    /// asserts a stored, non-zero diagonal at EVERY K row and panics
-    /// otherwise (documented in `solve_cg`'s `# Panics` section) — so restricting
-    /// only BC *selection* to tet-referenced nodes is not enough; the orphan
-    /// must never reach the solve mesh at all.
+    /// zero. `SpdSystem::new` rejects a K without a stored positive diagonal on
+    /// EVERY row — so restricting only BC *selection* to tet-referenced nodes
+    /// is not enough; the orphan must never reach the solve mesh at all.
     ///
     /// Fixture: a box tet `VolumeMesh` (`make_box_tet_volume_mesh`) with ONE
     /// extra vertex appended on the x_min face (`[0.0, 0.25, 0.25]`) that no
@@ -14137,9 +14134,20 @@ mod tests {
         }
     }
 
+    /// Installs a policy whose AMG hierarchy coarsens even the 84-DOF bar.
+    fn install_coarsening_policy() -> crate::solver_progress::SolveDispatchContextGuard {
+        use reify_solver_elastic::linear_solve::SolvePolicy;
+        crate::solver_progress::install_solve_dispatch_context(
+            None,
+            None,
+            SolvePolicy::coarsening_to(20),
+        )
+    }
+
     #[test]
     fn a_realized_mesh_seed_solve_fails_on_an_exhausted_cg_cap() {
         const DIMS: [f64; 3] = [1.0, 0.1, 0.1];
+        let _context = install_coarsening_policy();
         let outcome = run_adaptive_trampoline_outcome_on(
             DIMS,
             &[vm_read_handle(make_box_tet_volume_mesh(DIMS, [6, 1, 1]))],
@@ -14156,8 +14164,9 @@ mod tests {
     }
 
     /// The uniform adaptive lane's refined grid needs more CG iterations than
-    /// its seed (measured 718 vs 1,506 on this cantilever), so a cap between
-    /// the two passes the seed solve and fails the refined one.
+    /// its seed (measured 1 at 2,562 DOFs, where the multigrid preconditioner
+    /// is exact, vs 46 at 14,157), so a cap between the two passes the seed
+    /// solve and fails the refined one.
     #[test]
     fn the_uniform_adaptive_lane_fails_on_a_cg_cap_its_refined_solve_exhausts() {
         const DIMS: [f64; 3] = [1.0, 0.1, 0.1];
@@ -14186,6 +14195,7 @@ mod tests {
             eprintln!("skipping: libgmsh not available in this build");
             return;
         }
+        let _context = install_coarsening_policy();
         const DIMS: [f64; 3] = [1.0, 0.1, 0.1];
         let vm = make_box_tet_volume_mesh(DIMS, [6, 1, 1]);
         let run = |refinements, cap| {

@@ -477,12 +477,14 @@ fn six_element_value_inputs_structure_instance_routes_to_anisotropic_arm_and_com
 }
 
 /// task 8244: the 7-input `AsPrintedZones` call honours the options' CG cap.
-/// A 5-iteration cap cannot solve the two-zone cantilever, so the solve
-/// fails with one E_FEA_CG_CAP_EXHAUSTED Error naming `5/5`.
+/// A 5-iteration cap cannot solve the 2 m two-zone cantilever, whose 5,082
+/// DOFs the iterative tier coarsens, so the solve fails with one
+/// E_FEA_CG_CAP_EXHAUSTED Error naming `5/5`.
 #[test]
 fn heterogeneous_field_solve_fails_on_an_exhausted_cg_cap() {
+    const LENGTH: f64 = 2.0;
     let material = het_as_printed_field(
-        [0.0, 0.0, 0.0], [0.8, 0.1, 0.1],
+        [0.0, 0.0, 0.0], [LENGTH, 0.1, 0.1],
         [1.0, 0.0, 0.0],
         1.0, 0.04,
         1.0, 0.08,
@@ -500,7 +502,7 @@ fn heterogeneous_field_solve_fails_on_an_exhausted_cg_cap() {
     );
     let value_inputs = [
         material,
-        make_length_scalar(0.8),
+        make_length_scalar(LENGTH),
         make_length_scalar(0.1),
         make_length_scalar(0.1),
         make_point_load_list(1000.0),

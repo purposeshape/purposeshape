@@ -1220,7 +1220,7 @@ export interface FeaCaseChanged {
  * Consumer: `SolverProgressOverlay`.
  */
 export interface SolverProgress {
-  /** The solver at work: `"direct"`, `"jacobi-pcg"` or `"amg-pcg"`. */
+  /** The solver at work: `"direct"` or `"amg-pcg"`. */
   solver_kind: string;
   /** 1-based PCG iteration just completed; 0 on entering a solve phase. */
   iter: number;

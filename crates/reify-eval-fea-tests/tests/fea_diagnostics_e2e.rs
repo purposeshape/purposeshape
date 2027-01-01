@@ -314,7 +314,7 @@ fn check_cg_cap_fixture(source: &str) -> reify_eval::CheckResult {
     engine.check(&compiled)
 }
 
-/// The cantilever needs about 718 CG iterations; `max_iter: 50` on the
+/// The 2 m cantilever needs about 19 CG iterations; `max_iter: 5` on the
 /// iterative tier must fail the solve with one E_FEA_CG_CAP_EXHAUSTED Error, leave the
 /// result cell without an ElasticResult and the stress constraint undecided.
 #[test]
@@ -330,7 +330,7 @@ fn an_exhausted_cg_cap_fails_the_solve_and_leaves_its_constraint_undecided() {
         panic!("expected exactly one Error, got: {:#?}", check.diagnostics);
     };
     assert_eq!(error.code, Some(DiagnosticCode::FeaCgCapExhausted), "{error:#?}");
-    for needle in ["E_FEA_CG_CAP_EXHAUSTED", "50/50"] {
+    for needle in ["E_FEA_CG_CAP_EXHAUSTED", "5/5"] {
         assert!(
             error.message.contains(needle),
             "the cap Error must contain {needle:?}, got: {}",
@@ -361,7 +361,7 @@ fn an_exhausted_cg_cap_fails_the_solve_and_leaves_its_constraint_undecided() {
 }
 
 /// The same cantilever under `max_iter: 5000` converges within the cap on the
-/// iterative tier, spending more iterations than the exhausted fixture's 50.
+/// iterative tier, spending more iterations than the exhausted fixture's 5.
 /// The fixture names no tier, so the test adds it.
 #[test]
 fn a_sufficient_cg_cap_converges_within_it() {
@@ -392,8 +392,8 @@ fn a_sufficient_cg_cap_converges_within_it() {
     );
     match result.fields.get(&"iterations".to_string()) {
         Some(reify_ir::Value::Int(n)) => assert!(
-            50 < *n && *n <= 5000,
-            "iterations {n} must exceed the exhausted cap 50 and fit under 5000"
+            5 < *n && *n <= 5000,
+            "iterations {n} must exceed the exhausted cap 5 and fit under 5000"
         ),
         other => panic!("iterations must be an Int, got {other:?}"),
     }

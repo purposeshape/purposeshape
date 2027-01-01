@@ -30,7 +30,7 @@ fn eval_fails_an_exhausted_cg_cap_naming_it() {
         Some(1),
         "reify eval must exit 1\nstdout: {stdout}\nstderr: {stderr}"
     );
-    for needle in [MNEMONIC, "50/50"] {
+    for needle in [MNEMONIC, "5/5"] {
         assert!(
             stderr.contains(needle),
             "stderr must name {needle}\nstderr: {stderr}"

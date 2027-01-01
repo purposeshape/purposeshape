@@ -9,6 +9,7 @@ use reify_core::Severity;
 use reify_eval::cache::NodeId;
 use reify_eval::{CancellationHandle, SolverProgressSink, SolverProgressUpdate};
 use reify_ir::Freshness;
+use reify_solver_elastic::linear_solve::SolvePolicy;
 use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── fixture ───────────────────────────────────────────────────────────────────
@@ -37,15 +38,15 @@ impl SolverProgressSink for RecordingSolverProgressSink {
 // ── Test A: progress emit ─────────────────────────────────────────────────────
 
 /// Every `(solver_kind, iter, residual)` update the engine's sink receives
-/// while evaluating `source`, whose solve must raise no Error.
-fn recorded_updates(source: &str) -> Vec<(String, u32, f64)> {
+/// while evaluating `source` under `policy`, whose solve must raise no Error.
+fn recorded_updates(source: &str, policy: SolvePolicy) -> Vec<(String, u32, f64)> {
     let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let updates: Arc<Mutex<Vec<(String, u32, f64)>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::new(RecordingSolverProgressSink {
         updates: Arc::clone(&updates),
     });
 
-    let mut engine = make_simple_engine();
+    let mut engine = make_simple_engine().with_solve_policy(policy);
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     engine.set_solver_progress_sink(sink);
     let eval_result = engine.eval(&compiled);
@@ -69,23 +70,27 @@ fn recorded_updates(source: &str) -> Vec<(String, u32, f64)> {
 fn solver_progress_sink_receives_one_update_per_phase_of_a_direct_solve() {
     let phase_entry = ("direct".to_string(), 0, 1.0);
     assert_eq!(
-        recorded_updates(cantilever_source()),
+        recorded_updates(cantilever_source(), SolvePolicy::default()),
         vec![phase_entry; 4]
     );
 }
 
 /// On the iterative tier the sink receives the CG iterations of the smoke
-/// cantilever, throttled to a stride, between two phase entries (`iter` 0).
+/// cantilever, throttled to a stride, between phase entries (`iter` 0). The
+/// policy coarsens the 2,562-DOF beam.
 #[test]
 fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
     const OPTIONS: &str = "[mount], ElasticOptions()";
     assert_eq!(cantilever_source().matches(OPTIONS).count(), 1);
-    let recorded = recorded_updates(&cantilever_source().replace(
-        OPTIONS,
-        "[mount], ElasticOptions(linear_solver: LinearSolver.Iterative)",
-    ));
+    let recorded = recorded_updates(
+        &cantilever_source().replace(
+            OPTIONS,
+            "[mount], ElasticOptions(linear_solver: LinearSolver.Iterative)",
+        ),
+        SolvePolicy::coarsening_to(200),
+    );
     for (kind, iter, residual) in &recorded {
-        assert_eq!(kind.as_str(), "jacobi-pcg");
+        assert_eq!(kind.as_str(), "amg-pcg");
         assert!(
             residual.is_finite(),
             "iteration {iter}: residual {residual}"
@@ -99,9 +104,9 @@ fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
 
     let iters: Vec<u32> = recorded.iter().map(|u| u.1).collect();
 
-    // (a) Stride exercised: the 2562-DOF cantilever solve runs hundreds of CG
-    // iterations, so at least one stride emit must follow iter 1.  Failing
-    // here means the fixture shrank below one stride, making the cadence
+    // (a) Stride exercised: the coarsened 2562-DOF cantilever solve runs about
+    // 19 CG iterations, so at least one stride emit must follow iter 1.
+    // Failing here means the solve fits in one stride, making the cadence
     // check vacuous.
     assert!(
         iters.len() >= 2,

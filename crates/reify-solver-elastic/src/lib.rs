@@ -575,6 +575,7 @@ pub(crate) mod sparse_util;
 // for the Cholesky-symmetrized shift-invert Lanczos in `eigensolve`.
 pub mod split_cholesky;
 pub mod sweep;
+pub(crate) mod vector_kernels;
 pub mod volume_refine;
 pub mod warm_state;
 // Task 2997: A2 — a-posteriori adaptive refinement loop (Dörfler marking +

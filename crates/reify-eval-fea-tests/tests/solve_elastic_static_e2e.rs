@@ -1880,8 +1880,10 @@ fn gamma2_dimensioned_b1_fixture_solves_and_its_bare_respelling_is_refused() {
 
 // ── task 8244: ElasticOptions.cg_tolerance reaches the CG stop ──────────────
 
-/// The smoke cantilever's `(converged, iterations)` once solved with
-/// `options` in place of its `ElasticOptions()`.
+/// The `(converged, iterations)` of the smoke cantilever at twice its length,
+/// solved with `options` in place of its `ElasticOptions()`. At 2 m it has
+/// 5,082 DOFs; the 1 m beam's 2,562 are one factored level of the AMG
+/// hierarchy, which CG solves in one iteration at any tolerance.
 fn cantilever_cg_outcome(options: &str) -> (Value, i64) {
     const DEFAULT_OPTIONS_CALL: &str = "[tip_load], [mount], ElasticOptions()";
     let source = cantilever_source();
@@ -1894,6 +1896,9 @@ fn cantilever_cg_outcome(options: &str) -> (Value, i64) {
         DEFAULT_OPTIONS_CALL,
         &format!("[tip_load], [mount], {options}"),
     );
+    const LENGTH: &str = "param length : Length = 1000mm";
+    assert_eq!(source.matches(LENGTH).count(), 1, "one length to double");
+    let source = source.replace(LENGTH, "param length : Length = 2000mm");
     let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

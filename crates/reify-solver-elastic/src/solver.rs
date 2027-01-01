@@ -11,12 +11,17 @@
 //! bits at every thread count. Contract: PRD
 //! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C7.
 //!
-//! Here it rests on pairwise-tree reductions, whose shape depends only on the
-//! input length, and on vector updates in slot order.
+//! Here it rests on the pairwise-tree reductions of `vector_kernels` and on the
+//! slot-order vector updates of the crate's one CG loop (`linear_solve::pcg`),
+//! which [`solve_cg`] and its variants run with the Jacobi preconditioner.
 
+use core::ops::ControlFlow;
 use std::sync::Arc;
 
 use faer::sparse::SparseRowMat;
+
+use crate::linear_solve::pcg::{Jacobi, PcgEnd, PcgRun, pcg_loop};
+use crate::vector_kernels::norm2_squared;
 
 /// The execution mode of [`solve_cg`] and its variants. One mode is left, and
 /// #8381 will delete the enum. For the determinism contract see the
@@ -128,7 +133,7 @@ impl CgResult {
 ///
 /// Cooperative-cancellation primitive for the CG kernel. The callback returns
 /// `Continue` to allow the next iteration, or `Cancel` to stop the solve
-/// immediately. When `Cancel` is returned, `cg_loop` exits with
+/// immediately. When `Cancel` is returned, the solve ends with
 /// `iterations = iter_just_completed, converged = false`. The callback is
 /// **not** invoked again after it returns `Cancel`.
 ///
@@ -271,7 +276,7 @@ pub fn solve_cg_warm(
 ///   `residual_l2_norm` against their own tolerance before returning `Cancel`.
 ///
 /// The callback is **not** invoked after it returns `Cancel`, and is also not
-/// invoked when `cg_loop` exits early via the warm-start `‖r₀‖² < tol_sq`
+/// invoked when `pcg_loop` exits early via the warm-start `‖r₀‖² < tol_sq`
 /// check (returns `iterations = 0, converged = true` without entering the main
 /// loop).
 ///
@@ -300,17 +305,16 @@ pub fn solve_cg_with_progress(
 
 /// Shared implementation backing [`solve_cg_warm`] and [`solve_cg_with_progress`].
 ///
-/// Contains all contract checks, the zero-RHS short-circuit, Jacobi-preconditioner
-/// setup, and the call to [`cg_loop`]. The `progress` parameter is forwarded
-/// directly to `cg_loop`; callers pass `None` (no-op, no overhead) or `Some(cb)`
-/// (per-iteration callback). Public function signatures remain unchanged.
+/// Contains all contract checks, the Jacobi preconditioner's setup, the zero-RHS
+/// short-circuit, and the call to the crate's one CG loop
+/// ([`pcg_loop`]), whose per-iteration callback is `progress` when it is given.
 fn solve_cg_impl(
     k: &SparseRowMat<usize, f64>,
     f: &[f64],
     initial_guess: Option<&[f64]>,
     opts: CgSolverOptions,
     mode: SolverMode,
-    progress: Option<&mut dyn FnMut(usize, f64) -> CgIterationControl>,
+    mut progress: Option<&mut dyn FnMut(usize, f64) -> CgIterationControl>,
 ) -> CgResult {
     let SolverMode::Deterministic = mode;
 
@@ -353,8 +357,8 @@ fn solve_cg_impl(
 
     let n = f.len();
 
-    // --- Jacobi preconditioner: extract diagonal of K ---
-    let inv_diag = extract_diag_jacobi(k);
+    // Read before the zero-RHS return: a bad diagonal panics whatever `f` is.
+    let mut jacobi = Jacobi::new(k);
 
     // --- Special case: zero RHS ---
     // ‖f‖² == 0.0 ⟹ u = 0 is the exact solution to K·u = 0 (K SPD ⟹ trivial
@@ -372,395 +376,43 @@ fn solve_cg_impl(
             relative_residual: 0.0,
         };
     }
-    let tol_sq = opts.tolerance * opts.tolerance * f_norm_sq;
 
-    let (u, r) = build_initial_u_r(k, f, initial_guess);
-    let run = cg_loop(k, u, r, &inv_diag, tol_sq, opts.max_iter, progress);
-    run.into_cg_result(f_norm_sq)
-}
-
-/// Jacobi-preconditioned CG ending in a typed [`CgEnd`] rather than a panic or
-/// a bare `converged` flag: the `linear_solve` seam's interim iterative tier.
-///
-/// Requires `‖f‖ ≠ 0` (the seam owns the zero-RHS rule) and a stored
-/// non-zero diagonal on every row (`SpdSystem` guarantees it).
-pub(crate) fn jacobi_pcg_seq(
-    k: &SparseRowMat<usize, f64>,
-    f: &[f64],
-    initial_guess: Option<&[f64]>,
-    tolerance: f64,
-    max_iter: usize,
-    progress: &mut dyn FnMut(usize, f64) -> CgIterationControl,
-) -> CgRun {
-    let f_norm_sq = norm2_squared(f);
-    assert!(
-        f_norm_sq != 0.0,
-        "jacobi_pcg_seq: f must be non-zero; the caller owns the zero-RHS rule",
+    let mut on_iteration = |iter: usize, residual_norm: f64| match progress.as_mut() {
+        Some(progress) => match progress(iter, residual_norm) {
+            CgIterationControl::Continue => ControlFlow::Continue(()),
+            CgIterationControl::Cancel => ControlFlow::Break(()),
+        },
+        None => ControlFlow::Continue(()),
+    };
+    let run = pcg_loop(
+        k,
+        f,
+        initial_guess,
+        &mut jacobi,
+        opts.tolerance,
+        opts.max_iter,
+        &mut on_iteration,
     );
-    let inv_diag = extract_diag_jacobi(k);
-    let (u, r) = build_initial_u_r(k, f, initial_guess);
-    let tol_sq = tolerance * tolerance * f_norm_sq;
-    cg_loop(k, u, r, &inv_diag, tol_sq, max_iter, Some(progress))
+    cg_result(run, f_norm_sq)
 }
 
-/// Build the initial `(u, r)` pair for the CG iteration based on the
-/// optional initial guess.
-///
-/// - `None` branch: `u = vec![0.0; n]`, `r = f.to_vec()` — bit-identical to
-///   the pre-warm-start code path (no SpMV, no FP reordering).
-/// - `Some(u₀)` branch: `u = u₀.to_vec()`, `r = f − K·u₀` via one
-///   SpMV. Residual is computed via slot-order in-place
-///   subtraction (`r[i] -= ku[i]`) matching `cg_loop`'s r-update
-///   convention; residual is bit-exact to `f[i] - (K·u₀)[i]` per slot.
-fn build_initial_u_r(
-    k: &SparseRowMat<usize, f64>,
-    f: &[f64],
-    initial_guess: Option<&[f64]>,
-) -> (Vec<f64>, Vec<f64>) {
-    let n = f.len();
-    match initial_guess {
-        None => (vec![0.0_f64; n], f.to_vec()),
-        Some(u_0) => {
-            let u = u_0.to_vec();
-            // r = f − K·u₀ via slot-order in-place subtraction (matches cg_loop's
-            // r-update convention; preserves bit-equality with the prior collect form
-            // since each slot computes the same f[i] - ku[i] f64 op).
-            let mut ku = vec![0.0_f64; n];
-            spmv_seq(k, &u, &mut ku);
-            let mut r = f.to_vec();
-            for i in 0..n {
-                r[i] -= ku[i];
-            }
-            (u, r)
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Private helpers
-// ---------------------------------------------------------------------------
-
-/// Pairwise-tree summation over `len` terms via a generator closure,
-/// **without allocating an intermediate buffer**.
-///
-/// The tree shape is a deterministic function of `len` only: the same `len`
-/// always produces the same reduction order.
-///
-/// # Performance
-///
-/// The generator `get` is called through `&dyn Fn` exactly once per element
-/// regardless of recursion depth — recursion only threads `(start, len)`
-/// parameters, the same `&dyn Fn` reference is forwarded unchanged through the
-/// tree. `get` receives absolute indices into the caller's data via
-/// `start + offset`. For len ≤ 8, the result is a fully inlined expression
-/// with no recursion. This is significantly cheaper than allocating a
-/// `Vec<f64>` of `len` products for each call in the hot path.
-fn pairwise_tree_sum_fn(start: usize, len: usize, get: &dyn Fn(usize) -> f64) -> f64 {
-    match len {
-        0 => 0.0,
-        1 => get(start),
-        2 => get(start) + get(start + 1),
-        3 => get(start) + get(start + 1) + get(start + 2),
-        4 => (get(start) + get(start + 1)) + (get(start + 2) + get(start + 3)),
-        5 => (get(start) + get(start + 1)) + (get(start + 2) + get(start + 3)) + get(start + 4),
-        6 => {
-            (get(start) + get(start + 1) + get(start + 2))
-                + (get(start + 3) + get(start + 4) + get(start + 5))
-        }
-        7 => {
-            (get(start) + get(start + 1) + get(start + 2) + get(start + 3))
-                + (get(start + 4) + get(start + 5) + get(start + 6))
-        }
-        8 => {
-            (get(start) + get(start + 1) + get(start + 2) + get(start + 3))
-                + (get(start + 4) + get(start + 5) + get(start + 6) + get(start + 7))
-        }
-        _ => {
-            let mid = len / 2;
-            pairwise_tree_sum_fn(start, mid, get)
-                + pairwise_tree_sum_fn(start + mid, len - mid, get)
-        }
-    }
-}
-
-/// Dot product `a · b` using pairwise-tree summation, without allocation.
-///
-/// Asserts `a.len() == b.len()`.
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    assert_eq!(
-        a.len(),
-        b.len(),
-        "dot: len mismatch {} vs {}",
-        a.len(),
-        b.len()
-    );
-    pairwise_tree_sum_fn(0, a.len(), &|i| a[i] * b[i])
-}
-
-/// Squared Euclidean norm `‖v‖²` using pairwise-tree summation, without allocation.
-pub(crate) fn norm2_squared(v: &[f64]) -> f64 {
-    pairwise_tree_sum_fn(0, v.len(), &|i| v[i] * v[i])
-}
-
-/// Extract diagonal entries of `K` as a vector of inverse values `1/K[i][i]`.
-///
-/// Panics with a descriptive message naming the row index if any diagonal
-/// entry is absent or is `0.0`. Per the Task-2544 contract-explicitness
-/// convention: unconditional `assert!` so the contract is explicit in
-/// production code.
-fn extract_diag_jacobi(k: &SparseRowMat<usize, f64>) -> Vec<f64> {
-    let (sym, vals) = k.parts();
-    let row_ptr = sym.row_ptr();
-    let col_idx = sym.col_idx();
-    let n = sym.nrows();
-
-    let mut inv_diag = Vec::with_capacity(n);
-    for i in 0..n {
-        let start = row_ptr[i];
-        let end = row_ptr[i + 1];
-        let mut found = false;
-        for idx in start..end {
-            if col_idx[idx] == i {
-                let d = vals[idx];
-                assert!(
-                    d != 0.0,
-                    "Jacobi preconditioner: row {i} has a stored diagonal entry K[{i}][{i}] = 0.0; \
-                     the Jacobi preconditioner requires a non-zero diagonal at every row. \
-                     Check that K is assembled correctly and has no unconstrained rigid-body modes.",
-                );
-                inv_diag.push(1.0 / d);
-                found = true;
-                break;
-            }
-        }
-        assert!(
-            found,
-            "Jacobi preconditioner: row {i} has no stored diagonal entry K[{i}][{i}]; \
-             the Jacobi preconditioner requires a non-zero diagonal at every row. \
-             FEA-assembled K always has a diagonal entry per Task 2916; \
-             a missing diagonal indicates the input K is not FEA-assembled.",
-        );
-    }
-    inv_diag
-}
-
-/// Sequential CSR SpMV: `out[i] = Σ_j K[i,j] · p[j]`.
-///
-/// Uses [`pairwise_tree_sum_fn`] for each row's dot product to give
-/// O(log nnz_per_row) error growth and deterministic reduction order,
-/// **without allocating an intermediate buffer per row**.
-pub(crate) fn spmv_seq(k: &SparseRowMat<usize, f64>, p: &[f64], out: &mut [f64]) {
-    let (sym, vals) = k.parts();
-    let row_ptr = sym.row_ptr();
-    let col_idx = sym.col_idx();
-    let n = sym.nrows();
-
-    for i in 0..n {
-        let start = row_ptr[i];
-        let end = row_ptr[i + 1];
-        // No Vec allocation — pairwise_tree_sum_fn calls the generator directly.
-        out[i] = pairwise_tree_sum_fn(0, end - start, &|k| vals[start + k] * p[col_idx[start + k]]);
-    }
-}
-
-/// How a [`cg_loop`] run ended.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum CgEnd {
-    /// The recurrence residual met the tolerance (possibly before iterating).
-    Converged,
-    /// The progress callback returned [`CgIterationControl::Cancel`].
-    Cancelled,
-    /// `max_iter` iterations ran without converging.
-    CapReached,
-    /// `p·Kp = pkp` was not positive (or NaN) at 1-based `iteration`.
-    NonPositiveCurvature { iteration: usize, pkp: f64 },
-}
-
-/// The final iterate of a [`cg_loop`] run, the iterations it completed, how
-/// it ended, and its final recurrence residual `r·r`.
-#[derive(Debug)]
-pub(crate) struct CgRun {
-    pub(crate) u: Vec<f64>,
-    pub(crate) iterations: usize,
-    pub(crate) end: CgEnd,
-    pub(crate) r_norm_sq: f64,
-}
-
-impl CgRun {
-    /// The public `solve_cg*` result, its residual made relative to the
-    /// RHS's `‖f‖²`; a non-positive curvature panics, as those entry points
-    /// always have.
-    fn into_cg_result(self, f_norm_sq: f64) -> CgResult {
-        let converged = match self.end {
-            CgEnd::Converged => true,
-            CgEnd::Cancelled | CgEnd::CapReached => false,
-            CgEnd::NonPositiveCurvature { iteration, pkp } => panic!(
-                "CG: p·Kp = {pkp} ≤ 0 at iteration {}; K must be positive-definite \
-                 and p must be a non-zero direction. This indicates a degenerate system.",
-                iteration - 1,
-            ),
-        };
-        CgResult {
-            u: Arc::new(self.u),
-            iterations: self.iterations,
-            converged,
-            relative_residual: (self.r_norm_sq / f_norm_sq).sqrt(),
-        }
-    }
-}
-
-/// Core Jacobi-preconditioned CG iteration.
-///
-/// # Arguments
-///
-/// - `u` — initial iterate (consumed and returned in `CgRun.u`); cold
-///   start passes `vec![0.0; n]`, warm start passes `u₀.to_vec()`.
-/// - `r` — initial residual `f − K·u`; cold start passes `f.to_vec()`,
-///   warm start passes `f − K·u₀` (see [`build_initial_u_r`]).
-/// - `inv_diag` — `1/K[i][i]` Jacobi preconditioner.
-///
-/// # Early-exit (warm-start `u₀ ≈ u_exact`)
-///
-/// Before the main iteration loop, checks if `‖r‖² < tol_sq`. If so, returns
-/// `iterations = 0, converged = true` immediately — symmetric with
-/// [`solve_cg_impl`]'s `f_norm_sq == 0.0` short-circuit, and avoids the
-/// `0/0` from `α = rz / pkp` when `rz ≈ 0, pkp ≈ 0`. Pinned by
-/// `warm_start_at_exact_solution_returns_in_zero_iterations`.
-fn cg_loop(
-    k: &SparseRowMat<usize, f64>,
-    mut u: Vec<f64>,
-    mut r: Vec<f64>,
-    inv_diag: &[f64],
-    tol_sq: f64,
-    max_iter: usize,
-    mut progress: Option<&mut dyn FnMut(usize, f64) -> CgIterationControl>,
-) -> CgRun {
-    let n = u.len();
-    // Early-exit (warm-start `u₀ ≈ u_exact`): if the seeded residual already
-    // meets the convergence threshold, return without iterating. Symmetric
-    // with solve_cg_impl's f_norm_sq == 0.0 short-circuit; avoids
-    // 0/0 in α = rz / pkp when rz ≈ 0. Pinned by
-    // `warm_start_at_exact_solution_returns_in_zero_iterations`.
-    //
-    // Two residual notions: this check uses the *recomputed true residual*
-    // `r₀ = f − K·u₀` from build_initial_u_r, while the in-loop convergence
-    // check at the bottom of the iteration uses the *maintained residual*
-    // (updated incrementally as `r ← r − α·Kp` each iteration). The two
-    // drift apart over many iterations due to floating-point round-off.
-    // Consequence: a warm-start where `u₀` came from a long cold solve on
-    // a large/ill-conditioned system may have `‖f − K·u₀‖² > tol_sq` even
-    // though the cold-solve maintained residual was below tol_sq at
-    // convergence. That is acceptable — the loop simply does a few more
-    // iterations to re-tighten the maintained residual. Future readers
-    // should NOT "fix" this apparent inconsistency: it reflects the real
-    // numerical state of the system at u₀, not a bug.
-    let mut r_norm_sq = norm2_squared(&r);
-    if r_norm_sq < tol_sq {
-        return CgRun {
-            u,
-            iterations: 0,
-            end: CgEnd::Converged,
-            r_norm_sq,
-        };
-    }
-
-    // Allocate scratch vectors. All axpy ops iterate slot 0 → n−1 in slice order.
-    // z₀ = M⁻¹ r₀
-    let mut z: Vec<f64> = r
-        .iter()
-        .zip(inv_diag.iter())
-        .map(|(ri, di)| ri * di)
-        .collect();
-    // p₀ = z₀
-    let mut p: Vec<f64> = z.clone();
-    // rz = r₀ · z₀
-    let mut rz = dot(&r, &z);
-
-    let mut kp = vec![0.0_f64; n];
-
-    for iter in 0..max_iter {
-        // Kp = K · p_k
-        spmv_seq(k, &p, &mut kp);
-
-        // α = (r_k · z_k) / (p_k · Kp)
-        let pkp = dot(&p, &kp);
-        if pkp <= 0.0 || pkp.is_nan() {
-            return CgRun {
-                u,
-                iterations: iter,
-                end: CgEnd::NonPositiveCurvature {
-                    iteration: iter + 1,
-                    pkp,
-                },
-                r_norm_sq,
-            };
-        }
-        let alpha = rz / pkp;
-
-        // u_{k+1} = u_k + α p_k
-        for i in 0..n {
-            u[i] += alpha * p[i];
-        }
-        // r_{k+1} = r_k − α Kp
-        for i in 0..n {
-            r[i] -= alpha * kp[i];
-        }
-
-        // Convergence check: ‖r_{k+1}‖² < tol² · ‖f‖²
-        r_norm_sq = norm2_squared(&r);
-
-        // Per-iteration progress callback: fires post-residual-norm-update,
-        // before the convergence branch, so the converging iteration is always
-        // included in the callback sequence (observed.len() == result.iterations).
-        // The L2 norm (not squared) is emitted — callers display/log residuals
-        // in L2-norm units; doing the sqrt here avoids repeated sqrt at N consumers.
-        //
-        // Cooperative-cancellation contract (PRD §11 Q2 / compute-node-contract §2):
-        // if the callback returns Cancel, exit immediately with
-        // `iterations = iter + 1, converged = false`. The callback is NOT invoked
-        // again after it returns Cancel; no further z/β/p updates are computed.
-        if let Some(ref mut cb) = progress
-            && cb(iter + 1, r_norm_sq.sqrt()) == CgIterationControl::Cancel
-        {
-            return CgRun {
-                u,
-                iterations: iter + 1,
-                end: CgEnd::Cancelled,
-                r_norm_sq,
-            };
-        }
-
-        if r_norm_sq < tol_sq {
-            return CgRun {
-                u,
-                iterations: iter + 1,
-                end: CgEnd::Converged,
-                r_norm_sq,
-            };
-        }
-
-        // z_{k+1} = M⁻¹ r_{k+1}  (sequential — 1 mul per slot, no reduction)
-        for i in 0..n {
-            z[i] = r[i] * inv_diag[i];
-        }
-
-        // β = (r_{k+1} · z_{k+1}) / (r_k · z_k)
-        let rz_new = dot(&r, &z);
-        let beta = rz_new / rz;
-        rz = rz_new;
-
-        // p_{k+1} = z_{k+1} + β p_k
-        for i in 0..n {
-            p[i] = z[i] + beta * p[i];
-        }
-    }
-
-    // Cap-out without convergence.
-    CgRun {
-        u,
-        iterations: max_iter,
-        end: CgEnd::CapReached,
-        r_norm_sq,
+/// The `solve_cg*` result of `run`, its residual made relative to the RHS's
+/// `‖f‖²`; a non-positive curvature panics, as those entry points always have.
+fn cg_result(run: PcgRun, f_norm_sq: f64) -> CgResult {
+    let converged = match run.end {
+        PcgEnd::Converged => true,
+        PcgEnd::Cancelled | PcgEnd::CapReached => false,
+        PcgEnd::NonPositiveCurvature { iteration, pkp } => panic!(
+            "CG: p·Kp = {pkp} ≤ 0 at iteration {}; K must be positive-definite \
+             and p must be a non-zero direction. This indicates a degenerate system.",
+            iteration - 1,
+        ),
+    };
+    CgResult {
+        u: Arc::new(run.u),
+        iterations: run.iterations,
+        converged,
+        relative_residual: (run.r_norm_sq / f_norm_sq).sqrt(),
     }
 }
 
@@ -771,9 +423,10 @@ mod tests {
     use std::ops::ControlFlow;
 
     use super::{
-        CgIterationControl, CgSolverOptions, SolverMode, build_initial_u_r, norm2_squared,
-        pairwise_tree_sum_fn, solve_cg, solve_cg_warm, solve_cg_with_progress, spmv_seq,
+        CgIterationControl, CgSolverOptions, SolverMode, norm2_squared, solve_cg, solve_cg_warm,
+        solve_cg_with_progress,
     };
+    use crate::vector_kernels::spmv_seq;
     use faer::sparse::{SparseRowMat, Triplet};
 
     /// Build a tiny 1×1 identity sparse matrix for contract-panic tests.
@@ -1310,6 +963,28 @@ mod tests {
         let _ = solve_cg(&k, &f, opts, SolverMode::Deterministic);
     }
 
+    /// The diagonal is read before the zero-RHS return: a zero RHS does not hide
+    /// a stored zero on it.
+    #[test]
+    #[should_panic(expected = "row 1 has a stored diagonal entry K[1][1] = 0.0")]
+    fn a_zero_diagonal_panics_even_for_a_zero_rhs() {
+        let k = SparseRowMat::try_new_from_triplets(
+            2,
+            2,
+            &[
+                Triplet::new(0_usize, 0_usize, 1.0_f64),
+                Triplet::new(1_usize, 1_usize, 0.0_f64),
+            ],
+        )
+        .unwrap();
+        let _ = solve_cg(
+            &k,
+            &[0.0, 0.0],
+            CgSolverOptions::default(),
+            SolverMode::Deterministic,
+        );
+    }
+
     // -----------------------------------------------------------------------
     // Step-11: deterministic back-to-back bit-stability
     // -----------------------------------------------------------------------
@@ -1625,127 +1300,6 @@ mod tests {
         }
     }
 
-    /// Pins the `build_initial_u_r` `Some` branch: asserts that the returned
-    /// residual `r` equals `f − K·u₀` to bit precision, verified against a
-    /// hand-computed oracle.  K = [[4,1],[1,3]], u₀ = [0.5, 0.25],
-    /// f = [1.0, 2.0] → K·u₀ = [2.25, 1.25] → r = [−1.25, 0.75].
-    /// Using literal expected values (not spmv_seq-derived) makes this a true
-    /// contract pin rather than a self-equality check.
-    #[test]
-    fn build_initial_u_r_some_branch_residual_equals_f_minus_k_u0() {
-        // 2×2 SPD fixture: K = [[4.0, 1.0], [1.0, 3.0]].
-        let k = SparseRowMat::try_new_from_triplets(
-            2,
-            2,
-            &[
-                Triplet::new(0_usize, 0_usize, 4.0_f64),
-                Triplet::new(0_usize, 1_usize, 1.0_f64),
-                Triplet::new(1_usize, 0_usize, 1.0_f64),
-                Triplet::new(1_usize, 1_usize, 3.0_f64),
-            ],
-        )
-        .unwrap();
-        let u_0 = [0.5_f64, 0.25];
-        let f = [1.0_f64, 2.0];
-
-        // K·u₀ = [4·0.5+1·0.25, 1·0.5+3·0.25] = [2.25, 1.25]
-        // r = f − K·u₀ = [1.0−2.25, 2.0−1.25] = [−1.25, 0.75]
-        let expected_r = [-1.25_f64, 0.75_f64];
-
-        // Call the helper under test.
-        let (u, r) = build_initial_u_r(&k, &f, Some(&u_0));
-
-        // u must be a copy of u₀.
-        assert_eq!(u.len(), 2, "u.len() must equal 2");
-        for i in 0..2 {
-            assert_eq!(
-                u[i].to_bits(),
-                u_0[i].to_bits(),
-                "u[{i}] = {} ≠ u_0[{i}] = {}",
-                u[i],
-                u_0[i],
-            );
-        }
-
-        // r must equal f − K·u₀ to bit precision, verified against literal oracle.
-        assert_eq!(r.len(), 2, "r.len() must equal 2");
-        for i in 0..2 {
-            assert_eq!(
-                r[i].to_bits(),
-                expected_r[i].to_bits(),
-                "r[{i}] = {} ≠ expected_r[{i}] = {}",
-                r[i],
-                expected_r[i],
-            );
-        }
-    }
-
-    /// Pins the `pairwise_tree_sum_fn(start, len, get)` signature contract:
-    /// exercises every base-case arm with start=0, the start>0 offset path,
-    /// and a recursion-triggering len>8 with both start=0 and start>0.
-    /// A tree-shape bit-pin asserts that len=12 (mid=6) produces bits matching
-    /// `((xs[0]+xs[1]+xs[2]) + (xs[3]+xs[4]+xs[5])) + ((xs[6]+xs[7]+xs[8]) + (xs[9]+xs[10]+xs[11]))`,
-    /// confirming the mid=6 split and base-case-6 arithmetic order.
-    #[test]
-    fn pairwise_tree_sum_fn_with_start_offset_pins_contract() {
-        // Empty case.
-        assert_eq!(pairwise_tree_sum_fn(0, 0, &|_| 0.0), 0.0);
-
-        // Singleton.
-        assert_eq!(pairwise_tree_sum_fn(0, 1, &|i| (i as f64) + 1.0), 1.0);
-
-        // Lengths 2..=8, start=0: get(i) = i+1, so sum = 1+2+…+n = n*(n+1)/2.
-        // Exercises every base-case arm (len 2, 3, 4, 5, 6, 7, 8).
-        for n in 2..=8_usize {
-            let expected = (n * (n + 1) / 2) as f64;
-            let actual = pairwise_tree_sum_fn(0, n, &|i| (i as f64) + 1.0);
-            assert_eq!(
-                actual, expected,
-                "start=0, len={n}: expected {expected}, got {actual}"
-            );
-        }
-
-        // start > 0: pairwise_tree_sum_fn(2, 3, get) gives get(2)+get(3)+get(4)
-        //            = 3.0 + 4.0 + 5.0 = 12.0 (using get(i) = i+1).
-        assert_eq!(pairwise_tree_sum_fn(2, 3, &|i| (i as f64) + 1.0), 12.0);
-
-        // len > 8, start=0: sum 1..=16 = 16*17/2 = 136.
-        assert_eq!(pairwise_tree_sum_fn(0, 16, &|i| (i + 1) as f64), 136.0);
-
-        // len > 8, start > 0: pairwise_tree_sum_fn(5, 16, get) gives sum 6..=21
-        //   = (6+21)*16/2 = 216.
-        assert_eq!(pairwise_tree_sum_fn(5, 16, &|i| (i + 1) as f64), 216.0);
-
-        // Tree-shape bit-pin: len=12 → mid=6, so two base-case-6 arms fire.
-        // Prime reciprocals are not exact in f64, so different addition groupings
-        // produce different bit patterns — a left-fold or a reordered split would
-        // fail this check. expected_bits mirrors the exact pairwise-tree expansion:
-        //   ((xs[0]+xs[1]+xs[2]) + (xs[3]+xs[4]+xs[5]))
-        //   + ((xs[6]+xs[7]+xs[8]) + (xs[9]+xs[10]+xs[11]))
-        let xs: [f64; 12] = [
-            1.0_f64 / 3.0,
-            1.0_f64 / 7.0,
-            1.0_f64 / 11.0,
-            1.0_f64 / 13.0,
-            1.0_f64 / 17.0,
-            1.0_f64 / 19.0,
-            1.0_f64 / 23.0,
-            1.0_f64 / 29.0,
-            1.0_f64 / 31.0,
-            1.0_f64 / 37.0,
-            1.0_f64 / 41.0,
-            1.0_f64 / 43.0,
-        ];
-        let expected_bits = (((xs[0] + xs[1] + xs[2]) + (xs[3] + xs[4] + xs[5]))
-            + ((xs[6] + xs[7] + xs[8]) + (xs[9] + xs[10] + xs[11])))
-            .to_bits();
-        assert_eq!(
-            pairwise_tree_sum_fn(0, 12, &|i| xs[i]).to_bits(),
-            expected_bits,
-            "tree-shape pin: mid=6 split must produce bits matching explicit pairwise grouping"
-        );
-    }
-
     // -----------------------------------------------------------------------
     // GR-016 ζ step-1/3: solve_cg_with_progress callback tests
     // -----------------------------------------------------------------------
@@ -1828,7 +1382,7 @@ mod tests {
     /// The fan-mesh with a single-entry RHS converges in exactly 1 CG iteration
     /// (α=1 exactly drives r₁ → 0, as documented by the esc-3543-111 analysis
     /// in `solve_cg_with_progress_fires_callback_per_iteration_and_converges`).
-    /// We cancel at `iter == 1`: the Cancel check in `cg_loop` runs BEFORE the
+    /// We cancel at `iter == 1`: the Cancel check in `pcg_loop` runs BEFORE the
     /// convergence check, so the convergence check is never reached and the
     /// solver returns `converged = false` rather than `converged = true`.
     ///
@@ -1840,7 +1394,7 @@ mod tests {
     /// (b) `result.iterations == 1`     — one iteration executed.
     /// (c) callback invoked exactly once — no re-entry after Cancel.
     ///
-    /// This test is RED against step-2's implementation because `cg_loop`
+    /// This test is RED against step-2's implementation because `pcg_loop`
     /// ignores the Cancel return value in that step; step-4 adds the
     /// cooperative-cancellation branch (Cancel check before convergence check).
     #[test]
@@ -1874,7 +1428,7 @@ mod tests {
         );
 
         // (a) Cancel is not convergence — the convergence path is unreachable
-        // once cg_loop checks Cancel before the convergence branch.
+        // once pcg_loop checks Cancel before the convergence branch.
         // Against step-2 the solver ignores Cancel and returns converged=true
         // (the residual satisfies tolerance at iter=1). → RED.
         assert!(

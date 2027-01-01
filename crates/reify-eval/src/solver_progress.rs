@@ -23,7 +23,7 @@ use crate::graph::CancellationHandle;
 /// Progress of the elastic-static linear solve: one update on entering each
 /// solve phase, and one per reported PCG iteration.
 pub struct SolverProgressUpdate {
-    /// The solver at work: `"direct"`, `"jacobi-pcg"` or `"amg-pcg"`.
+    /// The solver at work: `"direct"` or `"amg-pcg"`.
     pub solver_kind: &'static str,
     /// The 1-based PCG iteration, or 0 on a phase-entry update.
     pub iter: u32,
@@ -195,7 +195,7 @@ mod tests {
 
             // Sink is reachable: emit an update via the snapshot.
             got_sink.unwrap().on_iteration(&SolverProgressUpdate {
-                solver_kind: "jacobi-pcg",
+                solver_kind: "amg-pcg",
                 iter: 1,
                 residual: 0.5,
             });

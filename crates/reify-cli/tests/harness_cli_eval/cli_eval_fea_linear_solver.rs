@@ -147,7 +147,7 @@ fn an_iterative_request_runs_conjugate_gradients() {
     assert!(iterations >= 1);
 
     let line = strategy_line(&stderr);
-    for needle in ["linear solve: jacobi-pcg", "requested"] {
+    for needle in ["linear solve: amg-pcg", "requested"] {
         assert!(line.contains(needle), "{needle}: {line}");
     }
 }
@@ -163,7 +163,7 @@ fn load_cases_on_one_system_share_its_factor_and_change_no_bit() {
     assert!(!a.contains("reused"), "{a}");
     assert!(b.contains("linear solve: direct"), "{b}");
     assert!(b.contains("factor reused (case A)"), "{b}");
-    assert!(c.contains("linear solve: jacobi-pcg"), "{c}");
+    assert!(c.contains("linear solve: amg-pcg"), "{c}");
     assert!(c.contains("requested"), "{c}");
     assert!(!c.contains("reused"), "{c}");
 

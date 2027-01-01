@@ -7,7 +7,8 @@
 //!   the probe can force faer's symbolic variant or fail a reservation.
 //! - `SpdSolver` sessions on both tiers: the tier decision, the lazy factor,
 //!   the zero-RHS rule, the true residual on every tier, typed stops instead
-//!   of panics, phases and cooperative cancel, and agreement of the tiers.
+//!   of panics, and phases and cooperative cancel. That the tiers agree is in
+//!   `linear_solve_amg.rs`.
 //! - What a caller that keeps sessions reads: a system's content hash, whether
 //!   a session has built its factor, and the bytes it holds.
 //! - `CachedFactor`: a factor carried from one evaluation to the next, which
@@ -20,9 +21,7 @@
 //! No row asserts a wall-clock time or a committed bit pattern; bit equality
 //! is compared within one run.
 
-use std::num::NonZeroUsize;
-use std::ops::ControlFlow;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use faer::sparse::linalg::cholesky::{
     CholeskySymbolicParams, SymbolicCholeskyRaw, factorize_symbolic_cholesky,
@@ -36,18 +35,21 @@ use reify_solver_elastic::linear_solve::fault_injection::{
 };
 use reify_solver_elastic::linear_solve::{
     CachedFactor, FactorEstimate, FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind,
-    Solution, SolveControl, SolveEvent, SolveFailure, SolveLimits, SolvePhase, SolvePolicy,
-    SolveStop, SpdSolver, SpdSystem, Strategy, StrategyDecision, StrategyReason,
+    SolveEvent, SolveFailure, SolveLimits, SolvePhase, SolvePolicy, SolveStop, SpdSolver,
+    SpdSystem, Strategy, StrategyDecision, StrategyReason,
 };
 use reify_solver_elastic::split_cholesky::SplitCholesky;
-use reify_solver_elastic::{
-    AssemblyElement, ElementOrder, ElementStiffness, IsotropicElastic,
-    apply_dirichlet_row_elimination, assemble_stiffness, element_stiffness, never_cancel,
-};
 
 #[path = "common/fea_harness.rs"]
 mod fea_harness;
-use fea_harness::{bits, box_p1_mesh, dedup_bcs, dirichlet_fix_face, end_face_nodes};
+use fea_harness::bits;
+#[path = "common/linear_solve_fixtures.rs"]
+mod linear_solve_fixtures;
+use linear_solve_fixtures::{
+    BT4_A, BT4_B, BT4_N, LIMITS, Problem, build_cantilever, calls, cantilever, indefinite_block,
+    nodal_system, prepare, prepared, quiet, recorded, scalar_dofs, scattered_rhs, solve, system,
+    unit_pair,
+};
 #[path = "common/spd_fixtures.rs"]
 mod spd_fixtures;
 use spd_fixtures::{
@@ -226,85 +228,9 @@ fn probe_sees_only_its_own_thread_and_only_while_installed() {
 // Session fixtures.
 // ---------------------------------------------------------------------------
 
-const LIMITS: SolveLimits = SolveLimits {
-    tolerance: 1e-6,
-    max_iter: 10_000,
-};
-
 const GIB: u64 = 1024 * 1024 * 1024;
 
-const JACOBI: Strategy = Strategy::Pcg(PreconditionerKind::Jacobi);
-
-/// F1: the engine's smoke cantilever after boundary conditions — a
-/// 1.0×0.1×0.1 m steel beam on a 60×1×6 Kuhn-split hex grid, the x=0 face
-/// clamped and −1000 N in z spread equally over the x=L face. 2,562 DOF.
-fn build_cantilever() -> (SparseRowMat<usize, f64>, Vec<f64>) {
-    const L: f64 = 1.0;
-    const NX: usize = 60;
-    let steel = IsotropicElastic {
-        youngs_modulus: 205e9,
-        poisson_ratio: 0.29,
-    };
-    let (nodes, conns) = box_p1_mesh(L, 0.1, 0.1, NX, 1, 6);
-    let stiffness: Vec<ElementStiffness> = conns
-        .iter()
-        .map(|conn| element_stiffness(ElementOrder::P1, &conn.map(|i| nodes[i]), &steel))
-        .collect();
-    let elements: Vec<AssemblyElement<'_>> = conns
-        .iter()
-        .zip(&stiffness)
-        .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn.as_slice(), k_e))
-        .collect();
-    let ControlFlow::Continue(mut k) =
-        assemble_stiffness(nodes.len(), &elements, NonZeroUsize::MIN, &mut never_cancel);
-
-    let tol = 0.5 * L / NX as f64;
-    let mut clamp = dirichlet_fix_face(&nodes, 0, 0.0, tol);
-    dedup_bcs(&mut clamp);
-    let tip = end_face_nodes(&nodes, L, tol);
-    let mut f = vec![0.0; 3 * nodes.len()];
-    for &n in &tip {
-        f[3 * n + 2] -= 1000.0 / tip.len() as f64;
-    }
-    apply_dirichlet_row_elimination(&mut k, &mut f, &clamp);
-    (k, f)
-}
-
-fn cantilever() -> (Arc<SpdSystem>, Vec<f64>) {
-    static F1: OnceLock<(SparseRowMat<usize, f64>, Vec<f64>)> = OnceLock::new();
-    let (k, f) = F1.get_or_init(build_cantilever);
-    let system = system(k.clone());
-    assert_eq!(
-        system.n_dofs(),
-        2562,
-        "F1 is the 2,562-DOF smoke cantilever"
-    );
-    (system, f.clone())
-}
-
-/// F2 (BT4): the identity with the indefinite block `[[1,2],[2,1]]` at
-/// `(BT4_A, BT4_B)` — its pivots are 1 then 1 − 2·2 = −3 — plus the SPD pair
-/// `[[4,1],[1,4]]` at `BT4_SPD_PAIR`. With the indefinite block alone faer's
-/// postordered AMD leaves the later block DOF at its own position, where a
-/// swapped permutation direction would name the same DOF; the SPD pair
-/// straddles the block and shifts it.
-const BT4_N: usize = 12;
-const BT4_A: usize = 3;
-const BT4_B: usize = 7;
-const BT4_SPD_PAIR: (usize, usize) = (1, 10);
-
-fn indefinite_block() -> SparseRowMat<usize, f64> {
-    let (c, d) = BT4_SPD_PAIR;
-    let mut trips: Vec<Triplet<usize, usize, f64>> = (0..BT4_N)
-        .map(|i| Triplet::new(i, i, if i == c || i == d { 4.0 } else { 1.0 }))
-        .collect();
-    for (i, j, value) in [(BT4_A, BT4_B, 2.0), (c, d, 1.0)] {
-        trips.push(Triplet::new(i, j, value));
-        trips.push(Triplet::new(j, i, value));
-    }
-    SparseRowMat::try_new_from_triplets(BT4_N, BT4_N, &trips).unwrap()
-}
+const AMG: Strategy = Strategy::Pcg(PreconditionerKind::SmoothedAggregation);
 
 /// F3: the `supernodal_banded` shape (eigenvalues in [389, 411], κ ≤ 1.06)
 /// with every strict-upper entry replaced by `f64::next_up` of itself, so
@@ -332,69 +258,6 @@ fn dense8() -> SparseRowMat<usize, f64> {
         .flat_map(|i| (0..8).map(move |j| Triplet::new(i, j, if i == j { 9.0 } else { 1.0 })))
         .collect();
     SparseRowMat::try_new_from_triplets(8, 8, &trips).unwrap()
-}
-
-fn system(k: SparseRowMat<usize, f64>) -> Arc<SpdSystem> {
-    Arc::new(SpdSystem::new(k).expect("fixture is a valid SpdSystem"))
-}
-
-/// A deterministic RHS with no structure a solver could accidentally respect.
-fn scattered_rhs(n: usize) -> Vec<f64> {
-    (0..n)
-        .map(|i| ((i * 7919) % 101) as f64 / 101.0 - 0.5)
-        .collect()
-}
-
-fn unit_pair(n: usize, a: usize, b: usize, sign_b: f64) -> Vec<f64> {
-    let mut rhs = vec![0.0; n];
-    rhs[a] = 1.0;
-    rhs[b] = sign_b;
-    rhs
-}
-
-/// Runs `body` under a control that records every event and returns
-/// `Break(())` on the first event `stop` matches.
-fn recorded<R>(
-    stop: impl Fn(&SolveEvent) -> bool,
-    body: impl FnOnce(&mut SolveControl<'_>) -> R,
-) -> (R, Vec<SolveEvent>) {
-    let mut events = Vec::new();
-    let mut on_event = |event: &SolveEvent| {
-        events.push(*event);
-        if stop(event) {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    };
-    let result = body(&mut SolveControl::new(&mut on_event));
-    (result, events)
-}
-
-fn quiet<R>(body: impl FnOnce(&mut SolveControl<'_>) -> R) -> R {
-    recorded(|_| false, body).0
-}
-
-fn prepare(
-    system: &Arc<SpdSystem>,
-    choice: LinearSolverChoice,
-    policy: &SolvePolicy,
-) -> Result<SpdSolver, SolveStop> {
-    quiet(|ctl| SpdSolver::prepare(Arc::clone(system), choice, policy, ctl))
-}
-
-fn prepared(system: &Arc<SpdSystem>, choice: LinearSolverChoice) -> SpdSolver {
-    prepare(system, choice, &SolvePolicy::default())
-        .unwrap_or_else(|stop| panic!("{choice:?} prepare: {stop}"))
-}
-
-fn solve(
-    solver: &mut SpdSolver,
-    rhs: &[f64],
-    limits: SolveLimits,
-    warm: Option<&[f64]>,
-) -> Result<Solution, SolveStop> {
-    quiet(|ctl| solver.solve(rhs, limits, warm, ctl))
 }
 
 /// F1's predicted factor bytes, read from Auto's decision under the default
@@ -490,7 +353,7 @@ fn bt2_auto_compares_the_factor_bytes_with_the_budget() {
     assert_eq!(
         *over.decision(),
         StrategyDecision {
-            strategy: JACOBI,
+            strategy: AMG,
             reason: StrategyReason::AutoOverBudget {
                 predicted_bytes: fb,
                 budget: fb - 1
@@ -717,7 +580,10 @@ fn triplets(k: &SparseRowMat<usize, f64>) -> Vec<Triplet<usize, usize, f64>> {
 
 #[test]
 fn equal_matrices_built_apart_have_equal_content_hashes() {
-    let cantilever = || system(build_cantilever().0);
+    let cantilever = || {
+        let Problem { k, nodes, .. } = build_cantilever();
+        nodal_system(k, nodes)
+    };
     assert_eq!(cantilever().content_hash(), cantilever().content_hash());
     let line = || system(tridiagonal(80));
     assert_eq!(line().content_hash(), line().content_hash());
@@ -770,6 +636,18 @@ fn the_pattern_hash_reads_the_stored_positions_and_no_value() {
 }
 
 #[test]
+fn a_moved_node_changes_the_content_hash_and_not_the_pattern_hash() {
+    let n = 80;
+    let on = |dofs| SpdSystem::new(tridiagonal(n), dofs).expect("a valid system");
+    let original = on(scalar_dofs(n));
+    let mut dofs = scalar_dofs(n);
+    dofs.node_coords[40][2] = 0.5;
+    let moved = on(dofs);
+    assert_ne!(moved.content_hash(), original.content_hash());
+    assert_eq!(moved.pattern_hash(), original.pattern_hash());
+}
+
+#[test]
 fn has_factor_turns_true_with_the_first_direct_solve_that_factors() {
     let (system, f) = cantilever();
     let zero = vec![0.0; f.len()];
@@ -784,14 +662,17 @@ fn has_factor_turns_true_with_the_first_direct_solve_that_factors() {
     let mut iterative = prepared(&system, LinearSolverChoice::Iterative);
     assert!(!iterative.has_factor());
     solve(&mut iterative, &f, LIMITS, None).expect("Iterative solve");
-    assert!(!iterative.has_factor(), "PCG builds no factor");
+    assert!(
+        !iterative.has_factor(),
+        "a hierarchy is not a factor of the system"
+    );
 }
 
 #[test]
 fn held_bytes_is_the_matrix_plus_a_direct_tiers_predicted_factor() {
-    let (k, f) = build_cantilever();
+    let Problem { k, f, nodes } = build_cantilever();
     let nnz = k.compute_nnz() as u64;
-    let system = system(k);
+    let system = nodal_system(k, nodes);
 
     let iterative = prepared(&system, LinearSolverChoice::Iterative).held_bytes();
     assert!(
@@ -815,7 +696,7 @@ fn held_bytes_is_the_matrix_plus_a_direct_tiers_predicted_factor() {
         ..SolvePolicy::default()
     };
     let auto = prepare(&system, LinearSolverChoice::Auto, &over_budget).expect("prepare");
-    assert_eq!(auto.decision().strategy, JACOBI, "premise: over the budget");
+    assert_eq!(auto.decision().strategy, AMG, "premise: over the budget");
     assert_eq!(
         auto.held_bytes(),
         iterative,
@@ -859,11 +740,6 @@ fn prepared_from(
         .unwrap_or_else(|stop| panic!("{choice:?} prepare_from_cache: {stop}"))
 }
 
-/// How many symbolic and numeric calls `probe` has counted.
-fn calls(probe: &FaultProbe) -> (usize, usize) {
-    (probe.symbolic_calls(), probe.numeric_calls())
-}
-
 /// The bits of a session's first solve of `rhs`, with nothing cached.
 fn fresh_bits(system: &Arc<SpdSystem>, choice: LinearSolverChoice, rhs: &[f64]) -> Vec<u64> {
     let solution = solve(&mut prepared(system, choice), rhs, LIMITS, None);
@@ -898,8 +774,11 @@ fn a_session_that_factored_keeps_its_factor_and_any_other_keeps_none() {
 
 #[test]
 fn an_equal_system_is_solved_on_the_cached_factor() {
-    let cantilever = || system(build_cantilever().0);
-    let (first, f) = (cantilever(), build_cantilever().1);
+    let cantilever = || {
+        let Problem { k, nodes, .. } = build_cantilever();
+        nodal_system(k, nodes)
+    };
+    let (first, f) = (cantilever(), build_cantilever().f);
     let g = scattered_rhs(f.len());
     for choice in [LinearSolverChoice::Direct, LinearSolverChoice::Auto] {
         let fresh = fresh_bits(&first, choice, &g);
@@ -1033,7 +912,9 @@ fn what_a_cached_factor_serves_depends_on_the_system_and_the_choice() {
             FactorReuse::None,
             (1, 1),
         ),
-        ("iterative", &line, Iterative, FactorReuse::None, (0, 0)),
+        // The two calls factor the hierarchy's one level: on the cached
+        // factor there would be none.
+        ("iterative", &line, Iterative, FactorReuse::None, (1, 1)),
     ] {
         let fresh = fresh_bits(system, choice, &rhs);
         let probe = FaultProbe::new();
@@ -1067,11 +948,13 @@ fn the_policy_still_decides_the_tier_of_a_cached_factor() {
     };
     let mut solver =
         prepare_from(&system, LinearSolverChoice::Auto, &over_budget, &auto).expect("prepare");
-    assert_eq!(solver.decision().strategy, JACOBI);
+    assert_eq!(solver.decision().strategy, AMG);
+    assert_eq!(calls(&probe), (0, 0), "the over-budget prepare");
     let report = solve(&mut solver, &f, LIMITS, None)
         .expect("PCG converges")
         .report;
     assert_eq!(report.reuse, FactorReuse::None);
+    let after_the_solve = (calls(&probe), probe.reservations());
 
     let under_ceiling = SolvePolicy {
         direct_ceiling: too_small,
@@ -1084,8 +967,11 @@ fn the_policy_still_decides_the_tier_of_a_cached_factor() {
             ceiling: too_small
         }))
     );
-    assert_eq!(calls(&probe), (0, 0));
-    assert!(probe.reservations().is_empty());
+    assert_eq!(
+        (calls(&probe), probe.reservations()),
+        after_the_solve,
+        "the refused prepare"
+    );
 }
 
 #[test]
@@ -1254,11 +1140,14 @@ fn iterative_phases_report_every_iteration_with_its_relative_residual() {
         .expect("PCG iterations") as usize;
 
     assert_eq!(
-        events.first(),
-        Some(&SolveEvent::Phase(SolvePhase::Iterate))
+        events[..2],
+        [
+            SolveEvent::Phase(SolvePhase::AmgSetup { level: 0 }),
+            SolveEvent::Phase(SolvePhase::Iterate)
+        ]
     );
     assert_eq!(events.last(), Some(&SolveEvent::Phase(SolvePhase::Verify)));
-    let iterations: Vec<(u32, f64)> = events[1..events.len() - 1]
+    let iterations: Vec<(u32, f64)> = events[2..events.len() - 1]
         .iter()
         .map(|event| match *event {
             SolveEvent::Iteration { iter, residual } => (iter, residual),
@@ -1286,7 +1175,7 @@ fn auto_going_iterative_still_emits_the_analyse_phase() {
         |_| false,
         |ctl| SpdSolver::prepare(system(dense8()), LinearSolverChoice::Auto, &policy, ctl),
     );
-    assert_eq!(prepared.expect("prepare").decision().strategy, JACOBI);
+    assert_eq!(prepared.expect("prepare").decision().strategy, AMG);
     assert_eq!(events, [SolveEvent::Phase(SolvePhase::Analyse)]);
 }
 
@@ -1366,7 +1255,13 @@ fn breaking_on_iterate_or_verify_cancels_the_iterative_tier_in_that_phase() {
             .filter(|event| matches!(event, SolveEvent::Iteration { .. }))
             .count();
         match phase {
-            SolvePhase::Iterate => assert_eq!(events, [SolveEvent::Phase(phase)]),
+            SolvePhase::Iterate => assert_eq!(
+                events,
+                [
+                    SolveEvent::Phase(SolvePhase::AmgSetup { level: 0 }),
+                    SolveEvent::Phase(phase)
+                ]
+            ),
             _ => {
                 assert!(iterations >= 1, "PCG ran before Verify: {events:?}");
                 assert_eq!(events.last(), Some(&SolveEvent::Phase(phase)));
@@ -1390,26 +1285,38 @@ fn breaking_on_an_iteration_cancels_the_iterate_phase() {
     );
 }
 
+/// An iterative session that really coarsens the cantilever.
+fn coarsening_iterative(system: &Arc<SpdSystem>) -> SpdSolver {
+    prepare(
+        system,
+        LinearSolverChoice::Iterative,
+        &SolvePolicy::coarsening_to(200),
+    )
+    .expect("an iterative prepare cannot fail")
+}
+
 #[test]
-fn jacobi_pcg_converges_on_the_cantilever_without_a_factor_estimate() {
+fn pcg_converges_on_the_cantilever_without_a_factor_estimate() {
     let (system, f) = cantilever();
-    let mut solver = prepared(&system, LinearSolverChoice::Iterative);
+    let mut solver = coarsening_iterative(&system);
     let report = solve(&mut solver, &f, LIMITS, None)
         .expect("PCG converges")
         .report;
     let k = report.iterations.expect("PCG iterations");
     eprintln!(
-        "F1 Jacobi-PCG: {k} iterations, true_rel_residual = {:.3e}",
+        "F1 PCG: {k} iterations, true_rel_residual = {:.3e}",
         report.true_rel_residual
     );
-    assert!(k >= 1);
+    let levels = report.hierarchy.expect("an AMG solve").levels;
+    assert!(levels >= 2, "premise: {levels} level");
+    assert!(k > 1, "{k} iterations");
     assert_eq!(report.factor, None);
 }
 
 #[test]
-fn jacobi_pcg_at_its_cap_is_not_converged_with_the_true_residual() {
+fn pcg_at_its_cap_is_not_converged_with_the_true_residual() {
     let (system, f) = cantilever();
-    let mut solver = prepared(&system, LinearSolverChoice::Iterative);
+    let mut solver = coarsening_iterative(&system);
     let limits = SolveLimits {
         max_iter: 1,
         ..LIMITS
@@ -1432,51 +1339,22 @@ fn jacobi_pcg_at_its_cap_is_not_converged_with_the_true_residual() {
     }
 }
 
+/// At the default `coarse_max` a small system is one factored level, so its
+/// indefiniteness shows as a pivot there.
 #[test]
-fn jacobi_pcg_on_negative_curvature_is_a_typed_failure() {
+fn pcg_on_an_indefinite_system_names_a_dof_of_the_indefinite_block() {
     let mut solver = prepared(&system(indefinite_block()), LinearSolverChoice::Iterative);
     let rhs = unit_pair(BT4_N, BT4_A, BT4_B, -1.0);
-    assert_eq!(
-        solve(&mut solver, &rhs, LIMITS, None).err(),
-        Some(SolveStop::Failed(SolveFailure::NotPositiveDefinite {
-            site: NpdSite::Curvature { iteration: 1 }
-        }))
-    );
+    match solve(&mut solver, &rhs, LIMITS, None) {
+        Err(SolveStop::Failed(SolveFailure::NotPositiveDefinite {
+            site: NpdSite::CoarseLevel { level: 0, dof },
+        })) => assert!([BT4_A, BT4_B].contains(&dof), "dof {dof}"),
+        other => panic!("expected a pivot of the only level, got {other:?}"),
+    }
 }
 
 #[test]
-fn direct_and_pcg_agree_on_a_well_conditioned_system() {
-    let banded = system(nudged_banded());
-    let rhs = scattered_rhs(300);
-    let limits = SolveLimits {
-        tolerance: 1e-10,
-        ..LIMITS
-    };
-    let direct = solve(
-        &mut prepared(&banded, LinearSolverChoice::Direct),
-        &rhs,
-        limits,
-        None,
-    )
-    .expect("Direct")
-    .u;
-    let pcg = solve(
-        &mut prepared(&banded, LinearSolverChoice::Iterative),
-        &rhs,
-        limits,
-        None,
-    )
-    .expect("PCG")
-    .u;
-    let norm = |v: &mut dyn Iterator<Item = f64>| v.map(|x| x * x).sum::<f64>().sqrt();
-    let rel = norm(&mut pcg.iter().zip(direct.iter()).map(|(p, d)| p - d))
-        / norm(&mut direct.iter().copied());
-    eprintln!("F3 tier agreement ‖u_pcg − u_dir‖/‖u_dir‖ = {rel:.3e}");
-    assert!(rel <= 1e-8, "tier agreement {rel:.3e} > 1e-8");
-}
-
-#[test]
-fn jacobi_pcg_warm_started_at_the_solution_returns_it_unchanged() {
+fn pcg_warm_started_at_the_solution_returns_it_unchanged() {
     let banded = system(nudged_banded());
     let rhs = scattered_rhs(300);
     let direct = solve(

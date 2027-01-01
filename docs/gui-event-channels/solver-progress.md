@@ -31,7 +31,7 @@ Field names match exactly (§3.2 — no `#[serde(rename_all)]`).
 /// Field names match the TS interface exactly (no `serde(rename_all)` per PRD §3.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SolverProgress {
-    /// The solver at work: `"direct"`, `"jacobi-pcg"` or `"amg-pcg"`.
+    /// The solver at work: `"direct"` or `"amg-pcg"`.
     pub solver_kind: String,
     /// 1-based PCG iteration just completed; 0 on entering a solve phase.
     pub iter: u32,
@@ -42,7 +42,7 @@ pub struct SolverProgress {
 
 ```typescript
 export interface SolverProgress {
-  /** The solver at work: "direct", "jacobi-pcg" or "amg-pcg". */
+  /** The solver at work: "direct" or "amg-pcg". */
   solver_kind: string;
   /** 1-based PCG iteration just completed; 0 on entering a solve phase. */
   iter: number;
@@ -52,8 +52,7 @@ export interface SolverProgress {
 ```
 
 A phase-entry update (`iter: 0`, `residual: 1.0`) is how a direct solve, which has no iterations,
-shows on this channel; #8383 gives phases their own field. `"amg-pcg"` is sent once #8376 adds that
-preconditioner.
+shows on this channel; #8383 gives phases their own field.
 
 The payload has exactly these three keys. An earlier `eta_ms` field was never populated by any
 producer and was removed (PRD §13 Q3).
@@ -62,12 +61,13 @@ producer and was removed (PRD §13 Q3).
 
 ## 3. Producer site(s) and emission triggers
 
-### Elastic-static linear solve (`"direct"`, `"jacobi-pcg"`) — live
+### Elastic-static linear solve (`"direct"`, `"amg-pcg"`) — live
 
 - **Kernel callback seam:** `SolveControl::on_event` in
   `crates/reify-solver-elastic/src/linear_solve/control.rs`. The solve calls it on entering each
-  phase (`Analyse`, `Factor`, `Substitute` and `Verify` on the direct tier; `Iterate` and `Verify`
-  on the iterative one) and after each PCG iteration.
+  phase (`Analyse`, `Factor`, `Substitute` and `Verify` on the direct tier; `AmgSetup` once per
+  multigrid level, `Iterate` and `Verify` on the iterative one) and after each PCG iteration. A
+  solve that `Auto` sends to the iterative tier enters `Analyse` first, as `"direct"`.
 - **Engine-side producer:** `SolveEdge` in
   `crates/reify-eval/src/compute_targets/static_linear_solve.rs`, built by
   `solve_elastic_static_trampoline` from `solver_progress::current_solve_dispatch_context()`. That
@@ -80,8 +80,8 @@ producer and was removed (PRD §13 Q3).
   maps each `SolverProgressUpdate` to `types::SolverProgress` and emits it on this channel via
   `event_bus::emit_typed`.
 - **Trigger:** during a `solve_elastic_static` dispatch, on every phase entry, and on PCG iteration 1
-  and every `PROGRESS_STRIDE` (10) iterations after it. A direct solve emits 4 events; a
-  2000-iteration solve about 200.
+  and every `PROGRESS_STRIDE` (10) iterations after it. A direct solve emits 4 events; an iterative
+  solve of 3 levels and 40 iterations emits 10.
 - **Cooperative-cancellation seam:** the `cancel_solve` Tauri command (§1 above) calls `.cancel()`
   on the `CancellationHandle` that `EngineSession::with_solve_slot` published into
   `AppState::pending_solve_cancel`. The same dispatch context carries that handle, and `SolveEdge`
