@@ -110,4 +110,68 @@ mod tests {
         );
         assert!(off_body_errors([(PointTargetKind::Support, &on_body)], &cube, h_max).is_empty());
     }
+    // ── point_singularity_info (coordinate-target-fea C9) ───────────────────
+
+    #[test]
+    fn a_radius_spreads_the_resultant_so_nothing_is_noted() {
+        let patch = target([0.5; 3], 0.01, None);
+        let patches = [
+            (PointTargetKind::Support, &patch),
+            (PointTargetKind::Force, &patch),
+        ];
+        for targets in [&patches[..0], &patches[..]] {
+            let info = point_singularity_info(targets.iter().copied());
+            assert!(info.is_none(), "{targets:?}: {info:?}");
+        }
+    }
+
+    #[test]
+    fn a_radius_0_target_is_one_info_naming_its_kind_at_its_span() {
+        let span = SourceSpan::new(12, 48);
+        let patch = target([0.0; 3], 0.01, None);
+        let point = target([0.5; 3], 0.0, Some(span));
+        let info = point_singularity_info([
+            (PointTargetKind::Support, &patch),
+            (PointTargetKind::Force, &point),
+        ])
+        .expect("a radius-0 PointForce is noted");
+        assert_eq!(info.severity, Severity::Info, "{info:?}");
+        assert_eq!(
+            info.code,
+            Some(DiagnosticCode::FeaPointSingularity),
+            "{info:?}"
+        );
+        for needle in ["max_von_mises", "PointForce"] {
+            assert!(
+                info.message.contains(needle),
+                "{needle:?}: {}",
+                info.message
+            );
+        }
+        assert!(
+            !info.message.contains("PointSupport"),
+            "a radius > 0 kind is not named: {}",
+            info.message
+        );
+        assert!(
+            info.labels.iter().any(|label| label.span == span),
+            "{info:?}"
+        );
+    }
+
+    #[test]
+    fn every_radius_0_kind_shares_the_one_info() {
+        let point = target([0.5; 3], 0.0, None);
+        let info = point_singularity_info([
+            (PointTargetKind::Support, &point),
+            (PointTargetKind::Support, &point),
+            (PointTargetKind::Force, &point),
+        ])
+        .expect("both kinds are noted");
+        assert!(
+            info.message.contains("PointSupport, PointForce"),
+            "each kind once: {}",
+            info.message
+        );
+    }
 }

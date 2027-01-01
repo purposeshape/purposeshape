@@ -40,6 +40,12 @@ fn a_gantry_head_deflects_the_beam_by_where_it_stands() {
         "a PointForce is a load: {:#?}",
         eval.diagnostics
     );
+    assert_eq!(
+        count_of(&eval, DiagnosticCode::FeaPointSingularity),
+        0,
+        "a radius > 0 spreads the force: {:#?}",
+        eval.diagnostics
+    );
     for result in ["mid", "end"] {
         assert_converged(result, cell(&eval, "GantryHeadForce", result));
     }
@@ -236,6 +242,17 @@ structure AdaptivePointForce {
     let result = cell(&eval, "AdaptivePointForce", "result");
     assert_converged("single-shot", result);
     assert!(Displacement::of(result).uz_at([0.2, 0.01, 0.005]) < 0.0);
+}
+
+/// C9: a force on a single node completes with one Info that the peak stress
+/// there is mesh-dependent.
+#[test]
+fn a_radius_0_point_force_is_noted_as_a_singularity() {
+    let loads = "PointForce(at: point3(200mm, 10mm, 5mm), force: vec3(0N, 0N, -75N))";
+    let eval = eval_source(&beam_under("PointForceSingle", loads));
+    assert_no_errors(&eval);
+    assert_converged("radius 0", cell(&eval, "PointForceSingle", "result"));
+    assert_one_naming_point_force(&eval, DiagnosticCode::FeaPointSingularity);
 }
 
 // ── buckling: the kind is refused, naming its owner (BT11) ───────────────────
