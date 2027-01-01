@@ -64,7 +64,6 @@ pub(crate) fn patch_nodes(target: &PointTarget, coords: &[[f64; 3]]) -> Vec<usiz
 /// When a patch of two or more nodes has no positive, finite volume. Every
 /// node of a mesh that reaches a solve belongs to a non-degenerate tet, so
 /// that is a broken mesh, not a user's mistake.
-#[allow(dead_code)] // its first caller is the point-force assembly of step-8
 pub(crate) fn patch_weights<const N: usize>(
     coords: &[[f64; 3]],
     elements: &[[usize; N]],

@@ -3303,6 +3303,13 @@ pub(crate) fn solve_cantilever_fea(
         boundary.body_force(density),
     );
 
+    // ── Point forces (coordinate-target-fea β) ────────────────────────────────
+    //
+    // Resolved here, on the very `coords` and tets `K` is assembled from, so
+    // the synthetic, heterogeneous and realized solves and every adaptive
+    // iterate apply them alike. None is a no-op.
+    boundary.assemble_point_forces(&mut f, &coords, &tet_connectivity);
+
     // ── Dirichlet BCs: clamp all DOFs at the root (x_min) face ────────────────
     //
     // `root_nodes` was selected during mesh acquisition above (the x_min face on

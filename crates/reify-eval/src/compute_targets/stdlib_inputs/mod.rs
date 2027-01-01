@@ -48,7 +48,7 @@ pub(crate) use fdm::{
 pub(crate) use honored_set::{check_honored_set, with_honored_set_warnings};
 pub(crate) use load_case::{LoadCaseParts, NamedLoadCase, decode_load_cases};
 pub(crate) use loads::{
-    DecodedLoads, GravitySpec, LoadPath, LoadSpec, PointForceSpec, PointLoadSpec,
+    DecodedLoads, GravitySpec, LoadPath, LoadSpec, PointForceSpec, PointLoadSpec, PointMassSpec,
     PressureDirection, PressureLoadSpec, decode_loads,
 };
 pub(crate) use supports::{

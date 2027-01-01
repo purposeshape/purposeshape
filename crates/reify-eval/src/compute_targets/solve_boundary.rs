@@ -5,10 +5,11 @@
 //! assembles on. Contract: docs/prds/v0_6/coordinate-target-fea.md §5 C4,
 //! whose invariants are cited here as I1 to I6.
 
-use reify_solver_elastic::ElementOrder;
+use reify_compute_contract::PointTargetKind;
+use reify_solver_elastic::{ElementOrder, apply_point_load};
 
-use super::node_patch::PointTarget;
-use super::stdlib_inputs::{PointForceSpec, PressureDirection};
+use super::node_patch::{PointTarget, patch_nodes, patch_weights};
+use super::stdlib_inputs::{PointForceSpec, PointMassSpec, PressureDirection};
 use super::synthetic_grid::{SyntheticGrid, SyntheticSolve, synthetic_grid};
 
 /// Per-side selector-resolved node sets, `(clamp, load)` (task 4092): a
@@ -28,7 +29,7 @@ pub(crate) struct PressureSpec {
 }
 
 /// What holds and loads the body. `Default` is the legacy cantilever with no
-/// load: the root clamp, no override, no point support.
+/// load: the root clamp, no override, no coordinate kind.
 #[derive(Clone, Debug)]
 pub(crate) struct SolveBoundary {
     /// I3: node INDICES of one mesh, so its presence refuses the localized
@@ -40,6 +41,9 @@ pub(crate) struct SolveBoundary {
     pub(crate) point_supports: Vec<PointTarget>,
     /// Coordinate-addressed forces.
     pub(crate) point_forces: Vec<PointForceSpec>,
+    /// Coordinate-addressed masses, whose weight is theirs times `gravity`.
+    /// Always empty until #8255 decodes them and applies that weight.
+    pub(crate) point_masses: Vec<PointMassSpec>,
     /// `Σ force · direction` over the legacy point loads (N), a resultant
     /// spread over the tip face. I5: transitional until #5313.
     pub(crate) tip_force: [f64; 3],
@@ -56,6 +60,7 @@ impl Default for SolveBoundary {
             apply_face_clamp: true,
             point_supports: Vec::new(),
             point_forces: Vec::new(),
+            point_masses: Vec::new(),
             tip_force: [0.0; 3],
             pressures: Vec::new(),
             gravity: [0.0; 3],
@@ -64,13 +69,26 @@ impl Default for SolveBoundary {
 }
 
 impl SolveBoundary {
-    /// Whether anything acts at a coordinate (a point support today). It
-    /// selects the C8 synthetic grid ([`Self::synthetic_grid`]), and so the
-    /// tet route's validation mesh and cap Warning, and it declines adaptive
-    /// refinement (`elastic_static::adaptive_refinement`). The one predicate
-    /// the later coordinate kinds (point forces, point masses) extend.
+    /// Everything that acts at a coordinate, with its kind: the supports, then
+    /// the forces, then the masses. The one list of the coordinate kinds.
+    pub(crate) fn coordinate_targets(
+        &self,
+    ) -> impl Iterator<Item = (PointTargetKind, &PointTarget)> {
+        let supports = self.point_supports.iter();
+        let forces = self.point_forces.iter().map(|force| &force.target);
+        let masses = self.point_masses.iter().map(|mass| &mass.target);
+        supports
+            .map(|target| (PointTargetKind::Support, target))
+            .chain(forces.map(|target| (PointTargetKind::Force, target)))
+            .chain(masses.map(|target| (PointTargetKind::Mass, target)))
+    }
+
+    /// Whether anything acts at a coordinate. It selects the C8 synthetic
+    /// grid ([`Self::synthetic_grid`]), and so the tet route's validation
+    /// mesh and cap Warning, and it declines adaptive refinement
+    /// (`elastic_static::adaptive_refinement`).
     pub(crate) fn has_coordinate_kind(&self) -> bool {
-        !self.point_supports.is_empty()
+        self.coordinate_targets().next().is_some()
     }
 
     /// The synthetic box grid a static solve under this boundary meshes over
@@ -93,12 +111,36 @@ impl SolveBoundary {
         density.map_or([0.0; 3], |density| self.gravity.map(|g| density * g))
     }
 
-    /// Whether nothing loads a body of the given `density`. The components
-    /// come from `.ri` literals and are never denormal in practice, so the
-    /// test is exact equality with zero, not a relative epsilon.
+    /// Add every point force to the load vector `f` of the mesh
+    /// `(coords, tets)`, spread over its patch by nodal volume share (C3).
+    ///
+    /// I1: a node index dies with its mesh, so each target is resolved
+    /// against the mesh being solved, on every call, and no index is kept.
+    pub(crate) fn assemble_point_forces(
+        &self,
+        f: &mut [f64],
+        coords: &[[f64; 3]],
+        tets: &[[usize; 4]],
+    ) {
+        for PointForceSpec { target, force } in &self.point_forces {
+            let patch = patch_nodes(target, coords);
+            for (node, weight) in patch_weights(coords, tets, &patch) {
+                apply_point_load(f, node, force.map(|component| component * weight));
+            }
+        }
+    }
+
+    /// Whether nothing loads a body of the given `density`. I6: a point force
+    /// is a load, and a point mass is one under gravity. The components come
+    /// from `.ri` literals and are never denormal in practice, so the test is
+    /// exact equality with zero, not a relative epsilon.
     pub(crate) fn applies_no_load(&self, density: Option<f64>) -> bool {
         let is_zero = |v: [f64; 3]| v.iter().all(|&c| c == 0.0);
-        is_zero(self.tip_force) && self.pressures.is_empty() && is_zero(self.body_force(density))
+        is_zero(self.tip_force)
+            && self.pressures.is_empty()
+            && is_zero(self.body_force(density))
+            && self.point_forces.iter().all(|point| is_zero(point.force))
+            && (is_zero(self.gravity) || self.point_masses.iter().all(|point| point.mass == 0.0))
     }
 }
 
