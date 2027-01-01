@@ -114,6 +114,24 @@ previous jsdom's values over the new environment.
   `setupFiles` entry that wraps `fs.readFileSync` for one path with an
   `Atomics.wait` longer than `testTimeout`, then calls
   `syncBuiltinESMExports()` so named ESM imports see the wrapper.
+- **Keep jsdom's CSS cascade out of large fixtures.** For an element it has not
+  styled since the last DOM change, jsdom's `getComputedStyle` matches the
+  element against its whole default stylesheet and re-parses every matched
+  declaration, so a subject that styles hundreds of elements can spend most of
+  its test's CPU there, and a starved host bills that to `testTimeout` (task
+  13352: 500 `<button>`s, about 750 ms of CPU per run, 155 ms without the
+  cascade). When inline styles alone decide what the subject reads, answer from
+  them for that one test:
+  `vi.spyOn(window, 'getComputedStyle').mockImplementation((el) => (el as HTMLElement).style)`,
+  restored with the spy's own `mockRestore` in `onTestFinished`. Keep a
+  small-fixture test of the same subject on the real `getComputedStyle`. To
+  reproduce, run one test (`-t`) under
+  `systemd-run --user --scope --unit=<name>.scope` with a scratch config whose
+  extra setup file lowers that scope's quota in `beforeAll`
+  (`systemctl --user set-property --runtime <name>.scope CPUQuota=3%`), so
+  collection runs at full speed and everything after it is starved. Wall time
+  under the quota also grows with host load, so compare before and after in
+  alternating runs rather than expecting a fixed verdict.
 - **In `shared-modules`, do not rely on fresh module-level state.** A module
   imported by an earlier file in the same worker is already evaluated.
 - **Remove globals you set yourself** (`window.foo = …`, `globalThis.bar = …`)
