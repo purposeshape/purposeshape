@@ -355,7 +355,7 @@ class TestGuiVitestArm(unittest.TestCase):
     project runs its own suite, which those gui-relative specs never narrow.
 
     The 15 minutes are kept on purpose: the measured basis is docs/notes/verify-pipeline-knobs.md,
-    "GUI worker-RPC starvation marker & bounded retry"."""
+    "GUI vitest under host starvation"."""
 
     @classmethod
     def setUpClass(cls):
