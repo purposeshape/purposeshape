@@ -21,7 +21,8 @@ Cases:
       off; the plan holds only selective-infra leaves, among them the two
       whole-tree leaves, so the set is non-vacuous, and no cargo step;
   (b) a docs path that keys a scripts/verify-pipeline-infra-tests.txt row:
-      that row's glob is among the leaves;
+      that row's glob is among the leaves, whether the branch edits the doc
+      or renames it away;
   (c) a comment-only change to a crates/*/src/*.rs: the Rust-comment
       readers run (PTODO, with its ratchet required; PLINECITE; nan-safe;
       trampoline; event inventory; sync_comments; the Rust ratchet members
@@ -80,6 +81,7 @@ RUST_COMMENT_LEAVES = (
     "tests/infra/test_no_prebuilt_reify_bin_spawn.sh",
     "tests/infra/test_type_walker_adoption_ratchet.sh",
 )
+RENAMED_DOC = "docs/notes/zz-narrow-merge-gate-probe.md"
 RUST_CHANGE = "crates/reify-doc/src/lib.rs"
 RUST_COMMENT = "// narrow-merge-gate probe: a comment-only change\n"
 
@@ -193,18 +195,30 @@ class NarrowMergeGate(InClone):
             self.assertIn(leaf, leaves, f"the whole-tree leaves run on a docs delta: {sorted(leaves)}")
         self.assertEqual(self.static_checks(steps), [], "a docs delta runs no Rust-comment reader")
 
-    def test_b_a_mapped_docs_path_selects_its_row(self):
+    def assert_selects_its_rows(self, change):
+        """A branch on which `change(doc)` changes a mapped doc is narrow and selects every row the doc keys."""
         rows = self.infra_rows()
         tracked_docs = set(self.tracked("docs/*.md"))
         artifact = next((a for a, _ in rows if a in tracked_docs), None)
         self.assertIsNotNone(artifact, f"premise: a tracked docs/**.md keys a {INFRA_MAP} row")
         globs = [glob for a, glob in rows if a == artifact]
-        self.commit_delta(artifact, "\nnarrow-merge-gate probe.\n")
+        change(artifact)
         scope, steps = self.plan(NARROW_DOCS_COMMAND)
         self.assert_narrow(f"mapped docs delta {artifact}", scope, steps)
         leaves = self.leaves(steps)
         for glob in globs:
             self.assertIn(glob, leaves, f"{artifact}'s map row selects {glob}: {sorted(leaves)}")
+
+    def test_b_a_mapped_docs_path_selects_its_row(self):
+        self.assert_selects_its_rows(lambda doc: self.commit_delta(doc, "\nnarrow-merge-gate probe.\n"))
+
+    def test_b_a_mapped_docs_path_renamed_away_selects_its_row(self):
+        def rename(doc):
+            self.clone.start_branch()
+            self.clone.git("mv", "--", doc, RENAMED_DOC)
+            self.clone.commit(f"narrow-merge-gate probe: {doc} renamed")
+
+        self.assert_selects_its_rows(rename)
 
     def test_c_a_rust_comment_delta_runs_the_comment_readers(self):
         self.assertIn(RUST_CHANGE, self.tracked(RUST_CHANGE), "premise: the probe crate file is tracked")

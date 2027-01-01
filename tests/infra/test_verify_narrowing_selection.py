@@ -226,6 +226,17 @@ def staged(*paths):
     return change
 
 
+def staged_rename(source, destination):
+    """Stage `git mv source destination`."""
+    return lambda clone: clone.git("mv", "--", source, destination)
+
+
+def staged_manifest_rename(clone):
+    """Stage the rename of a manifest the workspace does not hold: a plan needs every member's."""
+    clone.commit_change("docs/zz-probe/Cargo.toml", "[package]\n")
+    clone.git("mv", "--", "docs/zz-probe/Cargo.toml", "docs/zz-probe/manifest.toml")
+
+
 def branch_commit(*paths, removed=()):
     """Start a branch at HEAD, then commit `paths` (appended or created) and `removed`."""
 
@@ -267,6 +278,9 @@ def branch_undeclare(scope_class, path):
     return change
 
 
+MAPPED_DOC = "docs/notes/verify-pipeline-knobs.md"
+MAPPED_DOC_LEAVES = ("tests/infra/test_verify_compile_gate.sh", "tests/infra/test_verify_policy.sh")
+MAPPED_DOC_RENAMED = "docs/notes/zz-probe-knobs.md"
 PTODO_STAGED = ("tests/infra/test_reify_audit_ptodo.sh", {"REIFY_PTODO_RATCHET_REQUIRED": "1"})
 CITED_TEST_PATHS = ("tests/infra/test_cited_test_paths_resolve.sh", {})
 CANONICAL_CONFIG_PATH = ("tests/infra/test_orchestrator_config_canonical_path.sh", {})
@@ -322,6 +336,23 @@ SELECTION_SCENARIOS = {
         "staged",
         lambda c: c.git("rm", "-q", "--", "crates/reify-doc/src/util.rs"),
         (PTODO_STAGED, *STAGED_WHOLE_TREE),
+    ),
+    "staged edit of a mapped doc": SelectionScenario(
+        "staged", staged(MAPPED_DOC), STAGED_WHOLE_TREE, MAPPED_DOC_LEAVES
+    ),
+    "staged rename of a mapped doc": SelectionScenario(
+        "staged", staged_rename(MAPPED_DOC, MAPPED_DOC_RENAMED), STAGED_WHOLE_TREE, MAPPED_DOC_LEAVES
+    ),
+    "branch rename of a mapped doc": SelectionScenario(
+        "branch", branch_rename(MAPPED_DOC, MAPPED_DOC_RENAMED), (), MAPPED_DOC_LEAVES
+    ),
+    "staged crate source renamed to a doc": SelectionScenario(
+        "staged",
+        staged_rename("crates/reify-doc/src/util.rs", ALLOWLISTED_PATH),
+        (PTODO_STAGED, *STAGED_WHOLE_TREE),
+    ),
+    "staged manifest renamed to another basename": SelectionScenario(
+        "staged", staged_manifest_rename, (LAYOUT, *STAGED_WHOLE_TREE)
     ),
     "staged .task/ only": SelectionScenario("staged", lambda c: c.stage_ignored(".task/zz-scope-record")),
     "branch added top-level test": SelectionScenario(
