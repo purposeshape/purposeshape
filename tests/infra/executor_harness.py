@@ -574,7 +574,8 @@ def _stub_body(label: str, key: str) -> str:
     STUB_LOG: append `<label> <argv>` to this file.
     STUB_ANNOUNCE: write `stub: <label> <argv>` to stderr.
     STUB_ENV_FILE / STUB_ENV_NAMES: append `<label> NAME=value` (or
-    `<label> NAME unset`) for each name.
+    `<label> NAME unset`) for each name. One call's lines are one append, so
+    the stubs of steps that run at once never mix theirs.
     STUB_<key>_EXEC: exec this program with the stub's argv, before the
     knobs below.
     STUB_<key>_STDIN_FILE: read one line of stdin, then append `<label>
@@ -593,13 +594,14 @@ def _stub_body(label: str, key: str) -> str:
         '[ -z "${STUB_LOG:-}" ] || printf \'%s %s\\n\' "$label" "$*" >> "$STUB_LOG"\n'
         '[ -z "${STUB_ANNOUNCE:-}" ] || printf \'stub: %s %s\\n\' "$label" "$*" >&2\n'
         'if [ -n "${STUB_ENV_FILE:-}" ]; then\n'
-        "    for _name in ${STUB_ENV_NAMES:-}; do\n"
+        "    _record=$(for _name in ${STUB_ENV_NAMES:-}; do\n"
         '        if _value=$(printenv "$_name"); then\n'
-        '            printf \'%s %s=%s\\n\' "$label" "$_name" "$_value" >> "$STUB_ENV_FILE"\n'
+        '            printf \'%s %s=%s\\n\' "$label" "$_name" "$_value"\n'
         "        else\n"
-        '            printf \'%s %s unset\\n\' "$label" "$_name" >> "$STUB_ENV_FILE"\n'
+        '            printf \'%s %s unset\\n\' "$label" "$_name"\n'
         "        fi\n"
-        "    done\n"
+        "    done)\n"
+        '    [ -z "$_record" ] || printf \'%s\\n\' "$_record" >> "$STUB_ENV_FILE"\n'
         "fi\n"
         'eval "_exec=\\${STUB_${key}_EXEC:-}"\n'
         '[ -z "$_exec" ] || exec "$_exec" "$@"\n'

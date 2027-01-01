@@ -10,6 +10,7 @@ Every client here is the stand-in of units_client_stand_in.py.
 - TestOpenUnits to TestCleanUp drive reify_verify.testunits, and the cleanup
   that makes its close call, in process, over a temporary repo root and pass
   files written by hand as the naming and describe steps write them;
+- TestStubEnvironmentRecord runs one stub of executor_harness's farm alone;
 - TestWholeRuns to TestQueries run verify.py in executor_harness's shared clone
   on its stub farm. Every repo script a step runs is a stub; the naming,
   describe and build stubs exec PASS_STEPS, which writes the pass files those
@@ -26,7 +27,9 @@ import itertools
 import json
 import os
 import shlex
+import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -68,6 +71,7 @@ from executor_harness import (  # noqa: E402
     program_knob,
     run_py,
     stubbed,
+    the_farm,
     tool_knob,
 )
 from scope_record_harness import discard_clone, the_clone  # noqa: E402
@@ -1096,6 +1100,26 @@ class Seen:
 def tearDownModule():
     discard_clone()
     discard_farm()
+
+
+class TestStubEnvironmentRecord(unittest.TestCase):
+    """The node lane runs beside the main steps, so two stubs record at once; Seen.read takes each record whole."""
+
+    def test_another_stubs_row_never_lands_inside_a_record(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            record = root / "env"
+            printenv = f'printf "other row\\n" >> {shlex.quote(str(record))}\nexec {shutil.which("printenv")} "$@"\n'
+            write_stub(root / "printenv", printenv)
+            subprocess.run(
+                [the_farm().bin / "cargo", "build"], check=True,
+                env={
+                    "PATH": f"{root}:/usr/bin:/bin", "ONE": "1",
+                    "STUB_ENV_FILE": str(record), "STUB_ENV_NAMES": "ONE TWO",
+                },
+            )
+            rows = record.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(rows, ["other row", "other row", "cargo ONE=1", "cargo TWO unset"])
 
 
 class WholeRuns(unittest.TestCase):
