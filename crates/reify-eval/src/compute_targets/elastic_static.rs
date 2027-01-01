@@ -172,7 +172,7 @@ use reify_ir::{
 };
 
 use super::elastic_result::{AposterioriParts, ElasticResultParts, build_elastic_result};
-use reify_compute_contract::{AposterioriEstimate, ElasticResult, ShellChannels};
+use reify_compute_contract::{AposterioriEstimate, ElasticResult, PointTargetKind, ShellChannels};
 use reify_solver_elastic::linear_solve::SolveReport;
 use reify_solver_elastic::{
     AdaptiveEstimate, AdaptiveProblem, AnisotropicMaterial, AssemblyElement, ConstantField,
@@ -200,6 +200,7 @@ use super::shell_solve::{
 // Task 2929: FEA diagnostic mapping glue.
 use super::fea_diagnostics::{fea_diagnostic_to_core, fea_structured_detail};
 use super::node_patch::{self, PointTarget};
+use super::point_diagnostics;
 use super::point_support;
 use super::solve_boundary::{BcNodeSetOverride, PressureSpec, SolveBoundary};
 use super::stdlib_inputs::{
@@ -2930,7 +2931,13 @@ fn point_support_violations(
         }
     };
     let h_max = node_patch::max_tet_edge_length(coords, tets);
-    let mut violations = point_support::off_body_errors(points, coords, h_max);
+    let mut violations = point_diagnostics::off_body_errors(
+        points
+            .iter()
+            .map(|target| (PointTargetKind::Support, target)),
+        coords,
+        h_max,
+    );
     if !apply_face_clamp {
         violations.extend(point_support::rigid_restraint_error(points, coords));
     }

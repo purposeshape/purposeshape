@@ -1,17 +1,20 @@
 //! What a coordinate-addressed `PointSupport` (task 7189) restrains and how
 //! its failures read: the DOFs its patch pins, the rigid-body modes the point
-//! supports leave free, and the coded diagnostics that name the kind.
+//! supports leave free, and the coded diagnostics that concern a restraint.
 //! Resolving its `at` to mesh nodes is the kind-agnostic
-//! [`node_patch`](super::node_patch)'s job; both the static and modal solve
-//! paths share this definition. Semantics and limits:
+//! [`node_patch`](super::node_patch)'s job, and the diagnostics every
+//! coordinate kind shares (an `at` off the body) are
+//! [`point_diagnostics`](super::point_diagnostics)'; both the static and
+//! modal solve paths share this definition. Semantics and limits:
 //! docs/notes/fea-point-supports.md.
 
 use std::collections::BTreeSet;
 
-use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
+use reify_core::{Diagnostic, DiagnosticCode};
 use reify_solver_elastic::{FeaDiagnosticDetail, PointTargetKind};
 
-use super::node_patch::{OffBody, PointTarget, check_on_body, distance2, patch_nodes};
+use super::node_patch::{PointTarget, distance2, patch_nodes};
+use super::point_diagnostics::labelled;
 
 /// The stdlib structure a [`PointTarget`] is decoded from, as its
 /// diagnostics name it. Derived from the contract's
@@ -91,34 +94,6 @@ fn millimetres(p: [f64; 3]) -> String {
     format!("[{x:.3}, {y:.3}, {z:.3}] mm")
 }
 
-/// One `FeaPointOffBody` Error per target provably off the body (longest
-/// tet edge `h_max`), labelled at the target's span.
-pub(crate) fn off_body_errors(
-    targets: &[PointTarget],
-    coords: &[[f64; 3]],
-    h_max: f64,
-) -> Vec<Diagnostic> {
-    targets
-        .iter()
-        .filter_map(|target| {
-            let OffBody {
-                at,
-                nearest_distance,
-                h_max,
-            } = check_on_body(target, coords, h_max).err()?;
-            let message = format!(
-                "{POINT_SUPPORT} at {at:?} m lies off the body: its nearest mesh node is \
-                 {nearest_distance:.6} m away, farther than the longest element edge \
-                 h_max = {h_max:.6} m"
-            );
-            Some(labelled(
-                Diagnostic::error(message).with_code(DiagnosticCode::FeaPointOffBody),
-                target.span,
-            ))
-        })
-        .collect()
-}
-
 /// The `FeaPointSupportsUnderRestrained` Error when the targets alone leave
 /// rigid-body modes of the body free (a singular stiffness the solver cannot
 /// take), labelled at the first target's span; `None` when they hold it.
@@ -139,17 +114,6 @@ pub(crate) fn rigid_restraint_error(
         Diagnostic::error(message).with_code(DiagnosticCode::FeaPointSupportsUnderRestrained),
         targets.first().and_then(|target| target.span),
     ))
-}
-
-/// `diagnostic`, labelled with its own message at `span` when there is one.
-fn labelled(diagnostic: Diagnostic, span: Option<SourceSpan>) -> Diagnostic {
-    match span {
-        Some(span) => {
-            let message = diagnostic.message.clone();
-            diagnostic.with_label(DiagnosticLabel::new(span, message))
-        }
-        None => diagnostic,
-    }
 }
 
 /// How many of the 6 rigid-body motions leave every DOF in `dofs` (node
@@ -219,7 +183,6 @@ mod tests {
     use reify_core::{Diagnostic, DiagnosticCode, Severity, SourceSpan};
 
     use super::*;
-    use crate::compute_targets::node_patch::max_tet_edge_length;
     use crate::compute_targets::node_patch::test_mesh::freudenthal_row;
 
     fn target(at: [f64; 3], radius: f64) -> PointTarget {
@@ -266,36 +229,6 @@ mod tests {
         let (row, _) = freudenthal_row(2);
         let targets = [target([0.0, 0.0, 0.0], 1.0), target([1.0, 0.0, 0.0], 0.0)];
         assert_eq!(point_support_dofs(&targets, &row), xyz(&[0, 1, 3, 6]));
-    }
-
-    // ── off_body_errors ─────────────────────────────────────────────────────
-
-    #[test]
-    fn off_body_errors_are_one_coded_error_per_off_body_point() {
-        let (cube, tets) = freudenthal_row(1);
-        let h_max = max_tet_edge_length(&cube, &tets);
-        let span = SourceSpan::new(12, 48);
-        let errors = off_body_errors(
-            &[
-                target([0.5, 0.5, 0.5], 0.0),
-                spanned([0.5, 0.5, 11.0], span),
-            ],
-            &cube,
-            h_max,
-        );
-        let [error] = errors.as_slice() else {
-            panic!("expected exactly one off-body Error, got {errors:?}");
-        };
-        assert_coded_error(
-            error,
-            DiagnosticCode::FeaPointOffBody,
-            &["PointSupport", "[0.5, 0.5, 11.0]", "10.024969", "1.732051"],
-        );
-        assert!(
-            error.labels.iter().any(|label| label.span == span),
-            "the error is labelled at the off-body point's span: {error:?}"
-        );
-        assert!(off_body_errors(&[target([0.5, 0.5, 0.5], 0.0)], &cube, h_max).is_empty());
     }
 
     // ── unrestrained_rigid_body_modes / rigid_restraint_error ───────────────
