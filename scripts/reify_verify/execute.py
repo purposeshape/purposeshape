@@ -47,21 +47,26 @@ verdict (sweep), the detect record a recording test run leaves for
 replaces it too) and the instrumentation journal's record (journal), each
 carrying the run's status; then the test-count tally's scratch dir is
 removed; and a nextest config the plan generated is removed, though a
-caller's never is. The test-unit cache's close (testunits) comes after the
-teardown, when every test has ended, on every way out, a refusal, an empty
-plan and a signal among them. A run that ended by itself closes before its
-records, which may then say what the session replayed. A signalled one
-closes last, and makes no other call: a close may take minutes, and whoever
-sent the signal may send KILL seconds later. In either order, what the first
-raises does not skip the second. Any other exception is raised again after
-the cleanup. Each step
-runs under the journal's env for it, with the tally's additions (testcounts)
-and, for a pass's run alone, the test-unit cache's session (testunits),
-and the journal and the tally note each step's start and end, the detect
-record each step's failure. Only a run
-that executed every step attests its test counts: after the last step, held
-failures included, and for an empty plan; never on an early stop, a refusal
-or a signal. Importing this module installs no handler and creates nothing.
+caller's never is. Any other exception is raised again after the cleanup.
+
+The test-unit cache's close (testunits) is made once on every way out, when
+every test has ended. A run that executed every step makes it right after
+the last, its lane joined and its status printed; that close may take
+minutes, and a signal during it ends the run like any other, so the records
+are written at once. On any other way out the cleanup makes it, after the
+teardown: a run that ended by itself, by a failure or a refusal, closes
+before its records, and a signalled one last, since whoever sent the signal
+may send KILL seconds later. In either order, what the first raises does not
+skip the second.
+
+Each step runs under the journal's env for it, with the tally's additions
+(testcounts) and, for a pass's run alone, the test-unit cache's session
+(testunits), and the journal and the tally note each step's start and end,
+the detect record each step's failure. Only a run that executed every step
+attests its test counts, held failures included, and for an empty plan;
+never on an early stop, a refusal or a signal. It attests after the close,
+whose report holds the tests of the programs a pass went without. Importing
+this module installs no handler and creates nothing.
 """
 
 import signal
@@ -191,9 +196,10 @@ class RunState:
         self.units: TestUnits | NoTestUnits = NoTestUnits()
 
     def clean_up(self, status: int, signal_name: str):
-        """Tear down and release the live processes, then end the test-unit cache's session and finish the run's
-        records and temporary files: in that order, or the other way round after a signal, which leaves no time
-        to wait for the session. `signal_name` is the INT, TERM or HUP that ended the run, else ""."""
+        """Tear down and release the live processes, then end the test-unit cache's session, unless the run has,
+        and finish the run's records and temporary files: in that order, or the other way round after a signal,
+        which leaves no time to wait for the session. `signal_name` is the INT, TERM or HUP that ended the run,
+        else ""."""
         if self.live is not None:
             self.live.close()
         close, finish = self.units.close, partial(self._finish, status, signal_name)
@@ -342,25 +348,24 @@ def _run_plan(
     detect: Recorder | NoRecorder,
     units: TestUnits | NoTestUnits,
 ) -> int:
-    """The plan's status. The tally attests only where every step has run: an early return skips it."""
+    """The plan's status. Only where every step has run is the test-unit session closed here, and the tests the
+    tally and that session counted attested: an early return skips both, and leaves the close to the cleanup."""
     plan = planned.plan
     emit(planned.diagnostics)
     _print(render.retry_marker_lines(plan.retry_marker))
-    if not plan.steps:
-        tally.attest()
-        emit((_nothing_to_verify(plan),))
-        return 0
     held = 0
     for index, step in enumerate(plan.steps):
         status = _run_recorded_step(index, plan.steps, live, journal, tally, detect, units)
         if status and not step.defers_failure:
             return held or status
         held = held or status
-    tally.attest()
-    if held:
-        return held
-    emit((_all_checks_passed(plan),))
-    return 0
+    if not plan.steps:
+        emit((_nothing_to_verify(plan),))
+    elif not held:
+        emit((_all_checks_passed(plan),))
+    units.close()
+    tally.attest(units.left_out_tests())
+    return held
 
 
 def _run_recorded_step(

@@ -261,7 +261,9 @@ class TestUnits:
         return self._limits[config]
 
     def close(self) -> None:
-        """End the session, count what its report says and print that: the call every way out of the run makes, once."""
+        """End the session, count what its report says and print that; a second call does nothing.
+
+        The run makes it after its last step, and the cleanup on every way out, for a run that stopped before."""
         if self._closed:
             return
         self._closed = True

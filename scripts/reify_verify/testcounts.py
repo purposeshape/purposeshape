@@ -6,6 +6,9 @@ count; no reader raises:
 
 - NEXTEST_JUNIT: the <testcase> elements of the pass's own JUnit report,
   vouched for as the whole selection by the pass's exit 0 (nextest_counts).
+  It holds every test that ran or that the test-unit cache replayed. The
+  tests of a program the cache left out of the pass are in no report, so
+  attest adds them from the session's own (testunits.left_out_tests).
 - VITEST_REPORT: the lines the reporter both vitest suites register
   (gui/vitest-test-counts-reporter.ts, the line schema's home) appends, one
   per vitest run (vitest_counts).
@@ -22,7 +25,9 @@ run_all step's event file only when the run keeps no journal, since a
 journal gives each step a fresh one), clears the shared JUnit report before a
 nextest pass, records each counted step's reading, and attest writes the
 summed counts, or, when any count is unknown, nothing and one line naming the
-step and why. Nothing it does raises or changes a status: a counted step it
+step and why. The tests a pass left out count as unknown only when it left
+some out: with every program built, its report is the whole selection, whatever
+became of the session's. Nothing it does raises or changes a status: a counted step it
 has no reader for is an Unknown too.
 
 Why each counts as it does: docs/notes/verify-pipeline-design.md, "Test-count
@@ -49,12 +54,16 @@ from reify_verify.plan import (
     CountedBy,
     Guarded,
     InfraLeafLoop,
+    NextestRun,
     NodeLaneStart,
     NodeProject,
     SlotFdClosed,
     Step,
     VitestRecorded,
+    pass_body,
 )
+from reify_verify.programs import PassName
+from reify_verify.unitdocuments import Uncounted
 
 VITEST_COUNTS_ENV = "REIFY_VITEST_TEST_COUNTS"
 SCRATCH_PREFIX = "reify-verify-counts."
@@ -184,6 +193,17 @@ def infra_script_counts(guard: Path, status: int) -> Reading:
     return _green(members, status, f"the check {guard}")
 
 
+def _with_left_out(reading: Reading, step: Step, left_out: Mapping[PassName, int | Uncounted]) -> Reading:
+    """`reading` plus the tests of the programs its step's pass went without: replays, so selected and reported."""
+    run = pass_body(step.command)
+    left = left_out.get(run.files.pass_name) if isinstance(run, NextestRun) else None
+    if left is None or isinstance(reading, Unknown):
+        return reading
+    if isinstance(left, Uncounted):
+        return Unknown(f"the pass went without programs, and how many tests they hold is unknown: {left.reason}")
+    return reading + TestCounts(left, left)
+
+
 class NoTally:
     """A run dark-factory asked for no attestation: its steps run under the env given, and nothing is counted."""
 
@@ -196,7 +216,7 @@ class NoTally:
     def step_ended(self, _index: int, _step: Step, _env: Mapping[str, str], _status: int) -> None:
         return None
 
-    def attest(self) -> None:
+    def attest(self, _left_out: Mapping[PassName, int | Uncounted]) -> None:
         return None
 
     def close(self) -> None:
@@ -244,11 +264,12 @@ class TestTally:
         if step.counted_by is not None:
             self._readings.append((index, step, self._reading(step, env, status)))
 
-    def attest(self) -> None:
-        """Write the sum of every counted step's reading; when one is unknown, write nothing and say which."""
+    def attest(self, left_out: Mapping[PassName, int | Uncounted]) -> None:
+        """Write the sum of every counted step's reading and of the tests each pass left out (`left_out`, as
+        testunits.left_out_tests gives them); when one is unknown, write nothing and say which."""
         total = TestCounts(0, 0)
         for index, step, read in self._readings:
-            reading = read()
+            reading = _with_left_out(read(), step, left_out)
             if isinstance(reading, Unknown):
                 emit((f"{WITHHELD}step {index} ({step.phase.value}) cannot be counted: {reading.reason}",))
                 return
