@@ -37,6 +37,29 @@ pub(crate) fn off_body_errors<'a>(
         .collect()
 }
 
+/// The one `FeaPointSingularity` Info of a solve whose resultant or reaction
+/// acts on a single node (`radius == 0`), naming those kinds and labelled at
+/// the first such target; `None` when every radius spreads it
+/// (coordinate-target-fea C9).
+pub(crate) fn point_singularity_info<'a>(
+    targets: impl IntoIterator<Item = (PointTargetKind, &'a PointTarget)>,
+) -> Option<Diagnostic> {
+    let points: Vec<_> = targets
+        .into_iter()
+        .filter(|(_, target)| target.radius == 0.0)
+        .collect();
+    let (_, first) = points.first()?;
+    let message = format!(
+        "max_von_mises includes a mesh-dependent stress singularity at each radius-0 {}: it \
+         grows as the mesh is refined; a radius > 0 spreads it over a patch",
+        kind_names(points.iter().map(|(kind, _)| *kind))
+    );
+    Some(labelled(
+        Diagnostic::info(message).with_code(DiagnosticCode::FeaPointSingularity),
+        first.span,
+    ))
+}
+
 /// The distinct stdlib names of `kinds`, in their order of first appearance,
 /// as a diagnostic lists them: `PointSupport, PointForce`.
 pub(crate) fn kind_names(kinds: impl IntoIterator<Item = PointTargetKind>) -> String {

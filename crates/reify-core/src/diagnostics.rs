@@ -654,6 +654,9 @@ pub enum DiagnosticCode {
     /// Info: reports where a coordinate target of a completed solve resolved.
     FeaPointTargetResolved,
 
+    /// Info: peak stress includes the mesh-dependent singularity of a radius-0
+    /// coordinate target.
+    FeaPointSingularity,
 
     /// Error: two ambient defaults in one scope name the same type.
     DuplicateAmbientDefault,

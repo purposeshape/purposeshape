@@ -1382,6 +1382,9 @@ fn solve_tet_route(
         return Err(Box::new(ComputeOutcome::Cancelled));
     }
     route_diagnostics.push(strategy_info(&fea.report, fea.factor_from.as_deref()));
+    route_diagnostics.extend(point_diagnostics::point_singularity_info(
+        boundary.coordinate_targets(),
+    ));
     let grid = seed_grid(&fea);
 
     let (aposteriori, refined_solve) =
