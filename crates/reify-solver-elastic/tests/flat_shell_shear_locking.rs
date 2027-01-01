@@ -119,7 +119,7 @@ fn flat_shell_elements_annihilate_rigid_body_modes_on_non_unit_triangles() {
     for tri in &NON_UNIT_TRIANGLES {
         for (kernel_name, kernel) in FLAT_KERNELS {
             let k = kernel(&tri.nodes, ELEMENT_THICKNESS, &mat);
-            let k_max = linf(&k.data);
+            let k_max = linf(k.as_row_major());
             for (mode_idx, mode) in rigid_body_modes(&tri.nodes).iter().enumerate() {
                 let residual = linf(&matvec(&k, mode));
                 let tol = 1e-9 * k_max * linf(mode);

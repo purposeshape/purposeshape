@@ -2503,13 +2503,13 @@ fn degenerate_element_stiffness_diagonals_stay_nonnegative_when_directors_oppose
     // Find the maximum diagonal value (the scale of the relative tolerance
     // below).
     let kmax = (0..NDOF)
-        .map(|i| k_e.data[i * NDOF + i].abs())
+        .map(|i| k_e.get(i, i).abs())
         .fold(0.0_f64, f64::max);
 
     // (a) Node-0 translational diagonals must be strictly positive.
     //     On buggy code (signed det) the entire K is negated → they are negative.
     for dof in 0..3usize {
-        let diag = k_e.data[dof * NDOF + dof];
+        let diag = k_e.get(dof, dof);
         assert!(
             diag > 0.0,
             "node-0 translational diagonal k[{dof},{dof}] = {diag:.6e} must be \
@@ -2521,7 +2521,7 @@ fn degenerate_element_stiffness_diagonals_stay_nonnegative_when_directors_oppose
     // (b) No diagonal may be negative beyond a 1e-9·kmax tolerance.
     let tol = 1.0e-9 * kmax;
     for i in 0..NDOF {
-        let diag = k_e.data[i * NDOF + i];
+        let diag = k_e.get(i, i);
         assert!(
             diag >= -tol,
             "diagonal k[{i},{i}] = {diag:.6e} is negative (below −{tol:.2e}); \

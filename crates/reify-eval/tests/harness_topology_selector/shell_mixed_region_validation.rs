@@ -327,7 +327,7 @@ fn solve_flexure_on_block(
                     for beta in 0..3_usize {
                         let col_g = 6 * nb + beta;
                         let col_l = 3 * b + beta;
-                        dk[row_g * ndof + col_g] += ke.data[row_l * ke.n_dofs + col_l];
+                        dk[row_g * ndof + col_g] += ke.get(row_l, col_l);
                     }
                 }
             }
@@ -344,7 +344,7 @@ fn solve_flexure_on_block(
                     for beta in 0..6_usize {
                         let col_g = 6 * nb + beta;
                         let col_l = 6 * b + beta;
-                        dk[row_g * ndof + col_g] += ke.data[row_l * ke.n_dofs + col_l];
+                        dk[row_g * ndof + col_g] += ke.get(row_l, col_l);
                     }
                 }
             }

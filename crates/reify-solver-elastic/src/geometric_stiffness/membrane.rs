@@ -67,9 +67,9 @@ impl MembranePrestress {
 /// membrane under an in-plane prestress resultant.
 ///
 /// `nodes` are the three physical vertex positions in global coordinates.
-/// `prestress` is the in-plane stress resultant `S` (local frame). Returns an
-/// [`ElementStiffness`] with `n_dofs = 9`, row-major, sharing the `3·node +
-/// axis` DOF layout of [`ElementStiffness`].
+/// `prestress` is the in-plane stress resultant `S` (local frame). Returns a
+/// row-major [`ElementStiffness`] with `n_dofs = 9` and DOF stride 3
+/// (`3·node + axis`).
 #[allow(clippy::needless_range_loop)]
 pub fn geometric_element_stiffness_membrane_cst(
     nodes: &[[f64; 3]; 3],
@@ -145,7 +145,7 @@ fn geometric_element_stiffness_membrane_cst_with_frame(
     let mut kg = ElementStiffness::zeros(9);
     for i in 0..9 {
         for j in 0..9 {
-            kg.data[i * 9 + j] = k_glob[i][j];
+            kg.set(i, j, k_glob[i][j]);
         }
     }
     kg
@@ -183,9 +183,11 @@ pub fn membrane_tangent_stiffness(
     let dn = shell_kinematics(nodes, &frame).dn;
     let ke = element_stiffness_membrane_cst_with_frame(&frame, &dn, thickness, material);
     let kg = geometric_element_stiffness_membrane_cst_with_frame(&frame, &dn, prestress);
-    let mut kt = ElementStiffness::zeros(9);
-    for i in 0..81 {
-        kt.data[i] = ke.data[i] + kg.data[i];
+    let mut kt = ke;
+    for i in 0..9 {
+        for j in 0..9 {
+            kt.add(i, j, kg.get(i, j));
+        }
     }
     kt
 }
@@ -227,8 +229,8 @@ mod tests {
     fn kg_unit_triangle_hand_values() {
         let n = 1000.0_f64;
         let kg = geometric_element_stiffness_membrane_cst(&UNIT_TRI, &MembranePrestress::isotropic(n));
-        assert_eq!(kg.n_dofs, 9);
-        assert_eq!(kg.data.len(), 81);
+        assert_eq!(kg.n_dofs(), 9);
+        assert_eq!(kg.as_row_major().len(), 81);
         assert_close(kg.get(2, 2), n, 1e-12, "K_g(w0,w0)=N");
         assert_close(kg.get(5, 5), 0.5 * n, 1e-12, "K_g(w1,w1)=0.5N");
         assert_close(kg.get(8, 8), 0.5 * n, 1e-12, "K_g(w2,w2)=0.5N");
@@ -255,7 +257,7 @@ mod tests {
     #[test]
     fn kg_zero_prestress_yields_zero_matrix() {
         let kg = geometric_element_stiffness_membrane_cst(&UNIT_TRI, &MembranePrestress::zero());
-        for (idx, &v) in kg.data.iter().enumerate() {
+        for (idx, &v) in kg.as_row_major().iter().enumerate() {
             assert_eq!(v, 0.0, "K_g[{idx}]={v} with zero prestress, expected 0");
         }
     }
@@ -279,8 +281,10 @@ mod tests {
             geometric_element_stiffness_membrane_cst(&UNIT_TRI, &MembranePrestress::isotropic(100.0));
         let kg2 =
             geometric_element_stiffness_membrane_cst(&UNIT_TRI, &MembranePrestress::isotropic(200.0));
+        let kg1 = kg1.as_row_major();
+        let kg2 = kg2.as_row_major();
         for i in 0..81 {
-            assert_close(kg2.data[i], 2.0 * kg1.data[i], 1e-12, &format!("linear idx {i}"));
+            assert_close(kg2[i], 2.0 * kg1[i], 1e-12, &format!("linear idx {i}"));
         }
     }
 
@@ -339,8 +343,8 @@ mod tests {
             &nu_zero_material(2.0),
             &MembranePrestress::isotropic(100.0),
         );
-        assert_eq!(kt.n_dofs, 9);
-        assert_eq!(kt.data.len(), 81);
+        assert_eq!(kt.n_dofs(), 9);
+        assert_eq!(kt.as_row_major().len(), 81);
     }
 
     // (b) zero prestress ⇒ K_t equals K_e entrywise (K_g is identically zero,
@@ -351,8 +355,10 @@ mod tests {
         let mat = nu_zero_material(70.0e9);
         let ke = element_stiffness_membrane_cst(&UNIT_TRI, t, &mat);
         let kt = membrane_tangent_stiffness(&UNIT_TRI, t, &mat, &MembranePrestress::zero());
+        let ke = ke.as_row_major();
+        let kt = kt.as_row_major();
         for i in 0..81 {
-            assert_close(kt.data[i], ke.data[i], 1e-12, &format!("kt==ke idx {i}"));
+            assert_close(kt[i], ke[i], 1e-12, &format!("kt==ke idx {i}"));
         }
     }
 
@@ -374,10 +380,13 @@ mod tests {
         let kg =
             geometric_element_stiffness_membrane_cst(&tilted, &MembranePrestress::isotropic(n));
         let kt = membrane_tangent_stiffness(&tilted, t, &mat, &MembranePrestress::isotropic(n));
+        let ke = ke.as_row_major();
+        let kg = kg.as_row_major();
+        let kt = kt.as_row_major();
         for i in 0..81 {
             assert_close(
-                kt.data[i],
-                ke.data[i] + kg.data[i],
+                kt[i],
+                ke[i] + kg[i],
                 1e-12,
                 &format!("kt==ke+kg idx {i}"),
             );

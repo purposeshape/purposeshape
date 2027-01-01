@@ -44,8 +44,8 @@ fn inverse_transpose_3x3(m: &[[f64; 3]; 3], det: f64) -> [[f64; 3]; 3] {
 /// ordering `(0,0,0), (1,0,0), (0,1,0), (0,0,1)` — same convention as
 /// [`crate::element_stiffness_p1`].
 ///
-/// The returned matrix shares the row-major `(3·node_idx + axis)` layout of
-/// [`ElementStiffness`], so it can be fed into
+/// The returned [`ElementStiffness`] is row-major with DOF stride 3
+/// (`3·node_idx + axis`), so it can be fed into
 /// [`crate::assemble_stiffness`] without any repacking.
 ///
 /// # Formula
@@ -148,7 +148,7 @@ pub fn geometric_element_stiffness_tet_p1(
             for alpha in 0..3 {
                 let row = 3 * a + alpha;
                 let col = 3 * b + alpha;
-                k_g.data[row * N_DOFS + col] += coef;
+                k_g.add(row, col, coef);
             }
         }
     }
@@ -169,21 +169,17 @@ mod tests {
         [0.0, 0.0, 1.0],
     ];
 
-    fn read(k: &ElementStiffness, i: usize, j: usize) -> f64 {
-        k.data[i * k.n_dofs + j]
-    }
-
     #[test]
     fn returns_12_by_12_matrix() {
         let k_g = geometric_element_stiffness_tet_p1(&UNIT_TET, &InitialStress3::uniaxial_z(-1.0));
-        assert_eq!(k_g.n_dofs, 12);
-        assert_eq!(k_g.data.len(), 144);
+        assert_eq!(k_g.n_dofs(), 12);
+        assert_eq!(k_g.as_row_major().len(), 144);
     }
 
     #[test]
     fn zero_stress_yields_zero_matrix() {
         let k_g = geometric_element_stiffness_tet_p1(&UNIT_TET, &InitialStress3::zero());
-        for &v in &k_g.data {
+        for &v in k_g.as_row_major() {
             assert_eq!(v, 0.0, "σ=0 must produce K_g ≡ 0 entrywise");
         }
     }
@@ -193,8 +189,8 @@ mod tests {
         let k_g = geometric_element_stiffness_tet_p1(&UNIT_TET, &InitialStress3::uniaxial_z(-2.5));
         for i in 0..12 {
             for j in 0..12 {
-                let lhs = read(&k_g, i, j);
-                let rhs = read(&k_g, j, i);
+                let lhs = k_g.get(i, j);
+                let rhs = k_g.get(j, i);
                 let scale = lhs.abs().max(rhs.abs()).max(1.0);
                 assert!(
                     (lhs - rhs).abs() < 1e-12 * scale,
@@ -216,7 +212,7 @@ mod tests {
                         if alpha == beta {
                             continue;
                         }
-                        let v = read(&k_g, 3 * a + alpha, 3 * b + beta);
+                        let v = k_g.get(3 * a + alpha, 3 * b + beta);
                         assert_eq!(v, 0.0, "(a,b,α,β) = ({a},{b},{alpha},{beta}) must be 0");
                     }
                 }
@@ -229,14 +225,16 @@ mod tests {
         // K_g is linear in σ — doubling σ doubles every entry.
         let k1 = geometric_element_stiffness_tet_p1(&UNIT_TET, &InitialStress3::uniaxial_z(-1.0));
         let k2 = geometric_element_stiffness_tet_p1(&UNIT_TET, &InitialStress3::uniaxial_z(-2.0));
+        let k1 = k1.as_row_major();
+        let k2 = k2.as_row_major();
         for i in 0..144 {
-            let want = 2.0 * k1.data[i];
-            let got = k2.data[i];
+            let want = 2.0 * k1[i];
+            let got = k2[i];
             let scale = want.abs().max(1.0);
             assert!(
                 (got - want).abs() < 1e-12 * scale,
                 "linearity at idx {i}: got {got}, expected 2·{} = {want}",
-                k1.data[i],
+                k1[i],
             );
         }
     }
@@ -305,7 +303,7 @@ mod tests {
             let mut ku = [0.0_f64; 12];
             for (i, ku_i) in ku.iter_mut().enumerate() {
                 for (j, &u_j) in u.iter().enumerate() {
-                    *ku_i += read(&k_g, i, j) * u_j;
+                    *ku_i += k_g.get(i, j) * u_j;
                 }
             }
             let linf = ku.iter().fold(0.0_f64, |acc, x| acc.max(x.abs()));

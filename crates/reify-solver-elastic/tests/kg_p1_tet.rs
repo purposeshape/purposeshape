@@ -62,11 +62,11 @@ const UNIT_TET: [[f64; 3]; 4] = [
 fn per_element_k_g_is_symmetric() {
     // Non-trivial σ — uniaxial compression along z.
     let k_g = geometric_element_stiffness_tet_p1(&UNIT_TET, &InitialStress3::uniaxial_z(-1.0));
-    assert_eq!(k_g.n_dofs, 12, "P1 tet K_g must be 12-DOF");
+    assert_eq!(k_g.n_dofs(), 12, "P1 tet K_g must be 12-DOF");
     for i in 0..12 {
         for j in 0..12 {
-            let lhs = k_g.data[i * 12 + j];
-            let rhs = k_g.data[j * 12 + i];
+            let lhs = k_g.get(i, j);
+            let rhs = k_g.get(j, i);
             let scale = lhs.abs().max(rhs.abs()).max(1.0);
             assert!(
                 (lhs - rhs).abs() < 1e-12 * scale,
@@ -80,7 +80,7 @@ fn per_element_k_g_is_symmetric() {
 fn per_element_k_g_with_zero_stress_is_identically_zero() {
     // Rank-0 contract: σ ≡ 0 ⇒ K_g ≡ 0 entrywise.
     let k_g = geometric_element_stiffness_tet_p1(&UNIT_TET, &InitialStress3::zero());
-    for (idx, &v) in k_g.data.iter().enumerate() {
+    for (idx, &v) in k_g.as_row_major().iter().enumerate() {
         assert_eq!(v, 0.0, "K_g[{idx}] = {v}, expected 0 under σ = 0");
     }
 }

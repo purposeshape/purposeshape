@@ -82,8 +82,12 @@ mod tests {
         let mat = dimensionless_steel_like();
         let phys = scaled_unit_hex_phys_nodes(1.0);
         let k = element_stiffness_hex_p1(&phys, &mat);
-        assert_eq!(k.n_dofs, 24, "hex K_e must be 24×24 (8 nodes × 3 axes)");
-        assert_eq!(k.data.len(), 576, "hex K_e data must have 576 entries");
+        assert_eq!(k.n_dofs(), 24, "hex K_e must be 24×24 (8 nodes × 3 axes)");
+        assert_eq!(
+            k.as_row_major().len(),
+            576,
+            "hex K_e data must have 576 entries"
+        );
     }
 
     #[test]

@@ -53,15 +53,23 @@ fn unit_p2_phys() -> [[f64; 3]; 10] {
 fn kg_p2_returns_30x30_matrix() {
     let phys = unit_p2_phys();
     let k_g = geometric_element_stiffness_tet_p2(&phys, &InitialStress3::uniaxial_z(-1.0));
-    assert_eq!(k_g.n_dofs, 30, "P2 tet K_g must be 30-DOF (10 nodes × 3 axes)");
-    assert_eq!(k_g.data.len(), 900, "K_g data must have 30² = 900 entries");
+    assert_eq!(
+        k_g.n_dofs(),
+        30,
+        "P2 tet K_g must be 30-DOF (10 nodes × 3 axes)"
+    );
+    assert_eq!(
+        k_g.as_row_major().len(),
+        900,
+        "K_g data must have 30² = 900 entries"
+    );
 }
 
 #[test]
 fn kg_p2_zero_stress_yields_zero_matrix() {
     let phys = unit_p2_phys();
     let k_g = geometric_element_stiffness_tet_p2(&phys, &InitialStress3::zero());
-    for (idx, &v) in k_g.data.iter().enumerate() {
+    for (idx, &v) in k_g.as_row_major().iter().enumerate() {
         assert_eq!(v, 0.0, "σ=0 ⇒ K_g[{idx}] must be exactly 0.0");
     }
 }
@@ -88,14 +96,16 @@ fn kg_p2_linear_in_stress_magnitude() {
     let phys = unit_p2_phys();
     let k1 = geometric_element_stiffness_tet_p2(&phys, &InitialStress3::uniaxial_z(-1.0));
     let k2 = geometric_element_stiffness_tet_p2(&phys, &InitialStress3::uniaxial_z(-2.0));
+    let k1 = k1.as_row_major();
+    let k2 = k2.as_row_major();
     for i in 0..900 {
-        let want: f64 = 2.0 * k1.data[i];
-        let got: f64 = k2.data[i];
-        let scale = want.abs().max(k1.data[i].abs()).max(1.0);
+        let want: f64 = 2.0 * k1[i];
+        let got: f64 = k2[i];
+        let scale = want.abs().max(k1[i].abs()).max(1.0);
         assert!(
             (got - want).abs() < 1e-12 * scale,
             "linearity at idx {i}: got {got}, expected 2·{} = {want}",
-            k1.data[i],
+            k1[i],
         );
     }
 }

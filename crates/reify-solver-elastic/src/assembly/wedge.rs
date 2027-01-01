@@ -84,8 +84,12 @@ mod tests {
         let mat = dimensionless_steel_like();
         let phys = scaled_unit_wedge_phys_nodes(1.0);
         let k = element_stiffness_wedge_p1(&phys, &mat);
-        assert_eq!(k.n_dofs, 18, "wedge K_e must be 18×18 (6 nodes × 3 axes)");
-        assert_eq!(k.data.len(), 324, "wedge K_e data must have 324 entries");
+        assert_eq!(k.n_dofs(), 18, "wedge K_e must be 18×18 (6 nodes × 3 axes)");
+        assert_eq!(
+            k.as_row_major().len(),
+            324,
+            "wedge K_e data must have 324 entries"
+        );
     }
 
     #[test]

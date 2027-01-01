@@ -6,8 +6,8 @@
 //! shell mass kernels and the row-sum-lumped variant are out of scope for
 //! this task.
 //!
-//! The element matrix shares the row-major `(3·node + axis)` DOF layout of
-//! [`crate::assembly::ElementStiffness`], so the global mass matrix `M` is
+//! The element matrix is a row-major [`crate::assembly::ElementStiffness`] with
+//! DOF stride 3 (`3·node + axis`), so the global mass matrix `M` is
 //! assembled by handing each element `M_e` to the existing
 //! [`crate::assemble_stiffness`] scatter primitive — no new
 //! global-API surface needed (the assembler is agnostic to `K` vs `K_g`
@@ -24,8 +24,8 @@ use crate::math::MIN_JACOBIAN_DET;
 /// ordering `(0,0,0), (1,0,0), (0,1,0), (0,0,1)` — same convention as
 /// [`crate::element_stiffness_p1`] and [`crate::geometric_element_stiffness_tet_p1`].
 ///
-/// The returned matrix shares the row-major `(3·node_idx + axis)` layout of
-/// [`ElementStiffness`], so it can be fed into [`crate::assemble_stiffness`]
+/// The returned [`ElementStiffness`] is row-major with DOF stride 3
+/// (`3·node_idx + axis`), so it can be fed into [`crate::assemble_stiffness`]
 /// without any repacking (the assembler treats `k_e` opaquely — K vs K_g vs M).
 ///
 /// # Formula
@@ -125,7 +125,7 @@ pub fn consistent_element_mass_tet_p1(
             for alpha in 0..3 {
                 let row = 3 * a + alpha;
                 let col = 3 * b + alpha;
-                m_e.data[row * N_DOFS + col] += coef;
+                m_e.add(row, col, coef);
             }
         }
     }
@@ -150,16 +150,16 @@ mod tests {
         [0.0, 0.0, 1.0],
     ];
 
-    fn read(m: &ElementStiffness, i: usize, j: usize) -> f64 {
-        m.data[i * m.n_dofs + j]
-    }
-
     #[test]
     fn consistent_mass_tet_p1_returns_12_by_12_element_stiffness() {
         let m_e = consistent_element_mass_tet_p1(&UNIT_TET, 1.0);
-        assert_eq!(m_e.n_dofs, 12, "P1 tet M_e must be 12-DOF (4 nodes × 3 axes)");
         assert_eq!(
-            m_e.data.len(),
+            m_e.n_dofs(),
+            12,
+            "P1 tet M_e must be 12-DOF (4 nodes × 3 axes)"
+        );
+        assert_eq!(
+            m_e.as_row_major().len(),
             144,
             "row-major 12×12 storage must have 144 entries"
         );
@@ -174,8 +174,8 @@ mod tests {
         let m_e = consistent_element_mass_tet_p1(&UNIT_TET, 2.5);
         for i in 0..12 {
             for j in 0..12 {
-                let lhs = read(&m_e, i, j);
-                let rhs = read(&m_e, j, i);
+                let lhs = m_e.get(i, j);
+                let rhs = m_e.get(j, i);
                 let scale = lhs.abs().max(rhs.abs()).max(1.0);
                 assert!(
                     (lhs - rhs).abs() < 1e-12 * scale,
@@ -196,7 +196,7 @@ mod tests {
         let mut total: f64 = 0.0;
         for a in 0..4 {
             for b in 0..4 {
-                total += read(&m_e, 3 * a, 3 * b);
+                total += m_e.get(3 * a, 3 * b);
             }
         }
         let expected = 1.0_f64 / 6.0;
@@ -210,7 +210,7 @@ mod tests {
         let mut total_steel: f64 = 0.0;
         for a in 0..4 {
             for b in 0..4 {
-                total_steel += read(&m_e_steel, 3 * a, 3 * b);
+                total_steel += m_e_steel.get(3 * a, 3 * b);
             }
         }
         let expected_steel = 7850.0_f64 / 6.0;
@@ -226,14 +226,16 @@ mod tests {
         // Mirrors geometric_stiffness/tet.rs::linear_in_stress_magnitude.
         let m1 = consistent_element_mass_tet_p1(&UNIT_TET, 1.0);
         let m2 = consistent_element_mass_tet_p1(&UNIT_TET, 2.0);
+        let m1 = m1.as_row_major();
+        let m2 = m2.as_row_major();
         for i in 0..144 {
-            let want = 2.0 * m1.data[i];
-            let got = m2.data[i];
+            let want = 2.0 * m1[i];
+            let got = m2[i];
             let scale = want.abs().max(1.0);
             assert!(
                 (got - want).abs() < 1e-12 * scale,
                 "linearity at idx {i}: got {got}, expected 2·{} = {want}",
-                m1.data[i],
+                m1[i],
             );
         }
     }
@@ -252,14 +254,16 @@ mod tests {
         ];
         let m_unit = consistent_element_mass_tet_p1(&UNIT_TET, 1.0);
         let m_scaled = consistent_element_mass_tet_p1(&SCALED_TET, 1.0);
+        let m_unit = m_unit.as_row_major();
+        let m_scaled = m_scaled.as_row_major();
         for i in 0..144 {
-            let want = 8.0 * m_unit.data[i];
-            let got = m_scaled.data[i];
+            let want = 8.0 * m_unit[i];
+            let got = m_scaled[i];
             let scale = want.abs().max(1.0);
             assert!(
                 (got - want).abs() < 1e-12 * scale,
                 "volume scaling at idx {i}: got {got}, expected 8·{} = {want}",
-                m_unit.data[i],
+                m_unit[i],
             );
         }
     }
@@ -281,7 +285,7 @@ mod tests {
         let mut total: f64 = 0.0;
         for a in 0..4 {
             for b in 0..4 {
-                total += read(&m_e, 3 * a, 3 * b);
+                total += m_e.get(3 * a, 3 * b);
             }
         }
         let expected = 1.0_f64 / 6.0;
@@ -290,7 +294,7 @@ mod tests {
             "left-handed total axis-0 mass = {total}, expected {expected} (det.abs() must be used)",
         );
         for i in 0..12 {
-            let d = read(&m_e, i, i);
+            let d = m_e.get(i, i);
             assert!(d > 0.0, "diagonal entry M[{i},{i}] = {d}, expected > 0");
         }
     }
@@ -300,7 +304,7 @@ mod tests {
         let mut acc = 0.0_f64;
         for i in 0..12 {
             for j in 0..12 {
-                acc += u[i] * read(m, i, j) * u[j];
+                acc += u[i] * m.get(i, j) * u[j];
             }
         }
         acc
@@ -502,7 +506,7 @@ mod tests {
                         if alpha == beta {
                             continue;
                         }
-                        let v = read(&m_e, 3 * a + alpha, 3 * b + beta);
+                        let v = m_e.get(3 * a + alpha, 3 * b + beta);
                         assert_eq!(v, 0.0, "(a,b,α,β) = ({a},{b},{alpha},{beta}) must be 0");
                     }
                 }

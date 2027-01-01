@@ -49,8 +49,8 @@ pub(crate) const MIN_BAR_LENGTH: f64 = 1.0e-30;
 ///
 /// # DOF layout
 ///
-/// `dof = 3 * node_idx + axis`, matching [`ElementStiffness`]'s `3·node+axis`
-/// convention. Node 0 → DOFs 0–2, node 1 → DOFs 3–5.
+/// The returned [`ElementStiffness`] is row-major with DOF stride 3:
+/// `dof = 3 * node_idx + axis`. Node 0 → DOFs 0–2, node 1 → DOFs 3–5.
 ///
 /// # Panics
 ///
@@ -100,7 +100,7 @@ pub fn element_stiffness_bar_p1(
                 for j in 0..3usize {
                     let row = 3 * a + i;
                     let col = 3 * b + j;
-                    ke.data[row * 6 + col] = sign * k * c[i] * c[j];
+                    ke.set(row, col, sign * k * c[i] * c[j]);
                 }
             }
         }
@@ -120,8 +120,8 @@ mod tests {
         let nodes = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
         let section = BarSection { youngs_modulus: 1.0, area: 1.0 };
         let ke = element_stiffness_bar_p1(&nodes, &section);
-        assert_eq!(ke.n_dofs, 6);
-        assert_eq!(ke.data.len(), 36);
+        assert_eq!(ke.n_dofs(), 6);
+        assert_eq!(ke.as_row_major().len(), 36);
     }
 
     // (b) axial bar (0,0,0)→(L,0,0), c=(1,0,0)
@@ -222,8 +222,14 @@ mod tests {
         let nodes = [[0.0, 0.0, 0.0], [l, 0.0, 0.0]];
         let ke1 = element_stiffness_bar_p1(&nodes, &BarSection { youngs_modulus: e, area: a });
         let ke2 = element_stiffness_bar_p1(&nodes, &BarSection { youngs_modulus: e, area: 2.0 * a });
+        let (entries1, entries2) = (ke1.as_row_major(), ke2.as_row_major());
         for i in 0..36 {
-            assert_close(ke2.data[i], 2.0 * ke1.data[i], 1e-12, &format!("area·2 idx {i}"));
+            assert_close(
+                entries2[i],
+                2.0 * entries1[i],
+                1e-12,
+                &format!("area·2 idx {i}"),
+            );
         }
         let nodes_2l = [[0.0, 0.0, 0.0], [2.0 * l, 0.0, 0.0]];
         let ke3 = element_stiffness_bar_p1(&nodes_2l, &BarSection { youngs_modulus: e, area: a });

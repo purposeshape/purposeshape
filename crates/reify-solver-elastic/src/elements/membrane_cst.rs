@@ -100,7 +100,7 @@ pub(crate) fn element_stiffness_membrane_cst_with_frame(
     let mut ke = ElementStiffness::zeros(9);
     for i in 0..9 {
         for j in 0..9 {
-            ke.data[i * 9 + j] = 0.5 * (k_glob[i][j] + k_glob[j][i]);
+            ke.set(i, j, 0.5 * (k_glob[i][j] + k_glob[j][i]));
         }
     }
     ke
@@ -149,12 +149,12 @@ mod tests {
         }
     }
 
-    // (a) shape: n_dofs == 9 and data.len() == 81.
+    // (a) shape: 9 DOFs and 81 entries.
     #[test]
     fn ke_returns_9x9() {
         let k = element_stiffness_membrane_cst(&UNIT_TRI, 0.1, &nu_zero_material(2.0));
-        assert_eq!(k.n_dofs, 9);
-        assert_eq!(k.data.len(), 81);
+        assert_eq!(k.n_dofs(), 9);
+        assert_eq!(k.as_row_major().len(), 81);
     }
 
     // (b) representative in-plane entries vs hand values (in E·t·A).
@@ -329,7 +329,7 @@ mod tests {
 
         for nodes in [&UNIT_TRI, &tilted] {
             let k = element_stiffness_membrane_cst(nodes, t, &mat);
-            let max_abs = linf(&k.data).max(1.0);
+            let max_abs = linf(k.as_row_major()).max(1.0);
             for axis in 0..3 {
                 let mut u = [0.0_f64; 9];
                 for node in 0..3 {

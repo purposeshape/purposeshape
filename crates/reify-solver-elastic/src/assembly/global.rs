@@ -77,9 +77,9 @@ impl<'a> AssemblyElement<'a> {
             "AssemblyElement {{ id: {} }} has empty connectivity \
              (k_e.n_dofs = {}); cannot derive dofs_per_node from zero nodes",
             id,
-            k_e.n_dofs,
+            k_e.n_dofs(),
         );
-        let remainder = k_e.n_dofs % n_local;
+        let remainder = k_e.n_dofs() % n_local;
         assert!(
             remainder == 0,
             "AssemblyElement {{ id: {} }} has connectivity.len() = {} \
@@ -88,7 +88,7 @@ impl<'a> AssemblyElement<'a> {
              connectivity.len() so the per-element dofs_per_node is an integer",
             id,
             n_local,
-            k_e.n_dofs,
+            k_e.n_dofs(),
             remainder,
         );
         let element = Self {
@@ -104,7 +104,7 @@ impl<'a> AssemblyElement<'a> {
              must emit at least one DOF per node",
             id,
             n_local,
-            k_e.n_dofs,
+            k_e.n_dofs(),
             dofs_per_node,
         );
         element
@@ -117,7 +117,7 @@ impl<'a> AssemblyElement<'a> {
 
     /// `d_e = k_e.n_dofs / connectivity.len()`, the element's DOF stride.
     fn dofs_per_node(&self) -> usize {
-        self.k_e.n_dofs / self.connectivity.len()
+        self.k_e.n_dofs() / self.connectivity.len()
     }
 }
 
@@ -751,7 +751,7 @@ mod tests {
     fn single_p1_element_identity_connectivity_matches_k_e_bit_for_bit() {
         let mat = dimensionless_steel_like();
         let k_e = element_stiffness_p1(&UNIT_TET_P1, &mat);
-        assert_eq!(k_e.n_dofs, 12);
+        assert_eq!(k_e.n_dofs(), 12);
 
         let connectivity = [0usize, 1, 2, 3];
         let element = AssemblyElement::new(0, &connectivity, &k_e);
@@ -799,8 +799,8 @@ mod tests {
     fn two_p1_elements_sharing_face_accumulate_at_shared_dofs() {
         let k_e0 = k_e_p1_with_youngs_modulus(1.0);
         let k_e1 = k_e_p1_with_youngs_modulus(2.0);
-        assert_eq!(k_e0.n_dofs, 12);
-        assert_eq!(k_e1.n_dofs, 12);
+        assert_eq!(k_e0.n_dofs(), 12);
+        assert_eq!(k_e1.n_dofs(), 12);
 
         let conn0 = [0usize, 1, 2, 3];
         let conn1 = [1usize, 2, 3, 4];
@@ -905,29 +905,6 @@ mod tests {
         }
     }
 
-    /// A malformed K_e panics through parallel assembly with its own indexing
-    /// message instead of hanging or returning a matrix. Every element of a
-    /// 137-tet chain shares a K_e with no data, so every chunk panics, on the
-    /// calling thread as well as on spawned ones: this pins the end-to-end
-    /// outcome, not which thread's payload arrives.
-    /// `run_chunks_spawned_thread_panic_stops_new_chunks_and_reaches_caller_intact`
-    /// pins that a spawned thread's payload reaches the caller intact.
-    #[test]
-    #[should_panic(expected = "out of bounds")]
-    fn parallel_assembly_of_malformed_k_e_panics_with_its_indexing_message() {
-        let k_e = ElementStiffness {
-            n_dofs: 12,
-            data: vec![],
-        };
-        let conns: Vec<[usize; 4]> = (0..137).map(|i| [i, i + 1, i + 2, i + 3]).collect();
-        let elements: Vec<AssemblyElement<'_>> = conns
-            .iter()
-            .enumerate()
-            .map(|(id, connectivity)| AssemblyElement::new(id, connectivity, &k_e))
-            .collect();
-        let _ = assemble_uncancelled(137 + 3, &elements, 8);
-    }
-
     /// Single P2 element with identity connectivity `[0..10]` → K_global
     /// equals K_e bit-for-bit at every entry.
     ///
@@ -944,7 +921,7 @@ mod tests {
         let mat = dimensionless_steel_like();
         let phys = scaled_p2_phys_nodes(1.0);
         let k_e = element_stiffness_p2(&phys, &mat);
-        assert_eq!(k_e.n_dofs, 30);
+        assert_eq!(k_e.n_dofs(), 30);
 
         let connectivity: [usize; 10] = std::array::from_fn(|i| i);
         assert_eq!(connectivity.len(), 10);
@@ -982,7 +959,7 @@ mod tests {
         let mat = dimensionless_steel_like();
         let phys = scaled_unit_hex_phys_nodes(1.0);
         let k_e = element_stiffness_hex_p1(&phys, &mat);
-        assert_eq!(k_e.n_dofs, 24);
+        assert_eq!(k_e.n_dofs(), 24);
 
         let connectivity: [usize; 8] = std::array::from_fn(|i| i);
         let element = AssemblyElement::new(0, &connectivity, &k_e);
@@ -1030,7 +1007,7 @@ mod tests {
         let mat = dimensionless_steel_like();
         let phys = scaled_unit_wedge_phys_nodes(1.0);
         let k_e = element_stiffness_wedge_p1(&phys, &mat);
-        assert_eq!(k_e.n_dofs, 18);
+        assert_eq!(k_e.n_dofs(), 18);
 
         let connectivity: [usize; 6] = std::array::from_fn(|i| i);
         let element = AssemblyElement::new(0, &connectivity, &k_e);
@@ -1077,7 +1054,7 @@ mod tests {
         let mat = dimensionless_steel_like();
         let phys = scaled_p2_phys_nodes(1.0);
         let k_e = element_stiffness_p2(&phys, &mat);
-        assert_eq!(k_e.n_dofs, 30);
+        assert_eq!(k_e.n_dofs(), 30);
 
         let connectivity: [usize; 10] = std::array::from_fn(|i| i);
         let element = AssemblyElement::new(0, &connectivity, &k_e);
@@ -1138,8 +1115,8 @@ mod tests {
         let mat = dimensionless_steel_like();
         let k_e_tet = element_stiffness_p1(&UNIT_TET_P1, &mat);
         let k_e_shell = shell_element_stiffness(&UNIT_TRI, SHELL_T, &mat);
-        assert_eq!(k_e_tet.n_dofs, 12);
-        assert_eq!(k_e_shell.n_dofs, 18);
+        assert_eq!(k_e_tet.n_dofs(), 12);
+        assert_eq!(k_e_shell.n_dofs(), 18);
 
         let conn_tet = [0usize, 1, 2, 3];
         let conn_shell = [0usize, 4, 5];
@@ -1258,7 +1235,7 @@ mod tests {
     fn single_shell_18dof_element_identity_connectivity_matches_k_e_bit_for_bit() {
         let mat = dimensionless_steel_like();
         let k_e = shell_element_stiffness(&UNIT_TRI, SHELL_T, &mat);
-        assert_eq!(k_e.n_dofs, 18);
+        assert_eq!(k_e.n_dofs(), 18);
 
         let connectivity = [0usize, 1, 2];
         let element = AssemblyElement::new(0, &connectivity, &k_e);
@@ -1318,9 +1295,9 @@ mod tests {
         let k_e_tet = element_stiffness_p1(&UNIT_TET_P1, &mat);
         let k_e_hex = element_stiffness_hex_p1(&scaled_unit_hex_phys_nodes(1.0), &mat);
         let k_e_wedge = element_stiffness_wedge_p1(&scaled_unit_wedge_phys_nodes(1.0), &mat);
-        assert_eq!(k_e_tet.n_dofs, 12);
-        assert_eq!(k_e_hex.n_dofs, 24);
-        assert_eq!(k_e_wedge.n_dofs, 18);
+        assert_eq!(k_e_tet.n_dofs(), 12);
+        assert_eq!(k_e_hex.n_dofs(), 24);
+        assert_eq!(k_e_wedge.n_dofs(), 18);
 
         let conn_tet = [0usize, 1, 2, 3];
         let conn_hex = [0usize, 4, 5, 6, 7, 8, 9, 10];
@@ -2265,7 +2242,7 @@ mod tests {
                 signed_unit(s) * 10f64.powi((splitmix64(!s) % 9) as i32 - 4)
             })
             .collect();
-        ElementStiffness { n_dofs, data }
+        ElementStiffness::from_row_major(n_dofs, data)
     }
 
     /// Executable definition of the summation contract (PRD S6): fold every
@@ -2278,13 +2255,13 @@ mod tests {
     ) -> SparseRowMat<usize, f64> {
         let d = elements
             .iter()
-            .map(|e| e.k_e.n_dofs / e.connectivity.len())
+            .map(|e| e.k_e.n_dofs() / e.connectivity.len())
             .max()
             .unwrap_or(3);
         let mut fold: std::collections::BTreeMap<(usize, usize), f64> =
             std::collections::BTreeMap::new();
         for e in elements {
-            let d_e = e.k_e.n_dofs / e.connectivity.len();
+            let d_e = e.k_e.n_dofs() / e.connectivity.len();
             for (a, &node_a) in e.connectivity.iter().enumerate() {
                 for alpha in 0..d_e {
                     for (b, &node_b) in e.connectivity.iter().enumerate() {

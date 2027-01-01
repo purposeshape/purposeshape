@@ -1288,7 +1288,8 @@ mod tests {
     fn a_non_positive_diagonal_fails_naming_its_node_axis_and_coordinates() {
         let mut bar = Bar::new();
         for k_e in &mut bar.stiffness {
-            k_e.data.iter_mut().for_each(|k| *k = -*k);
+            let negated = k_e.as_row_major().iter().map(|k| -k).collect();
+            *k_e = ElementStiffness::from_row_major(k_e.n_dofs(), negated);
         }
         // Node 1 is the lowest free node; node 0 is clamped.
         let error = bar.failed(options(LinearSolverChoice::Auto), &SolveEdge::detached());

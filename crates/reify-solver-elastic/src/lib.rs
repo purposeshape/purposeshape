@@ -103,8 +103,8 @@
 //! let mat = IsotropicElastic { youngs_modulus: 1.0, poisson_ratio: 0.3 };
 //! let _d = plane_stress_d(&mat);
 //! let k = shell_element_stiffness(&nodes, 0.05, &mat);
-//! assert_eq!(k.n_dofs, 18);
-//! assert_eq!(k.data.len(), 324);
+//! assert_eq!(k.n_dofs(), 18);
+//! assert_eq!(k.as_row_major().len(), 324);
 //!
 //! // Degenerate-shell substrate smoke test (Task 4068): the element consumes
 //! // explicit per-node directors + the 3D (ξ,η,ζ) reference coordinate, and the
@@ -115,8 +115,8 @@
 //! let dirs: Vec<Director> = directors_from_facets(&nodes, &[[0, 1, 2]]);
 //! assert_eq!(dirs.len(), 3);
 //! let k_deg = shell_element_stiffness_degenerate(&nodes, &[dirs[0], dirs[1], dirs[2]], &[0.05; 3], &mat);
-//! assert_eq!(k_deg.n_dofs, 18);
-//! assert_eq!(k_deg.data.len(), 324);
+//! assert_eq!(k_deg.n_dofs(), 18);
+//! assert_eq!(k_deg.as_row_major().len(), 324);
 //!
 //! // T7 smoke tests: local_to_global orthonormality + shell_element_stress API typecheck.
 //! let frame_mat: [[f64; 3]; 3] = build_shell_frame(&nodes).local_to_global();
@@ -372,7 +372,7 @@
 //!     [0.0, 0.0, 1.0],
 //! ];
 //! let k_3778 = element_stiffness_p1_with_field(&unit_tet_3778, &field_3778);
-//! assert_eq!(k_3778.n_dofs, 12);
+//! assert_eq!(k_3778.n_dofs(), 12);
 //!
 //! // Task 3795: Tensegrity T1b free-standing form-find — crate-root surface
 //! // pin. Entry behaviour is covered by `tests/form_find_free_entries.rs` and

@@ -65,18 +65,25 @@ fn assert_element_stiffness_bitwise_eq(
     ctx: &str,
 ) {
     assert_eq!(
-        got.n_dofs, expected.n_dofs,
+        got.n_dofs(),
+        expected.n_dofs(),
         "{ctx}: n_dofs mismatch (got {}, expected {})",
-        got.n_dofs, expected.n_dofs,
+        got.n_dofs(),
+        expected.n_dofs(),
     );
     assert_eq!(
-        got.data.len(),
-        expected.data.len(),
+        got.as_row_major().len(),
+        expected.as_row_major().len(),
         "{ctx}: data.len() mismatch (got {}, expected {})",
-        got.data.len(),
-        expected.data.len(),
+        got.as_row_major().len(),
+        expected.as_row_major().len(),
     );
-    for (i, (g, e)) in got.data.iter().zip(expected.data.iter()).enumerate() {
+    for (i, (g, e)) in got
+        .as_row_major()
+        .iter()
+        .zip(expected.as_row_major().iter())
+        .enumerate()
+    {
         assert_eq!(
             g.to_bits(),
             e.to_bits(),
@@ -262,21 +269,22 @@ fn non_trivial_frame_rotates_orthotropic_k_observably_for_tet_p1() {
     let k_rot_90_z = element_stiffness_p1_with_field(&UNIT_TET_P1, &field_rot_90_z);
 
     assert_eq!(
-        k_identity.n_dofs, k_rot_90_z.n_dofs,
+        k_identity.n_dofs(),
+        k_rot_90_z.n_dofs(),
         "tet P1 with_field: n_dofs must match across frames",
     );
     assert_eq!(
-        k_identity.data.len(),
-        k_rot_90_z.data.len(),
+        k_identity.as_row_major().len(),
+        k_rot_90_z.as_row_major().len(),
         "tet P1 with_field: data.len() must match across frames",
     );
 
     let mut max_rel_diff = 0.0_f64;
     let mut max_idx = 0usize;
     for (i, (a, b)) in k_identity
-        .data
+        .as_row_major()
         .iter()
-        .zip(k_rot_90_z.data.iter())
+        .zip(k_rot_90_z.as_row_major().iter())
         .enumerate()
     {
         let scale = a.abs().max(b.abs()).max(1.0);
