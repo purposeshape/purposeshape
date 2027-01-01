@@ -1,7 +1,6 @@
 // Builds a shape offset from an existing shape's faces or edges, OCCT's
 // BRepOffsetAPI family plus zone slabs.
 #include "occt_wrapper_internal.h"
-#include "converged_gprops.h"
 
 // stdlib
 #include <algorithm>
@@ -344,10 +343,15 @@ static TopoDS_Shape offset_curve_planar_wire(const OcctShape& shape, double dist
         }
         return maker.Shape();
     };
-    const auto length_of = [](const TopoDS_Shape& s) {
-        return converged_linear_properties(s).Mass();
+    auto length_of = [](const TopoDS_Shape& s) -> double {
+        GProp_GProps props;
+        BRepGProp::LinearProperties(s, props);
+        return props.Mass();
     };
-    const double spine_len = length_of(wire);
+
+    GProp_GProps spine_props;
+    BRepGProp::LinearProperties(wire, spine_props);
+    const double spine_len = spine_props.Mass();
 
     TopoDS_Shape positive = build_offset(distance);
     return (length_of(positive) >= spine_len) ? positive : build_offset(-distance);

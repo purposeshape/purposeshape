@@ -54,12 +54,6 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/sweep_ops.cpp");
     println!("cargo:rerun-if-changed=cpp/boolean_ops.cpp");
     println!("cargo:rerun-if-changed=cpp/shape_queries.cpp");
-    println!("cargo:rerun-if-changed=cpp/converged_gprops.h");
-    println!("cargo:rerun-if-changed=cpp/converged_gprops.cpp");
-    println!("cargo:rerun-if-changed=cpp/tight_bounds.h");
-    println!("cargo:rerun-if-changed=cpp/tight_bounds.cpp");
-    println!("cargo:rerun-if-changed=cpp/trimmed_domain.h");
-    println!("cargo:rerun-if-changed=cpp/trimmed_domain.cpp");
     println!("cargo:rerun-if-changed=cpp/occt_common.h");
     println!("cargo:rerun-if-changed=cpp/occt_wrapper_internal.h");
     println!("cargo:rerun-if-changed=cpp/step_io.cpp");
@@ -111,9 +105,6 @@ fn main() {
         .file("cpp/sweep_ops.cpp")
         .file("cpp/boolean_ops.cpp")
         .file("cpp/shape_queries.cpp")
-        .file("cpp/converged_gprops.cpp")
-        .file("cpp/tight_bounds.cpp")
-        .file("cpp/trimmed_domain.cpp")
         .file("cpp/step_io.cpp")
         .file("cpp/boolean_safe_frame.cpp")
         .file("cpp/boolean_progress_indicator.cpp")

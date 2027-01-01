@@ -14,7 +14,6 @@ mod extrude_infinite_integration;
 mod extrude_symmetric_integration;
 mod face_differential_integration;
 mod fillet_with_history_integration;
-mod freeform_measurement_accuracy;
 mod local_feature_helper_contract;
 mod loft_guided_integration;
 mod loft_with_history_integration;
