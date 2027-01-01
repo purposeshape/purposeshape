@@ -31,7 +31,7 @@
 
 use reify_core::{ConstraintNodeId, ValueCellId};
 use reify_ir::{Satisfaction, Value, ValueMap};
-use reify_solver_elastic::linear_solve::{AmgParams, SolvePolicy};
+use reify_solver_elastic::linear_solve::SolvePolicy;
 use reify_test_support::{collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Reify source: a `SmokeFixture` structure that exercises `case_names` and
@@ -1076,13 +1076,7 @@ fn a_case_whose_cg_cap_is_exhausted_fails_with_the_cap_error() {
         &format!("{OPERATING_CASE_TAIL}        options:  some(ElasticOptions(max_iter: 5, linear_solver: LinearSolver.Iterative)),\n"),
     );
     let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
-    let mut engine = production_engine().with_solve_policy(SolvePolicy {
-        amg: AmgParams {
-            coarse_max: 200,
-            ..AmgParams::default()
-        },
-        ..SolvePolicy::default()
-    });
+    let mut engine = production_engine().with_solve_policy(SolvePolicy::coarsening_to(200));
     let result = engine.eval(&compiled);
 
     let errors = collect_errors(&result.diagnostics);

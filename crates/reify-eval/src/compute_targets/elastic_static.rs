@@ -14134,21 +14134,13 @@ mod tests {
         }
     }
 
-    /// Installs a policy whose AMG hierarchy coarsens even the 84-DOF bar. At
-    /// the default `coarse_max` it is one factored level, which conjugate
-    /// gradients solve in one iteration.
+    /// Installs a policy whose AMG hierarchy coarsens even the 84-DOF bar.
     fn install_coarsening_policy() -> crate::solver_progress::SolveDispatchContextGuard {
-        use reify_solver_elastic::linear_solve::{AmgParams, SolvePolicy};
+        use reify_solver_elastic::linear_solve::SolvePolicy;
         crate::solver_progress::install_solve_dispatch_context(
             None,
             None,
-            SolvePolicy {
-                amg: AmgParams {
-                    coarse_max: 20,
-                    ..AmgParams::default()
-                },
-                ..SolvePolicy::default()
-            },
+            SolvePolicy::coarsening_to(20),
         )
     }
 

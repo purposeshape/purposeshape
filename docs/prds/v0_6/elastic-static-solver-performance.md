@@ -495,7 +495,8 @@ whole aggregates.
   iteration. A non-positive diagonal on any level, or pivot in the coarsest one's factor, is
   `NotPositiveDefinite { site: CoarseLevel }`.
 - **A system of at most `coarse_max` DOF is one level**, factored exactly: PCG then converges in one
-  iteration. A test of the iterative tier on a small model must lower `coarse_max`. [Amended 2027-01-01, γ #8376]
+  iteration. A test of the iterative tier on a small model must lower `coarse_max`
+  (`SolvePolicy::coarsening_to`). [Amended 2027-01-01, γ #8376]
 - `AmgParams { theta, coarse_max, max_levels, stall_ratio }` lives in `SolvePolicy`, engine-configured
   with these defaults and no `.ri` surface.
 

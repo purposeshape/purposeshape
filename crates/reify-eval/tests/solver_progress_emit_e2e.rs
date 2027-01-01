@@ -9,7 +9,7 @@ use reify_core::Severity;
 use reify_eval::cache::NodeId;
 use reify_eval::{CancellationHandle, SolverProgressSink, SolverProgressUpdate};
 use reify_ir::Freshness;
-use reify_solver_elastic::linear_solve::{AmgParams, SolvePolicy};
+use reify_solver_elastic::linear_solve::SolvePolicy;
 use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── fixture ───────────────────────────────────────────────────────────────────
@@ -77,8 +77,7 @@ fn solver_progress_sink_receives_one_update_per_phase_of_a_direct_solve() {
 
 /// On the iterative tier the sink receives the CG iterations of the smoke
 /// cantilever, throttled to a stride, between phase entries (`iter` 0). The
-/// policy coarsens the beam: at the default `coarse_max` it is one factored
-/// level, which CG solves in one iteration.
+/// policy coarsens the 2,562-DOF beam.
 #[test]
 fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
     const OPTIONS: &str = "[mount], ElasticOptions()";
@@ -88,13 +87,7 @@ fn solver_progress_sink_receives_cg_iterations_on_cantilever() {
             OPTIONS,
             "[mount], ElasticOptions(linear_solver: LinearSolver.Iterative)",
         ),
-        SolvePolicy {
-            amg: AmgParams {
-                coarse_max: 200,
-                ..AmgParams::default()
-            },
-            ..SolvePolicy::default()
-        },
+        SolvePolicy::coarsening_to(200),
     );
     for (kind, iter, residual) in &recorded {
         assert_eq!(kind.as_str(), "amg-pcg");

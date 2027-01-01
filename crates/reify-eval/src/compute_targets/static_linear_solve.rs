@@ -709,8 +709,8 @@ mod tests {
     use reify_ir::OpaqueState;
     use reify_solver_elastic::linear_solve::fault_injection::{FaultProbe, ReservationSite};
     use reify_solver_elastic::linear_solve::{
-        AmgParams, FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind, SolveFailure,
-        SolvePolicy, Strategy, StrategyReason,
+        FactorReuse, LinearSolverChoice, NpdSite, PreconditionerKind, SolveFailure, SolvePolicy,
+        Strategy, StrategyReason,
     };
     use reify_solver_elastic::{
         AssemblyElement, ElementOrder, ElementStiffness, IsotropicElastic, element_stiffness,
@@ -888,17 +888,9 @@ mod tests {
         SolveEdge::new(None, None, policy)
     }
 
-    /// A policy whose AMG hierarchy coarsens the bar. At the default
-    /// `coarse_max` the bar is one factored level, which PCG solves in one
-    /// iteration.
+    /// A policy whose AMG hierarchy coarsens the 243-DOF bar.
     fn coarsening() -> SolvePolicy {
-        SolvePolicy {
-            amg: AmgParams {
-                coarse_max: 60,
-                ..AmgParams::default()
-            },
-            ..SolvePolicy::default()
-        }
+        SolvePolicy::coarsening_to(60)
     }
 
     /// `diagnostic` carries `code`, and its message contains every needle.

@@ -13,8 +13,8 @@ use reify_eval::cache::NodeId;
 use reify_eval::warm_pool::WarmPoolEvent;
 use reify_eval::{Engine, EvalResult, SolverProgressSink, SolverProgressUpdate};
 use reify_ir::Value;
+use reify_solver_elastic::linear_solve::SolvePolicy;
 use reify_solver_elastic::linear_solve::fault_injection::{FaultProbe, ReservationSite};
-use reify_solver_elastic::linear_solve::{AmgParams, SolvePolicy};
 use reify_test_support::{check_faithful, make_simple_engine};
 
 const IMPORTS: &str = "\
@@ -297,17 +297,9 @@ structure def TwoTiers {{
     );
 }
 
-/// The default policy, but the AMG hierarchy coarsens to at most 200 DOFs: at
-/// the default 4,000 the smoke cantilever is one factored level, a direct
-/// solve in all but name.
+/// A policy whose AMG hierarchy coarsens the 2,562-DOF smoke cantilever.
 fn coarsening() -> SolvePolicy {
-    SolvePolicy {
-        amg: AmgParams {
-            coarse_max: 200,
-            ..AmgParams::default()
-        },
-        ..SolvePolicy::default()
-    }
+    SolvePolicy::coarsening_to(200)
 }
 
 /// Records the `(solver_kind, iter)` of every update.

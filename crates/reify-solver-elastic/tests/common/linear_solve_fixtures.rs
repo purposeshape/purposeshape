@@ -16,7 +16,7 @@ use std::sync::{Arc, OnceLock};
 use faer::sparse::{SparseRowMat, Triplet};
 use reify_solver_elastic::linear_solve::fault_injection::FaultProbe;
 use reify_solver_elastic::linear_solve::{
-    AmgParams, LinearSolverChoice, NearNullspace, Solution, SolveControl, SolveEvent, SolveLimits,
+    LinearSolverChoice, NearNullspace, Solution, SolveControl, SolveEvent, SolveLimits,
     SolvePolicy, SolveStop, SpdSolver, SpdSystem,
 };
 use reify_solver_elastic::{IsotropicElastic, apply_dirichlet_row_elimination};
@@ -158,18 +158,6 @@ pub fn recorded<R>(
 
 pub fn quiet<R>(body: impl FnOnce(&mut SolveControl<'_>) -> R) -> R {
     recorded(|_| false, body).0
-}
-
-/// The default policy, but an AMG hierarchy coarsens to at most `coarse_max`
-/// DOFs: at the default 4,000 every small system is one exactly solved level.
-pub fn coarsening_to(coarse_max: usize) -> SolvePolicy {
-    SolvePolicy {
-        amg: AmgParams {
-            coarse_max,
-            ..AmgParams::default()
-        },
-        ..SolvePolicy::default()
-    }
 }
 
 pub fn prepare(

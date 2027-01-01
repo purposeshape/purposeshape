@@ -7,7 +7,8 @@
 //!   the probe can force faer's symbolic variant or fail a reservation.
 //! - `SpdSolver` sessions on both tiers: the tier decision, the lazy factor,
 //!   the zero-RHS rule, the true residual on every tier, typed stops instead
-//!   of panics, phases and cooperative cancel, and agreement of the tiers.
+//!   of panics, and phases and cooperative cancel. That the tiers agree is in
+//!   `linear_solve_amg.rs`.
 //! - What a caller that keeps sessions reads: a system's content hash, whether
 //!   a session has built its factor, and the bytes it holds.
 //! - `CachedFactor`: a factor carried from one evaluation to the next, which
@@ -45,9 +46,9 @@ use fea_harness::bits;
 #[path = "common/linear_solve_fixtures.rs"]
 mod linear_solve_fixtures;
 use linear_solve_fixtures::{
-    BT4_A, BT4_B, BT4_N, LIMITS, Problem, build_cantilever, calls, cantilever, coarsening_to,
-    indefinite_block, nodal_system, prepare, prepared, quiet, recorded, scalar_dofs, scattered_rhs,
-    solve, system, unit_pair,
+    BT4_A, BT4_B, BT4_N, LIMITS, Problem, build_cantilever, calls, cantilever, indefinite_block,
+    nodal_system, prepare, prepared, quiet, recorded, scalar_dofs, scattered_rhs, solve, system,
+    unit_pair,
 };
 #[path = "common/spd_fixtures.rs"]
 mod spd_fixtures;
@@ -1284,10 +1285,20 @@ fn breaking_on_an_iteration_cancels_the_iterate_phase() {
     );
 }
 
+/// An iterative session that really coarsens the cantilever.
+fn coarsening_iterative(system: &Arc<SpdSystem>) -> SpdSolver {
+    prepare(
+        system,
+        LinearSolverChoice::Iterative,
+        &SolvePolicy::coarsening_to(200),
+    )
+    .expect("an iterative prepare cannot fail")
+}
+
 #[test]
 fn pcg_converges_on_the_cantilever_without_a_factor_estimate() {
     let (system, f) = cantilever();
-    let mut solver = prepared(&system, LinearSolverChoice::Iterative);
+    let mut solver = coarsening_iterative(&system);
     let report = solve(&mut solver, &f, LIMITS, None)
         .expect("PCG converges")
         .report;
@@ -1296,15 +1307,16 @@ fn pcg_converges_on_the_cantilever_without_a_factor_estimate() {
         "F1 PCG: {k} iterations, true_rel_residual = {:.3e}",
         report.true_rel_residual
     );
-    assert!(k >= 1);
+    let levels = report.hierarchy.expect("an AMG solve").levels;
+    assert!(levels >= 2, "premise: {levels} level");
+    assert!(k > 1, "{k} iterations");
     assert_eq!(report.factor, None);
 }
 
 #[test]
 fn pcg_at_its_cap_is_not_converged_with_the_true_residual() {
     let (system, f) = cantilever();
-    let mut solver =
-        prepare(&system, LinearSolverChoice::Iterative, &coarsening_to(200)).expect("prepare");
+    let mut solver = coarsening_iterative(&system);
     let limits = SolveLimits {
         max_iter: 1,
         ..LIMITS
@@ -1339,37 +1351,6 @@ fn pcg_on_an_indefinite_system_names_a_dof_of_the_indefinite_block() {
         })) => assert!([BT4_A, BT4_B].contains(&dof), "dof {dof}"),
         other => panic!("expected a pivot of the only level, got {other:?}"),
     }
-}
-
-#[test]
-fn direct_and_pcg_agree_on_a_well_conditioned_system() {
-    let banded = system(nudged_banded());
-    let rhs = scattered_rhs(300);
-    let limits = SolveLimits {
-        tolerance: 1e-10,
-        ..LIMITS
-    };
-    let direct = solve(
-        &mut prepared(&banded, LinearSolverChoice::Direct),
-        &rhs,
-        limits,
-        None,
-    )
-    .expect("Direct")
-    .u;
-    let pcg = solve(
-        &mut prepared(&banded, LinearSolverChoice::Iterative),
-        &rhs,
-        limits,
-        None,
-    )
-    .expect("PCG")
-    .u;
-    let norm = |v: &mut dyn Iterator<Item = f64>| v.map(|x| x * x).sum::<f64>().sqrt();
-    let rel = norm(&mut pcg.iter().zip(direct.iter()).map(|(p, d)| p - d))
-        / norm(&mut direct.iter().copied());
-    eprintln!("F3 tier agreement ‖u_pcg − u_dir‖/‖u_dir‖ = {rel:.3e}");
-    assert!(rel <= 1e-8, "tier agreement {rel:.3e} > 1e-8");
 }
 
 #[test]

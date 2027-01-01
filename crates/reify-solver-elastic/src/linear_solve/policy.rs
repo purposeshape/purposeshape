@@ -49,6 +49,24 @@ impl Default for SolvePolicy {
     }
 }
 
+impl SolvePolicy {
+    /// The default policy, but the AMG hierarchy coarsens to at most
+    /// `coarse_max` DOFs.
+    ///
+    /// This is for driving the iterative tier on a small model: one of at most
+    /// the default [`AmgParams::coarse_max`] DOFs is a single factored level,
+    /// so the tier solves it directly, in one iteration.
+    pub fn coarsening_to(coarse_max: usize) -> Self {
+        Self {
+            amg: AmgParams {
+                coarse_max,
+                ..AmgParams::default()
+            },
+            ..Self::default()
+        }
+    }
+}
+
 /// How the AMG tier coarsens. Its defaults are the measured configuration of
 /// PRD §3 P3.
 #[derive(Debug, Clone, Copy, PartialEq)]

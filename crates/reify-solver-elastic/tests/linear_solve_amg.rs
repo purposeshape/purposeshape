@@ -1,5 +1,5 @@
 //! The AMG tier through the `linear_solve` seam (PRD
-//! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C3, §9 BT16 and
+//! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C3, §6 BT16 and
 //! BT17): what hierarchy an elastic system gets, that AMG-preconditioned CG on
 //! it agrees with the direct tier and is deterministic, how a session builds,
 //! reuses and reports it, and which systems Auto sends to it by default.
@@ -21,9 +21,8 @@ use fea_harness::bits;
 #[path = "common/linear_solve_fixtures.rs"]
 mod linear_solve_fixtures;
 use linear_solve_fixtures::{
-    BT4_A, BT4_B, BT4_N, LIMITS, Problem, cantilever, clamped_block, coarsening_to,
-    indefinite_block, nodal_system, prepare, prepared, recorded, scattered_rhs, solve, system,
-    unit_pair,
+    BT4_A, BT4_B, BT4_N, LIMITS, Problem, cantilever, clamped_block, indefinite_block,
+    nodal_system, prepare, prepared, recorded, scattered_rhs, solve, system, unit_pair,
 };
 
 /// The unit cube of `cells³` cells, clamped on x = 0, and its tip load.
@@ -37,7 +36,7 @@ fn iterative(system: &Arc<SpdSystem>, coarse_max: usize) -> SpdSolver {
     prepare(
         system,
         LinearSolverChoice::Iterative,
-        &coarsening_to(coarse_max),
+        &SolvePolicy::coarsening_to(coarse_max),
     )
     .expect("an iterative prepare cannot fail")
 }
