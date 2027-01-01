@@ -52,10 +52,9 @@
 #   F — FAIL-OPEN / USAGE: a missing lane, a non-worktree lane, a lane whose
 #       index has been poisoned into unreadability (task #7106's own
 #       mechanism) and a malformed command line all exit 2 with actionable
-#       stderr and never report a deletion. A detector that hard-fails an
-#       agent session start is worse than one that says nothing -- and one
-#       that turns a broken index into a four-figure deletion count is worse
-#       than either.
+#       stderr and never report a deletion. A detector that hard-fails a
+#       lane acquire is worse than one that says nothing -- and one that turns
+#       a broken index into a four-figure deletion count is worse than either.
 #   G — NON-MUTATION: the lane's source tree is byte-identical (paths, modes,
 #       mtimes, sizes, contents) and its porcelain status unchanged across a
 #       run that DID find a real deletion -- the run most tempting to "fix".
@@ -67,15 +66,15 @@
 #       Pinned as a visible exit-2 wiring error, with the true root and the
 #       no-argument-from-a-subdirectory form as controls.
 #   I — DEFAULT-FORM RESOLUTION UNDER A POISONED VIEW: the no-argument form is
-#       the deployed one (a dark-factory agent-session-start invocation), and
-#       inheriting a foreign git view is exactly what happens there -- so it is
-#       pinned under the SAME poisoning Block C applies to --lane, which the
-#       suite otherwise exercised only under a clean environment. Blocks A and
-#       H therefore could not see that resolving the default lane through
-#       `git rev-parse --show-toplevel` handed the whole run to the foreign
-#       tree. Both measured flips are pinned, plus the clean-foreign case where
-#       git reports nothing at all and only the foreign-view notice separates
-#       "clean lane" from "lane never measured".
+#       the one run by hand from inside a lane, where a foreign git view is
+#       inherited from whatever shell it is run in -- so it is pinned under
+#       the SAME poisoning Block C applies to --lane, which the suite otherwise
+#       exercised only under a clean environment. Blocks A and H therefore
+#       could not see that resolving the default lane through `git rev-parse
+#       --show-toplevel` handed the whole run to the foreign tree. Both measured
+#       flips are pinned, plus the clean-foreign case where git reports nothing
+#       at all and only the foreign-view notice separates "clean lane" from
+#       "lane never measured".
 #   J — EACH POISONING VARIABLE ALONE: every other block sets GIT_DIR and
 #       GIT_WORK_TREE together, which is the one shape both identity arms see,
 #       so the suite could not show either arm was load-bearing. GIT_DIR alone
@@ -212,10 +211,9 @@ run_detector_poisoned() {
 
 # ── run_detector_poisoned_in ──────────────────────────────────────────────────
 # run_detector_poisoned with the child's cwd set as well -- the combination
-# Block I needs, and the one the deployed invocation actually runs in: the
-# no-`--lane` default form, from inside a lane, with a foreign view inherited
-# from the environment. Same assignment placement, same reason, as
-# run_detector_poisoned.
+# Block I needs: the no-`--lane` default form, from inside a lane, with a
+# foreign view inherited from the environment. Same assignment placement, same
+# reason, as run_detector_poisoned.
 run_detector_poisoned_in() {
     local gitdir="$1" worktree="$2" dir="$3"; shift 3
     local rc=0
@@ -585,11 +583,11 @@ run_detector --lane
 assert "F10: --lane with no value is a usage error (exit 2)" test "$RC" -eq 2
 
 # F11-F15: `--lane ""`. This is NOT a restatement of F10: an explicitly-passed
-# EMPTY value is what an unset or empty shell variable expands to at the
-# deployed call site (dark-factory's session-start invocation passing a lane
-# path), and it used to fall through to the walk-up branch instead of being
-# refused -- classifying whatever repository the CALLER's cwd sat in and
-# stamping it `view=lane`, which positively asserts that lane was measured.
+# EMPTY value is what an unset or empty shell variable expands to in a caller
+# passing a lane variable, as seed-warm-lane.sh does, and it used to fall
+# through to the walk-up branch instead of being refused -- classifying
+# whatever repository the CALLER's cwd sat in and stamping it `view=lane`,
+# which positively asserts that lane was measured.
 # Measured pre-fix from a repo with a deleted tracked file: `deleted=1 ...
 # lane=other view=lane` exit 3, under the "do NOT restore" hint, naming a
 # directory nobody asked about. The cwd here is deliberately a DIFFERENT repo
@@ -672,8 +670,8 @@ assert "G3: nothing was staged" \
 # without these the "only filesystem writes are to a private mktemp dir" half of
 # A1 is asserted nowhere. It was measurably FALSE before the detector passed
 # --no-optional-locks: a plain `git status` rewrites .git/index and takes
-# .git/index.lock, which against the deployed target -- a LIVE lane, at agent
-# session start -- can collide with that agent's own `git add`/`git commit`.
+# .git/index.lock, which against a LIVE lane can collide with that agent's own
+# `git add`/`git commit`.
 #
 # The fixture must be stat-dirty or the pin is vacuous: git rewrites the index
 # only when it has stale cached stat data to refresh, so a freshly-committed
@@ -810,14 +808,14 @@ assert "H8: the rejected subdirectory is untouched — nothing was created in it
 echo ""
 echo "--- Block I: the no-argument form under a foreign git view ---"
 
-# The default form is the DEPLOYED one -- a dark-factory agent-session-start
-# invocation, where environment inheritance is exactly what happens -- yet
-# Blocks A and H exercised it only under a clean environment while Blocks C, D
-# and H poisoned only the `--lane` form. That gap hid a real defect, measured
-# on this host against the pre-fix script, which resolved the default lane with
-# `git rev-parse --show-toplevel`: rev-parse honours the inherited view, so
-# LANE became the FOREIGN worktree and the root guard, the on-disk re-stat and
-# the `lane=` field all described that tree instead.
+# The default form is the one run by hand from inside a lane, where the shell's
+# environment is inherited -- yet Blocks A and H exercised it only under a clean
+# environment while Blocks C, D and H poisoned only the `--lane` form. That gap
+# hid a real defect, measured on this host against the pre-fix script, which
+# resolved the default lane with `git rev-parse --show-toplevel`: rev-parse
+# honours the inherited view, so LANE became the FOREIGN worktree and the root
+# guard, the on-disk re-stat and the `lane=` field all described that tree
+# instead.
 #
 #   I1/I2 — a lane whose own tracked file really is gone must still be reported
 #     against THE LANE. Pre-fix this printed `lane=poison`: the right counts
@@ -886,8 +884,8 @@ assert "I3d: ...so the poisoned view is still OBSERVED, not scrubbed away" \
     _has 'phantom' "$ERR_OUT"
 
 # CLEAN FOREIGN VIEW: git has nothing to report, so the counts cannot carry the
-# signal. The run must still say whose tree it answered about, or a session
-# start under a poisoned environment reads as a clean bill of health.
+# signal. The run must still say whose tree it answered about, or a run
+# under a poisoned environment reads as a clean bill of health.
 run_detector_poisoned_in "$I_CLEAN/.git" "$I_CLEAN" "$I_LANE"
 assert "I4a: a clean foreign view yields a zero summary — against the LANE's name" \
     test "$OUT" = "$(_summary 0 0 "$I_LANE" foreign)"

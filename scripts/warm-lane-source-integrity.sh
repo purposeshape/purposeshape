@@ -55,9 +55,25 @@
 # WHY IT NEVER RESTORES.
 #   The missing copy IS the evidence. Attribution needs a second natural
 #   sighting; a self-healing `git checkout -- <path>` would convert a
-#   diagnosable incident into an invisible one. Reify ships this primitive;
-#   dark-factory owns the agent-session-start invocation (the cross-repo seam
-#   pattern in CLAUDE.md).
+#   diagnosable incident into an invisible one.
+#
+# CALLERS:
+#   scripts/seed-warm-lane.sh --fresh-checkout   LANE cadence: --record, with
+#     the git env scrubbed, fail-open. Two production paths reach it:
+#       · every seeded pool acquire. A task lane is seeded just after
+#         dark-factory's `checkout -f` and clean, or after a fresh
+#         `worktree add`; a merge-spec `_spec-` lane just after its
+#         `reset --hard` and clean.
+#       · every warm-lane-gc.sh Pass-1 reset of a FREE lane. Its tree is still
+#         the one its last session left, since release detaches without -f.
+#     NOT seen by that call:
+#       · what a lane's previous session lost, once another task acquires the
+#         lane. That acquire's `checkout -f` restores the file before the seed
+#         runs, so only a gc reset in between observes it.
+#       · the same-task reuse path, which runs no seed and whose WIP commit
+#         would stage a vanished file as a deletion. A call there is
+#         dark_factory:7087's.
+#   Operators: a bare run classifies one lane by hand.
 #
 # Usage:
 #   scripts/warm-lane-source-integrity.sh [--lane DIR] [--record]
@@ -78,13 +94,13 @@
 #   correctly, and "never re-resolved through git" holds on BOTH branches.
 #
 #   NEITHER form scrubs the git environment, and a caller that wants the LANE
-#   measured rather than its own view must do so itself (the session-start
-#   invocation is dark-factory's, per CLAUDE.md's cross-repo seam pattern).
-#   scripts/lib_git_env_scrub.sh is the scrubber (and its variable list is the
-#   authority on which variables can redirect a view; the identity check below
-#   covers the three that change git's ANSWER about this lane). Unscrubbed, every run is
-#   reported as what it is -- `view=foreign`, sentinel withheld -- rather than
-#   as either an all-clear or a sighting for a lane it never measured.
+#   measured rather than its own view must do so itself, as seed-warm-lane.sh's
+#   call does. scripts/lib_git_env_scrub.sh is the scrubber (and its variable
+#   list is the authority on which variables can redirect a view; the identity
+#   check below covers the three that change git's ANSWER about this lane).
+#   Unscrubbed, every run is reported as what it is -- `view=foreign`, sentinel
+#   withheld -- rather than as either an all-clear or a sighting for a lane it
+#   never measured.
 #
 # Output contract:
 #   stdout — EXACTLY one machine-readable line, always, on every classified
@@ -207,14 +223,14 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --lane)
             # The EMPTINESS check is not cosmetic. `--lane ""` is what an unset
-            # or empty variable expands to at the deployed call site (a
-            # dark-factory session-start invocation passing a lane path), and
-            # without it the value falls through to the walk-up branch below --
-            # silently classifying whatever repository the CALLER's cwd happens
-            # to sit in, and stamping it `view=lane`, which positively asserts
-            # that lane WAS measured. Task 7227 measured exactly that: exit 3
-            # naming a directory nobody asked about. Refusing it here is what
-            # keeps the documented exit-2 contract and invariant A3 true.
+            # or empty variable expands to in a caller passing a lane variable,
+            # as seed-warm-lane.sh does, and without it the value falls through
+            # to the walk-up branch below -- silently classifying whatever
+            # repository the CALLER's cwd happens to sit in, and stamping it
+            # `view=lane`, which positively asserts that lane WAS measured.
+            # Task 7227 measured exactly that: exit 3 naming a directory nobody
+            # asked about. Refusing it here is what keeps the documented exit-2
+            # contract and invariant A3 true.
             [ $# -ge 2 ] && [ -n "$2" ] || {
                 err "--lane requires a non-empty directory argument."
                 _usage
