@@ -345,6 +345,31 @@ mod tests {
         assert_eq!(text(entries[0].arguments[0].unit), Some("w = 15mm"));
     }
 
+    /// An edit of an argument's spacing changes no input at all, and one of
+    /// its literal exactly its unit's (contract 3.1); either changes the
+    /// texts the host keeps beside them.
+    #[test]
+    fn an_edit_of_how_an_argument_is_written_changes_its_unit_s_input_at_most() {
+        let written = |argument: &str| program(&ARGUED.replacen("12mm", argument, 1));
+        let (before_definitions, before) = written("6mm*2");
+        let texts = argument_texts(&before_definitions);
+
+        let (respaced_definitions, respaced) = written("6mm * 2");
+        assert_eq!(changed(&before, &respaced), BTreeMap::new());
+        assert_ne!(argument_texts(&respaced_definitions), texts);
+
+        let (edited_definitions, edited) = written("6mm*3");
+        let unit = member_of(&before_definitions, "Asm", "a").arguments[0]
+            .unit
+            .expect("the argument has a unit");
+        let unit = unit_key::of(&in_entry("Asm"), unit);
+        assert_eq!(
+            changed(&before, &edited),
+            BTreeMap::from([(unit.clone(), Some(edited[&unit].clone()))])
+        );
+        assert_ne!(argument_texts(&edited_definitions), texts);
+    }
+
     const LIB: &str = "module lib\npub structure def Plate { param t : Length = 1mm }\n";
     const LIB2: &str = "module lib2\npub structure def Plate { param t : Length = 2mm }\n";
 

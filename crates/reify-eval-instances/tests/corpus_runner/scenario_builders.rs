@@ -8,6 +8,11 @@ use reify_core::{DefinitionName, Diagnostic, InstancePath, PathName, Severity};
 use reify_eval_instances::{AnswerFailure, HostAnswer};
 use reify_eval_source::{DefinitionList, compile_entry};
 
+/// The definition of `solve-nesting/loop-between-solves-is-cycle`'s
+/// beams, whose `k` is decided from the `len` it is given.
+pub const BEAM: &str = "structure def Beam { param len : Length   param k : Length = auto   \
+                        constraint k == 100mm - len / 2 }\n";
+
 /// The definition list of `source`, compiled as an entry file with no
 /// error, so a scenario never runs over a source that stopped lowering
 /// cleanly.

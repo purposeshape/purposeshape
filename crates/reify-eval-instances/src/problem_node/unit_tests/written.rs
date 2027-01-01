@@ -1,8 +1,10 @@
 //! What a problem says of the arguments its children's declarers wrote:
-//! whose units they name, and the unit each argument is, which a loop's
-//! report names a closing read by (PRD solve-on-the-core 5.8).
+//! whose units they name, the unit each argument is, which a loop's report
+//! names a closing read by, and what its own instance was written, by which
+//! its declarer's problem finds it (PRD solve-on-the-core 5.8).
 
 use reify_core::{PathElement, PathKey, PathStep};
+use reify_eval_core::Hash128;
 use reify_eval_source::{CollectionMember, DefinitionList};
 
 use super::models::{name, problem};
@@ -133,5 +135,52 @@ fn an_argument_with_no_unit_or_not_written_names_none() {
         unit(&at_member("ks"), "len"),
         None,
         "a keyed collection is no instance: its entries are"
+    );
+}
+
+/// What the sub `b` of `declarer` is written, as its own problem says.
+fn written_for_b(definitions: &DefinitionList, declarer: &str) -> Hash128 {
+    problem(definitions, "Beam", Some((declarer, "b")))
+        .expect("Beam's problem is listed")
+        .written
+        .expect("`b` is written with an argument")
+}
+
+/// Two definitions that each write `sub b : Beam { len = .. }` alike, the
+/// argument the first unit of each: one number, two units. What `b` is
+/// written says whose unit it names, since a problem lists children two
+/// definitions write.
+#[test]
+fn what_an_instance_is_written_says_whose_units_it_names() {
+    let definitions = compiled(
+        "structure def Beam { param len : Length }\n\
+         structure def One { sub b : Beam { len = 10mm } }\n\
+         structure def Two { sub b : Beam { len = 10mm } }\n",
+    );
+    let unit = |definition: &str| member_of(&definitions, definition, "b").arguments[0].unit;
+    assert_eq!(
+        unit("One"),
+        unit("Two"),
+        "the premise: one number in each definition"
+    );
+    assert_ne!(
+        written_for_b(&definitions, "One"),
+        written_for_b(&definitions, "Two")
+    );
+}
+
+/// Where nothing written has a unit, an `auto` alone say, no definition's
+/// units are named, so two definitions' subs written alike have one problem
+/// and share its planning node and solve.
+#[test]
+fn what_an_instance_is_written_with_no_unit_is_one_whoever_writes_it() {
+    let definitions = compiled(
+        "structure def Beam { param len : Length }\n\
+         structure def One { sub b : Beam { len = auto } }\n\
+         structure def Two { param t : Length = 1mm   sub b : Beam { len = auto } }\n",
+    );
+    assert_eq!(
+        written_for_b(&definitions, "One"),
+        written_for_b(&definitions, "Two")
     );
 }

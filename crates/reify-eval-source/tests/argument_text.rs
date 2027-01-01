@@ -148,3 +148,25 @@ fn a_connector_s_argument_has_its_text_as_a_call_s() {
         .arguments;
     assert_eq!(text(&output, "Asm", &arguments[0]), Some("len: 1mm"));
 }
+
+/// An edit of an argument's spacing changes neither the table nor the
+/// units, only the text kept beside them
+/// (docs/evaluation-core-contract.md 3.1).
+#[test]
+fn an_edit_of_an_argument_s_spacing_changes_its_recorded_text_alone() {
+    let (before, after) = (
+        accepted(LOOP),
+        accepted(&LOOP.replacen("100mm  -  self.c.k", "100mm - self.c.k", 1)),
+    );
+    let joint = |output: &SourceOutput| {
+        output
+            .definitions
+            .get(&common::entry_definition("Joint"))
+            .expect("`Joint` is in the list")
+            .clone()
+    };
+    let (before, after) = (joint(&before), joint(&after));
+    assert!(before.members == after.members, "the tables are equal");
+    assert!(before.units == after.units, "the units are equal");
+    assert_ne!(before.argument_texts, after.argument_texts);
+}
