@@ -193,6 +193,10 @@ pub(crate) struct BelowInstance<'d> {
     /// list, in the form taken there; none where the source names none. A
     /// list has one and no `target`: its elements are given nothing.
     pub(crate) holds: Option<Form<'d>>,
+    /// Whether an argument written for it here may make an instance: one at
+    /// the cell that holds the argument, so inside this one, which no entry
+    /// lists and no source is said to reach.
+    pub(crate) given_an_instance: bool,
     /// The sources that reach it whole.
     pub(crate) whole: Sources,
     /// Per input given, a parameter or a handed path, as a source of the
@@ -225,6 +229,7 @@ impl BelowInstance<'_> {
             steps,
             target: None,
             holds: None,
+            given_an_instance: false,
             whole,
             inputs: Vec::new(),
             braces: Vec::new(),
@@ -1287,6 +1292,16 @@ impl<'d> AffectClosures<'_, 'd> {
                 (input.clone(), sources.clone(), constraints)
             })
             .collect();
+        // Whichever braces or call it is written in, its unit is `form`'s.
+        let units = &form.definition.units;
+        let by_path = below.path_arguments.iter().map(|path| &path.argument);
+        let given_an_instance = below
+            .arguments
+            .iter()
+            .copied()
+            .chain(by_path)
+            .filter_map(|argument| argument.unit)
+            .any(|unit| units.get(unit).may_make_instances_looking_into_functions());
         let braces_objectives = below.braces.map_or_else(Vec::new, |table| {
             let frame = Frame::braces(target, form, Some(table));
             self.table_objectives(frame, table, Some(&below.key))
@@ -1305,6 +1320,7 @@ impl<'d> AffectClosures<'_, 'd> {
             steps,
             target: Some(target),
             holds: Some(target),
+            given_an_instance,
             whole: presence.clone(),
             inputs,
             braces: in_writer(constraints).collect(),
@@ -1388,6 +1404,8 @@ impl<'d> AffectClosures<'_, 'd> {
             ],
             target: Some(target),
             holds: Some(target),
+            // Each other constructor call of the unit is listed by itself.
+            given_an_instance: false,
             whole: presence.clone(),
             inputs,
             braces: Vec::new(),

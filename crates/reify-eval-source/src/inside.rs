@@ -17,7 +17,8 @@
 //! It errs to a constraint and to a read where the source cannot tell: an
 //! instance made through what the pass does not see into (a function value, a
 //! branch between instances) may hold both, and everything that reaches it
-//! reads it. A list is taken by the definition of its elements.
+//! reads it. So may one given an argument that may make an instance, which no
+//! list of the pass names. A list is taken by the definition of its elements.
 
 use std::collections::HashMap;
 
@@ -104,11 +105,18 @@ impl<'d> Inside<'d> {
     /// is given for it, and the lines of its braces. Whether it is there is
     /// read by each objective inside, as a guard is by one it is over.
     fn within(&self, instance: &BelowInstance<'d>) -> Held {
-        let Some(form) = instance.holds else {
+        let seen = instance.holds.filter(|_| !instance.given_an_instance);
+        let Some(form) = seen else {
+            let given = instance.inputs.iter().map(|(_, sources, _)| sources);
+            let reads = [&instance.whole].into_iter().chain(given);
             return Held {
                 constraint: true,
                 objective: true,
-                read: instance.whole.clone(),
+                read: reads
+                    .chain(&instance.braces_objectives)
+                    .flatten()
+                    .cloned()
+                    .collect(),
             };
         };
         let inner = self.held.get(&form.key()).unwrap_or(&self.none);

@@ -25,6 +25,10 @@ const DEFINITIONS: &str = "trait Signal {}\n\
      structure def Deeper { param t : Length = 1mm   sub d : HoldsHeld { t = self.t } }\n\
      structure def Beam { param len : Length = 1mm   param k : Length = auto   \
      constraint k <= len   minimize k }\n\
+     structure def Takes { param d : Goal   param e : Length = 1mm }\n\
+     structure def Gives { param t : Length = 1mm   sub o : Takes { d = Goal(t: self.t) } }\n\
+     fn mk(v : Length) -> Goal { Goal(t: v) }\n\
+     fn twice(v : Length) -> Length { v * 2 }\n\
      structure def Rec { param n : Int = 0   param t : Length = 1mm   maximize t   \
      where n > 0 { sub r : Rec { n = self.n - 1   t = self.t } } }\n";
 
@@ -96,6 +100,29 @@ fn an_instance_may_hold_the_constraints_of_its_definition_its_braces_and_what_is
     ] {
         assert!(at(rest, &steps).may_hold_constraint, "{steps:?} in\n{rest}");
     }
+}
+
+/// An instance an argument makes is inside the one it is given to, and the
+/// pass lists it nowhere, so that one may hold what it holds; one it reads of
+/// another member is listed there, and a function of lengths makes none.
+#[test]
+fn an_instance_given_an_argument_that_makes_one_may_hold_a_constraint() {
+    for (rest, expected) in [
+        ("sub o : Takes { d = Goal(t: self.a)   e = self.b }", true),
+        ("sub o = Takes(d: Goal(t: a))", true),
+        ("sub o : Takes { d = mk(self.a) }", true),
+        ("sub o : Gives { t = self.a }", true),
+        ("let w = Goal(t: a)   sub o : Takes { d = self.w }", false),
+        ("sub o : Goal { t = twice(self.a) }", false),
+    ] {
+        let below = at(rest, &[step("o")]);
+        assert_eq!(below.may_hold_constraint, expected, "{rest}");
+    }
+    let given = at(
+        "sub o : Takes { d = Goal(t: self.a)   e = self.b }",
+        &[step("o")],
+    );
+    assert_eq!(given.objectives_read_directly_by, members(&["a", "b"]));
 }
 
 /// The braces of one keyed entry are that entry's alone.
