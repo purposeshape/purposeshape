@@ -38,10 +38,7 @@ fn source(written: &str) -> String {
 /// The candidates of each of `unknowns`, by path: [`TRIED`].
 fn tried(unknowns: &[&str]) -> ReferenceCandidates {
     let values: Vec<Value> = TRIED.iter().copied().map(mm).collect();
-    let lists: Vec<(&str, &[Value])> = unknowns
-        .iter()
-        .map(|at| (*at, values.as_slice()))
-        .collect();
+    let lists: Vec<(&str, &[Value])> = unknowns.iter().map(|at| (*at, values.as_slice())).collect();
     candidates(&lists)
 }
 

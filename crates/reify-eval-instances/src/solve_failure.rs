@@ -20,11 +20,14 @@ pub enum SolveFailure {
     /// Something the solve must read failed: `by` names what (decision
     /// D10). `constraints` names, by their typed steps below the solve's
     /// instance, the counting constraints whose failure blocked the solve
-    /// there, in the order first read; none where no constraint's did (what
-    /// was read before the first trial, or a structure read). A reader of
-    /// the unknown that the solve names here is blocked where the solve is,
-    /// at `by`; every other reader is blocked by the unknown (leaf η #11843,
-    /// esc-11843-1).
+    /// there, in the order first read; where what failed is a read of the
+    /// writer made before the first trial, the constraints of the braces
+    /// that read it, in the relation's order (#13245). None where no
+    /// constraint's did (a given argument, a value handed on by path or a
+    /// guard read before the first trial, what only an objective reads of
+    /// the writer, or a structure read). A reader of the unknown that the
+    /// solve names here is blocked where the solve is, at `by`; every other
+    /// reader is blocked by the unknown (leaf η #11843, esc-11843-1).
     Blocked {
         by: BlockedAt,
         constraints: Vec<Vec<PathStep>>,
