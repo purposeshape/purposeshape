@@ -16,6 +16,7 @@ use reify_eval_source::{
     PathArgument, Source, SourceOutput,
 };
 
+use crate::argument_texts::argument_text;
 use crate::common::{accepted, entry_definition, name};
 
 /// The leaf's committed target surface.
@@ -72,18 +73,6 @@ fn through(path: &PathArgument) -> Vec<&str> {
     path.through.iter().map(|hop| hop.as_str()).collect()
 }
 
-/// The text `definition`, which writes `path`, records for its argument, by
-/// the argument's unit.
-fn text<'o>(output: &'o SourceOutput, definition: &str, path: &PathArgument) -> Option<&'o str> {
-    output
-        .definitions
-        .get(&entry_definition(definition))
-        .unwrap_or_else(|| panic!("the source defines {definition}"))
-        .argument_texts
-        .of(path.argument.unit?)
-        .map(|text| &**text)
-}
-
 #[test]
 fn a_path_argument_is_listed_in_its_own_list() {
     let output = accepted(Path::new("claim_by_path_surface.ri"), FIXTURE);
@@ -106,7 +95,10 @@ fn a_path_argument_is_listed_in_its_own_list() {
     );
     assert!(!path.argument.unknown);
     assert!(path.argument.guard.is_none());
-    assert_eq!(text(&output, "UsePath", path), Some("mid.leaf.w = 7mm"));
+    assert_eq!(
+        argument_text(&output, "UsePath", &path.argument),
+        Some("mid.leaf.w = 7mm")
+    );
 }
 
 #[test]
@@ -132,7 +124,10 @@ fn a_path_in_a_keyed_entry_is_listed_in_the_entrys_own_list() {
     assert_eq!(through(path), ["leaf"]);
     assert_eq!(path.argument.parameter.as_str(), "t");
     assert!(path.argument.unit.is_some(), "{path:#?}");
-    assert_eq!(text(&output, "Asm", path), Some("leaf.t = 4mm"));
+    assert_eq!(
+        argument_text(&output, "Asm", &path.argument),
+        Some("leaf.t = 4mm")
+    );
 }
 
 #[test]
@@ -153,7 +148,10 @@ fn a_guarded_path_argument_keeps_its_guard_numbered_among_the_braces_guards() {
     assert_eq!(guard.index, 1, "numbered after `u`'s guard: {path:#?}");
     assert!(guard.unit.is_some(), "the guard has a unit: {path:#?}");
     assert!(path.argument.unit.is_some(), "{path:#?}");
-    assert_eq!(text(&output, "Top", path), Some("leaf.t = 5mm"));
+    assert_eq!(
+        argument_text(&output, "Top", &path.argument),
+        Some("leaf.t = 5mm")
+    );
 }
 
 #[test]

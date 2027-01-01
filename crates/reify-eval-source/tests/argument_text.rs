@@ -8,9 +8,12 @@ use std::path::Path;
 
 use reify_eval_source::{Argument, ArgumentScope, CollectionMember, SourceOutput};
 
+#[path = "common/argument_texts.rs"]
+mod argument_texts;
 mod common;
 #[path = "common/members.rs"]
 mod members;
+use argument_texts::argument_text;
 use members::{error_codes, member, table};
 
 const LOOP: &str = "structure def Beam { param len : Length   param k : Length = auto   \
@@ -38,19 +41,6 @@ fn argument<'o>(
         .unwrap_or_else(|| panic!("`{definition}.{sub}` writes `{parameter}`"))
 }
 
-/// The text `output` records for `argument`, which `definition` writes, by
-/// the argument's unit; none for an argument with no unit.
-fn text<'o>(output: &'o SourceOutput, definition: &str, argument: &Argument) -> Option<&'o str> {
-    let definition = output
-        .definitions
-        .get(&common::entry_definition(definition))
-        .unwrap_or_else(|| panic!("`{definition}` is not in the list"));
-    definition
-        .argument_texts
-        .of(argument.unit?)
-        .map(|text| &**text)
-}
-
 /// A braces assignment's text is `<parameter> = <expression>`, and a
 /// call-form argument's `<parameter>: <expression>`, each expression as
 /// written.
@@ -60,10 +50,13 @@ fn a_written_argument_s_text_is_as_written_in_braces_and_in_a_call() {
     assert_eq!(error_codes(&output), Vec::new(), "the model compiles clean");
     let braces = argument(&output, "Asm", "a", "len");
     assert_eq!(braces.written, ArgumentScope::Braces);
-    assert_eq!(text(&output, "Asm", braces), Some("len = self.b.k"));
+    assert_eq!(
+        argument_text(&output, "Asm", braces),
+        Some("len = self.b.k")
+    );
     let call = argument(&output, "Asm", "b", "len");
     assert_eq!(call.written, ArgumentScope::Call);
-    assert_eq!(text(&output, "Asm", call), Some("len: self.a.k"));
+    assert_eq!(argument_text(&output, "Asm", call), Some("len: self.a.k"));
 }
 
 /// Whitespace inside an expression is kept as written.
@@ -71,11 +64,11 @@ fn a_written_argument_s_text_is_as_written_in_braces_and_in_a_call() {
 fn an_argument_s_text_keeps_the_spacing_inside_its_expression() {
     let output = accepted(LOOP);
     assert_eq!(
-        text(&output, "Joint", argument(&output, "Joint", "c", "len")),
+        argument_text(&output, "Joint", argument(&output, "Joint", "c", "len")),
         Some("len = 10mm")
     );
     assert_eq!(
-        text(&output, "Joint", argument(&output, "Joint", "d", "len")),
+        argument_text(&output, "Joint", argument(&output, "Joint", "d", "len")),
         Some("len = 100mm  -  self.c.k")
     );
 }
@@ -113,7 +106,7 @@ fn a_keyed_entry_s_argument_has_its_text() {
         panic!("`ks` is a keyed collection: {ks:#?}");
     };
     assert_eq!(
-        text(&output, "Asm", &entries[0].arguments[0]),
+        argument_text(&output, "Asm", &entries[0].arguments[0]),
         Some("t = 4mm  +  1mm")
     );
 }
@@ -146,7 +139,10 @@ fn a_connector_s_argument_has_its_text_as_a_call_s() {
         .and_then(|connection| connection.connector.as_ref())
         .expect("the connect makes a connector")
         .arguments;
-    assert_eq!(text(&output, "Asm", &arguments[0]), Some("len: 1mm"));
+    assert_eq!(
+        argument_text(&output, "Asm", &arguments[0]),
+        Some("len: 1mm")
+    );
 }
 
 /// An edit of an argument's spacing changes neither the table nor the
