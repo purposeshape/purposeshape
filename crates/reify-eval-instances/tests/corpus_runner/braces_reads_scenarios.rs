@@ -5,10 +5,12 @@
 //! and for nothing else; and the sub's own solve is given it before its
 //! first trial, as it is given an argument (decision D6).
 
-use reify_eval_instances::{AnswerFailure, HostAnswer};
+use reify_eval_instances::{AnswerFailure, DecisionAnswer, HostAnswer, ReasonAnswer};
 use reify_ir::Value;
 
-use crate::ordered_answers::{assert_in_both_orders, candidates, mm, satisfied, violated};
+use crate::ordered_answers::{
+    answers, assert_in_both_orders, candidates, mm, satisfied, violated,
+};
 use crate::solving::solve_kinds;
 
 const DEFINITIONS: &str = "structure def LeafD { param t : Length = 1mm }\n\
@@ -1324,6 +1326,109 @@ fn an_argument_no_line_reads_is_not_given_to_the_solve_that_decides_whether_its_
             ),
             &[("Top.u", TRIED), ("Top.m.x", TRIED)],
             &[("Top.u", millimetres(8.0)), ("Top.m.x", millimetres(7.0))],
+        );
+    }
+}
+
+/// What `Mid`, given `Top`'s `u` as `p`, makes with its own unknown `x`; and
+/// `Top`, which wants the most of a `u` of at most 8 mm.
+fn with_an_undecided_inner(definitions: &str, mid: &str, given: &str, top: &str) -> String {
+    format!(
+        "structure def Goal {{ param t : Length = 1mm  maximize t }}\n{definitions}\n\
+         structure def Mid {{ param p : Length = 1mm  param x : Length = auto  {mid} }}\n\
+         structure def Top {{ param u : Length = auto  constraint u <= 8mm  maximize u  \
+         sub m : Mid {{ {given} }}  {top} }}"
+    )
+}
+
+/// What `Top/solves.u` answers of `written`, `Top`'s `u` and `m`'s `x` tried
+/// at [`TRIED`], asked before and after `Top.u` on fresh hosts.
+fn decision_of_u(written: &str) -> DecisionAnswer {
+    let tried: Vec<Value> = TRIED.iter().copied().map(mm).collect();
+    let listed = candidates(&[("Top.u", &tried), ("Top.m.x", &tried)]);
+    let source = format!("{DEFINITIONS}{written}\n");
+    let asked = |paths: &[&str]| answers(&source, "Top", &solve_kinds(), Some(&listed), paths);
+    let first = asked(&["Top/solves.u", "Top.u"]).swap_remove(0);
+    let last = asked(&["Top.u", "Top/solves.u"]).swap_remove(1);
+    assert_eq!(first, last, "asked in either order of\n{written}");
+    match first {
+        HostAnswer::Decision(decision) => decision,
+        other => panic!("`Top/solves.u` is a decision, not {other:?}, in\n{written}"),
+    }
+}
+
+// Reproduces followup:13156:56453bbe1c142b6f (spec 2.1, 2.3 "No value fits").
+/// An inner unknown that is not unique leaves undetermined whether a sub is
+/// there. A sub that can hold no constraint turns no value of the outer
+/// unknown down for it, as an objective in the instance's own body does not:
+/// wherever the objective is written, and where the sub holds no line at all.
+#[test]
+fn a_sub_that_can_hold_no_constraint_turns_no_value_down_where_its_presence_is_undecided() {
+    const WRAP: &str = "structure def Wrap { param t : Length = 1mm  sub g : Goal { t = self.t } }";
+    const REC: &str = "structure def Rec { param n : Int = 0  param t : Length = 1mm  maximize t  \
+                       where n > 0 { sub r : Rec { n = self.n - 1  t = self.t } } }";
+    const OWN: &str = "maximize self.p where self.x > 3mm";
+    let guarded = [
+        // In the body of `Mid`.
+        "maximize self.p",
+        "sub o : LeafD { maximize self.p }",
+        "sub o : LeafD { t = self.p  maximize t }",
+        "sub o : Goal { t = self.p }",
+        "sub o : Keyed<LeafD> { \"k\" => { maximize self.p } }",
+        "sub o : Keyed<Goal> { \"k\" => { t = self.p } }",
+        "sub o : Wrap { t = self.p }",
+        "let d = Goal(t: self.p)",
+        "sub o : Rec { n = 2  t = self.p }",
+    ]
+    .map(|line| (format!("where self.x > 6mm {{ {line} }}"), "p = self.u", ""));
+    let others = [
+        ("where self.x > 6mm { sub o : Wrap }".to_owned(), "o.g.t = self.u", ""),
+        (format!("{OWN}  sub o : LeafD where self.x > 6mm {{ t = self.p }}"), "p = self.u", ""),
+        (OWN.to_owned(), "p = self.u", "where self.m.x > 6mm { sub o : LeafD }"),
+        (
+            OWN.to_owned(),
+            "p = self.u",
+            "sub o : List<LeafD>  constraint o.count == (if self.m.x > 6mm then 1 else 2)",
+        ),
+    ];
+    for (mid, given, top) in guarded.iter().chain(&others) {
+        assert_answers(
+            &with_an_undecided_inner(&format!("{WRAP}\n{REC}"), mid, given, top),
+            &[("Top.u", TRIED), ("Top.m.x", TRIED)],
+            &[("Top.u", millimetres(8.0)), ("Top.m.x", HostAnswer::Value(Value::Undef))],
+        );
+    }
+}
+
+/// A sub that may hold a constraint still turns the value down, as the
+/// constraint does in the instance's own body: wherever it is written, and
+/// where it reads nothing (it counts through whether it exists).
+#[test]
+fn a_sub_that_may_hold_a_constraint_turns_the_value_down_where_its_presence_is_undecided() {
+    const HELD: &str = "structure def Held { param t : Length = 1mm  constraint t <= 9mm }\n\
+                        structure def Both { param t : Length = 1mm  maximize t  sub h : Held { t \
+                        = self.t } }";
+    let guarded = [
+        "maximize self.p  constraint self.p <= 9mm",
+        "sub o : LeafD { t = self.p  maximize t  constraint t <= 9mm }",
+        "sub o : LeafD { maximize self.p  constraint 1mm <= 2mm }",
+        "sub o : Both { t = self.p }",
+        "sub o : Keyed<LeafD> { \"a\" => { maximize self.p }  \"b\" => { constraint t <= 9mm } }",
+    ]
+    .map(|line| (format!("where self.x > 6mm {{ {line} }}"), ""));
+    let listed = [(
+        "maximize self.p where self.x > 3mm".to_owned(),
+        "sub o : List<Held>  constraint o.count == (if self.m.x > 6mm then 1 else 2)",
+    )];
+    for (mid, top) in guarded.iter().chain(&listed) {
+        let written = with_an_undecided_inner(HELD, mid, "p = self.u", top);
+        let decision = decision_of_u(&written);
+        assert!(
+            matches!(
+                decision,
+                DecisionAnswer::NotDecided(ReasonAnswer::NoValueFits { .. })
+            ),
+            "no value fits, not {decision:?}, in\n{written}"
         );
     }
 }
