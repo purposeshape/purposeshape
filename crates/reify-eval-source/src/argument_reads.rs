@@ -79,45 +79,30 @@ pub(crate) fn argument_reads<'d>(
                     below: reads.listed(direct),
                 });
             }
-            if let (Some(table), Some(target)) = (below.braces, target) {
-                let braces = Frame::braces(target, form, Some(table));
-                let mut names: Vec<PathName> = Vec::new();
-                for read in direct.table_constraints(braces, table, None) {
-                    for source in read {
-                        if let Source::Writer(name) = source
-                            && !names.contains(&name)
-                        {
-                            names.push(name);
-                        }
+            for (name, read) in direct.braces_reads(form, below) {
+                let mut reads = BelowReads::default();
+                let mut visited = HashSet::new();
+                for held in named(&definition.members, &name) {
+                    for unit in own_units(held) {
+                        let unit = definition.units.get(unit);
+                        reader.unknown_reads(
+                            frame,
+                            None,
+                            unit,
+                            &unit.tree,
+                            &mut reads,
+                            &mut visited,
+                        );
                     }
                 }
-                names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-                for name in names {
-                    let mut reads = BelowReads::default();
-                    let mut visited = HashSet::new();
-                    for held in named(&definition.members, &name) {
-                        for unit in own_units(held) {
-                            let unit = definition.units.get(unit);
-                            reader.unknown_reads(
-                                frame,
-                                None,
-                                unit,
-                                &unit.tree,
-                                &mut reads,
-                                &mut visited,
-                            );
-                        }
-                    }
-                    let read = direct.classified(form, &[PathStep::Member(name.clone())], false);
-                    found.push(ArgumentReads {
-                        read: WrittenValue::Writer {
-                            steps: steps.clone(),
-                            name,
-                        },
-                        own: own(read),
-                        below: reads.listed(direct),
-                    });
-                }
+                found.push(ArgumentReads {
+                    read: WrittenValue::Writer {
+                        steps: steps.clone(),
+                        name,
+                    },
+                    own: own(read),
+                    below: reads.listed(direct),
+                });
             }
         }
         reader.made_argument_reads(form, member, &own, &mut found);

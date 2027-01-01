@@ -40,8 +40,9 @@
 use reify_core::PathStep;
 use reify_eval_core::Step;
 use reify_eval_source::{
-    ArgumentReads, GapPlace, InputsReached, MemberTable, ObjectiveAffects, PlaceAffects,
-    Reach as SourceReach, Reached as SourceReached, Source, TableAffects, WrittenValue,
+    ArgumentReads, BelowDirectly, GapPlace, InputsReached, MemberTable, ObjectiveAffects,
+    PlaceAffects, Reach as SourceReach, Reached as SourceReached, ReachedDirectly, Source,
+    TableAffects, WrittenValue,
 };
 
 use crate::affect::{
@@ -89,6 +90,12 @@ pub(crate) fn relation_of(
     let (own, braced) = records(table, arguments, braces);
     let names = Names::of(problem, arguments, braced);
     let reach = |source: &Source| names.reach(own.of(source), braced.and_then(|b| b.of(source)));
+    let directly = |source: &Source| {
+        own.directly_of(source)
+            .iter()
+            .map(reached_directly)
+            .collect()
+    };
     let unknowns: Vec<UnknownAffects> = names
         .unknowns
         .listed()
@@ -96,6 +103,7 @@ pub(crate) fn relation_of(
         .map(|(source, unknown)| UnknownAffects {
             unknown: unknown.clone(),
             reach: reach(source),
+            directly: directly(source),
         })
         .collect();
     let inputs = names
@@ -108,6 +116,7 @@ pub(crate) fn relation_of(
                 input: input.clone(),
                 read_inside: groups::read_inside(&reach, &own.below_ties),
                 reach,
+                directly: directly(source),
             }
         })
         .collect();
@@ -409,6 +418,38 @@ fn below_inputs(reached: &InputsReached) -> Vec<Input> {
     let parameters = reached.inputs.iter().cloned().map(Input::Parameter);
     let handed = reached.handed.iter().cloned().map(Input::Handed);
     parameters.chain(handed).collect()
+}
+
+/// What a source reaches directly of one instance below, typed.
+///
+/// # Panics
+///
+/// On an input named by an `auto`, which the second output refuses to
+/// record: it names what reaches an instance below by that instance's
+/// parameters, the paths it is handed and the names its braces read, and an
+/// `auto` is an unknown of its own.
+fn reached_directly(below: &BelowDirectly) -> BelowReach {
+    let reached = match &below.reached {
+        ReachedDirectly::Whole => Reached::Whole,
+        ReachedDirectly::Inputs(inputs) => Reached::Inputs(
+            inputs
+                .iter()
+                .map(|input| match input {
+                    Source::Member(parameter) => Input::Parameter(parameter.clone()),
+                    Source::Handed(path) => Input::Handed(path.clone()),
+                    Source::Writer(name) => Input::Writer(name.clone()),
+                    Source::Auto(site) => panic!(
+                        "the second output names an instance below's input by what it is given, \
+                         not by an unknown: {site:?}"
+                    ),
+                })
+                .collect(),
+        ),
+    };
+    BelowReach {
+        steps: below.steps.clone(),
+        reached,
+    }
 }
 
 /// The core steps of an instance below that the second output names by

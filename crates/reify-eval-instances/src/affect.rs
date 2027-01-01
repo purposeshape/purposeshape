@@ -166,14 +166,24 @@ pub struct UnknownGroup {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnknownAffects {
     pub unknown: UnknownName,
+    /// What it can affect, by any route.
     pub reach: Reach,
+    /// Each instance one level below it reaches directly, in table order:
+    /// what its value comes into without passing through another unknown
+    /// some solve decides (specification 1, "Reads directly"; introduced by
+    /// #13160). A reader composes it down as it composes `reach`.
+    pub directly: Vec<BelowReach>,
 }
 
 /// An input of the instance and what it can affect.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InputAffects {
     pub input: Input,
+    /// What it can affect, by any route.
     pub reach: Reach,
+    /// Each instance one level below it reaches directly, as
+    /// [`UnknownAffects::directly`] says of an unknown.
+    pub directly: Vec<BelowReach>,
     /// Each instance below it reaches, by the steps `reach` names it by,
     /// inside which something that can count reads it, at any depth: a
     /// constraint or a term of an objective. Where the source cannot tell,
@@ -231,9 +241,12 @@ pub enum Reached {
     Whole,
     /// Through these of its inputs, each a parameter it is given an
     /// argument for ([`Input::Parameter`]) or a path handed into it
-    /// ([`Input::Handed`]), never a writer's name: parameters first, then
-    /// handed paths. A reader follows them through that instance's own
-    /// problem, which lists each as an input.
+    /// ([`Input::Handed`]): parameters first, then handed paths. A list of
+    /// what is reached directly ([`UnknownAffects::directly`]) also names,
+    /// last, each name of the problem's instance that the instance's braces
+    /// read ([`Input::Writer`]), which a [`Reach`] never does: a reader of
+    /// that takes them from the problem's places. A reader follows them
+    /// through that instance's own problem, which lists each as an input.
     Inputs(Vec<Input>),
 }
 

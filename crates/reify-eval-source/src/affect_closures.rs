@@ -861,6 +861,39 @@ impl<'d> AffectClosures<'_, 'd> {
         constraints
     }
 
+    /// Each name of `form`'s instance that a constraint of the braces `form`
+    /// writes for the instance `below` reads, ordered by its text, each once,
+    /// with what can affect it, in `form`'s terms; empty where `below` has no
+    /// braces, or is of a definition the pass does not know.
+    pub(crate) fn braces_reads(
+        &self,
+        form: Form<'d>,
+        below: &WrittenBelow<'d>,
+    ) -> Vec<(PathName, Sources)> {
+        let (Some(table), Some(target)) = (below.braces, below.target) else {
+            return Vec::new();
+        };
+        let braces = Frame::braces(target, form, Some(table));
+        let mut names: Vec<PathName> = Vec::new();
+        for read in self.table_constraints(braces, table, None) {
+            for source in read {
+                if let Source::Writer(name) = source
+                    && !names.contains(&name)
+                {
+                    names.push(name);
+                }
+            }
+        }
+        names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        names
+            .into_iter()
+            .map(|name| {
+                let read = self.classified(form, &[PathStep::Member(name.clone())], false);
+                (name, read)
+            })
+            .collect()
+    }
+
     /// What can affect the constraint `member`, written in `frame` under the
     /// guards `enclosing`: its guards, its expression, an applied
     /// definition's arguments, and what a forall block ranges over; every

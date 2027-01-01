@@ -18,7 +18,9 @@
 //! of its inputs some link inside it reads together at any depth; each
 //! objective's terms and what it reads directly; each guard's sources, and
 //! those of each guard it writes on an argument in the braces of an instance
-//! below; and what each written argument reads of unknowns. Each table also
+//! below; what each written argument reads of unknowns; and what each source
+//! reaches directly one level below, by no solve between
+//! ([`crate::reached_directly`], introduced by #13160). Each table also
 //! records where an undetermined verdict's cause can start, and what can
 //! affect each such place ([`crate::gap_places`], leaf γ₂ #11837), and, for
 //! each `auto` it writes by path, each hop's guard tests with what can affect
@@ -32,8 +34,9 @@
 //! and what each writes for the instances below it, `affect_sources` names a
 //! form's sources, `affect_closures` settles what can
 //! affect each thing and reads over it, `argument_reads` lists what the
-//! values a definition writes read of unknowns, and `gap_places` lists
-//! where a gap can start and what can affect each such place.
+//! values a definition writes read of unknowns, `reached_directly` lists
+//! what each source reaches directly one level below, and `gap_places`
+//! lists where a gap can start and what can affect each such place.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,6 +53,7 @@ use crate::guard::Guard;
 use crate::let_frame::LetFrame;
 use crate::member_table::MemberTable;
 use crate::names::Names;
+use crate::reached_directly::DirectRoutes;
 use crate::table_affects::{
     BelowGuards, BelowReach, BelowTies, ClaimHops, GuardAffects, HandedPath, InputsReached,
     ObjectiveAffects, Reach, Reached, Source, SourceAffects, TableAffects, TermAffects, TieClass,
@@ -176,6 +180,7 @@ fn own_record<'d>(
             .map(Source::Handed),
     );
     let claims = claims_record(closures, form, &order);
+    let routes = DirectRoutes::of(direct, form);
     TableAffects {
         sources: order
             .iter()
@@ -187,6 +192,7 @@ fn own_record<'d>(
                 };
                 SourceAffects {
                     reach: reach_of(source, constraints, &below),
+                    directly: routes.reached_by(source),
                     source: source.clone(),
                 }
             })
@@ -264,6 +270,7 @@ fn braces_record<'d>(
             .iter()
             .map(|source| SourceAffects {
                 reach: reach_of(source, &constraints, &[]),
+                directly: Vec::new(),
                 source: source.clone(),
             })
             .collect(),

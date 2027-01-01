@@ -985,7 +985,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                     whole
                 }
             };
-            part.direct_below.insert(at.clone(), direct.below(&index));
+            part.direct_below.insert(at.clone(), direct.below(index.relation()));
             reach
         });
         self.entered.push(Entered {
