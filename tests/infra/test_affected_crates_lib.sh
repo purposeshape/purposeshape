@@ -104,8 +104,8 @@
 #      (docs/reify-language-spec.md) prints reify-spec-conformance's closure
 #      plus tree-sitter-reify and reify-syntax (unioned, never seeded) and its
 #      tombstones print that closure alone, while a prose doc elsewhere under
-#      docs/ still prints nothing; plus SPEC-READERS-DRIFT, a derived-⊆-closure
-#      guard over the Rust sources that read either file
+#      docs/ still prints nothing. That every doc compiled tests read reaches
+#      its readers is tests/infra/test_verify_docs_readers.py's subject
 
 set -euo pipefail
 
@@ -725,7 +725,7 @@ _derived_ri_corpus_crates() { _derived_reader_crates "$_RI_CORPUS_READ_RE"; }
 
 # _derived_reader_crates <ERE> — every workspace member with a non-comment Rust
 # source line matching <ERE>, one package name per line. CORPUS-READERS-DECLARED's
-# derivation, shared with SPEC-READERS-DRIFT (task 6909).
+# derivation.
 _derived_reader_crates() {
     local read_re="$1" members
     members="$(_workspace_member_dirs)"
@@ -1049,12 +1049,11 @@ assert "C5 integrity: a manifest whose crate resolves to no workspace package ->
 # keyword_words_match_spec_section_2_10 reads its §2.10. Unioned, not seeded:
 # tree-sitter-reify is a C4 global and reify-syntax sits under most of the
 # workspace, so seeding either drags in its whole reverse closure. Rule:
-# docs/prds/verify-scope-contract.md §3, "Spec-coupled paths".
+# docs/prds/verify-scope-contract.md §3, "Docs compiled tests read".
 #
 # Compared as sets against affected_crates_closure's own answer for the seed,
 # so the expectation follows the graph. Real cargo, so the block sits before
-# the stub sections at the end of this file, and after CORPUS-READERS-DECLARED, whose
-# _derived_reader_crates SPEC-READERS-DRIFT reuses.
+# the stub sections at the end of this file.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- SPEC-COUPLED (task 6909): the spec and its tombstones seed the conformance crate ---"
@@ -1091,37 +1090,13 @@ _check_spec_seed_closure_premise() {
 assert "premise: reify-spec-conformance's closure holds reify-audit and neither unioned crate, so the union discriminates" \
     _check_spec_seed_closure_premise
 
-# SPEC-READERS-DRIFT: every workspace member whose Rust sources name the spec
-# (or its tombstones) on a non-comment line is in that path's affected set.
-# Derived ⊆ affected, as CORPUS-READERS-DECLARED: over-derivation (an assertion message
-# naming the spec) only forces a declaration, while an undeclared reader would
-# have its tests narrowed away by an edit to the very file it reads.
-_check_spec_readers_within_affected() {
-    # Usage: <path> <reader ERE>
-    local derived affected c missing=""
-    derived="$(_derived_reader_crates "$2")"
-    affected="$(affected_crates "$1")"
-    echo "$1: derived readers=[${derived//$'\n'/ }] affected=[${affected//$'\n'/ }]"
-    [ -n "$derived" ] || { echo "derivation produced NOTHING — cargo metadata, the grep or the projection broke"; return 1; }
-    [ "$affected" != ALL ] || { echo "affected_crates failed wide"; return 1; }
-    while IFS= read -r c; do
-        [ -n "$c" ] || continue
-        grep -qx "$c" <<<"$affected" || missing+=" $c"
-    done <<<"$derived"
-    [ -z "$missing" ] || { echo "UNDECLARED readers:$missing"; return 1; }
-}
-assert "SPEC-READERS-DRIFT: every member reading docs/reify-language-spec.md is in its affected set" \
-    _check_spec_readers_within_affected docs/reify-language-spec.md 'reify-language-spec\.md'
-assert "SPEC-READERS-DRIFT: every member reading docs/reify-language-spec.tombstones is in its affected set" \
-    _check_spec_readers_within_affected docs/reify-language-spec.tombstones 'reify-language-spec\.tombstones'
-
 _check_prose_doc_prints_nothing() {
     local out
     out="$(affected_crates "$1")"
     echo "$1: [${out//$'\n'/ }]"
     [ -z "$out" ]
 }
-assert "a prose doc elsewhere under docs/ (docs/notes/x.md) still prints nothing: the coupling is two paths, not docs/" \
+assert "a prose doc elsewhere under docs/ (docs/notes/x.md) still prints nothing: the coupling is the registered docs, not docs/" \
     _check_prose_doc_prints_nothing docs/notes/x.md
 
 # ---------------------------------------------------------------------------
