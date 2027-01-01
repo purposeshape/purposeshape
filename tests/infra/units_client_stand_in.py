@@ -17,12 +17,18 @@ canned per call name, before or between calls:
 - run drops every DF_VERIFY_UNITS* variable and execs the words after `--`, so its status is the test's. After
   replays() it exits 0 without starting the test, and after refuses_to_run(status) it exits `status` without
   starting it;
-- close prints one line per `run` call.
+- close prints one line per `run` call and leaves `<session>/report.json`, a df.verify-report/1 document, as the
+  real client does: one unit per test its `run` calls named, and as left out every program an open answered as
+  left out. After reports(document) it leaves that document instead, or none. A close canned to answer a stdout
+  and status 0 still leaves its report; one that hangs or fails leaves none.
 - answers(call, ...) replaces any call's behaviour: its stdout, stderr and status, or a hang until killed, which
   can first write executor_harness's handshake to a FIFO. A "\\udcff" in either text (os.fsdecode's form of a
   byte that is no UTF-8) leaves the client as that raw byte.
 
-Stdlib only; the client is a Python script run by this interpreter with -I -B.
+session_report(units, left_out) is that document in the real client's shape (measured 2026-12-30).
+
+Stdlib only; the client is a Python script run by this interpreter with -I -B, and its close imports this module
+for session_report.
 """
 
 import json
@@ -37,12 +43,15 @@ ON_VARIABLE = "DF_VERIFY_UNITS_ON"
 SESSION_VARIABLES = (CLIENT_VARIABLE, SESSION_VARIABLE, ON_VARIABLE)
 CALLS = ("begin", "open", "run", "close")
 BUILD_SCHEMA = "df.verify-build/1"
+REPORT_SCHEMA = "df.verify-report/1"
+_HOLDING = ("replay", "would_replay")
 
 _CLIENT = r'''
 import json, os, sys, time
 
 VARIABLE = "DF_VERIFY_UNITS"
 CALLS_FILE, LEFT_FILE, LEAVES_FILE = "calls.jsonl", "left-by-begin.json", "leaves-out.json"
+LEFT_BY_OPEN_FILE, CANNED_REPORT_FILE, REPORT_FILE = "left-by-open.json", "canned-report.json", "report.json"
 
 started = time.monotonic_ns()
 with open("/proc/self/environ", "rb") as handle:
@@ -76,11 +85,53 @@ def document():
 
 
 def answer(build, left_out):
-    print(json.dumps({
+    """begin's or open's answer, as text."""
+    return json.dumps({
         "schema": "df.verify-build/1", "build": build,
         "left_out": [{"program": name, "tests": tests} for name, tests in left_out.items()],
         "would_leave_out": [],
-    }))
+    })
+
+
+def note_left_out(text):
+    """Keep for the report what this open's answer leaves out; an answer that is no such document names nothing."""
+    try:
+        named = {entry["program"]: entry["tests"] for entry in json.loads(text)["left_out"]}
+    except (KeyError, TypeError, ValueError):
+        return
+    write(LEFT_BY_OPEN_FILE, {**read(LEFT_BY_OPEN_FILE, {}), **named})
+
+
+def runs():
+    """The argv of each `run` call of the session so far."""
+    with open(path(CALLS_FILE), encoding="utf-8") as handle:
+        made = [json.loads(entry)["argv"] for entry in handle]
+    return [words for words in made if words[0] == "run"]
+
+
+def option(words, name):
+    return words[words.index(name) + 1]
+
+
+def leave_report():
+    """The session's report: the canned one, or one of what this session's own calls said."""
+    report = read(CANNED_REPORT_FILE, None)
+    if report is None:
+        sys.path.insert(0, MODULE_DIRECTORY)
+        from units_client_stand_in import session_report
+
+        decision = "replay" if read("run.json", {}).get("replay") else "run"
+        by_class = {}
+        for words in runs():
+            by_class.setdefault(option(words, "--class"), {})[option(words, "--unit")] = decision
+        composed = session_report({}, read(LEFT_BY_OPEN_FILE, {}))
+        composed["units"] = [
+            unit for name, units in by_class.items() for unit in session_report(units, unit_class=name)["units"]
+        ]
+        report = {"text": json.dumps(composed)}
+    if report["text"] is not None:
+        with open(path(REPORT_FILE), "w", encoding="utf-8") as handle:
+            handle.write(report["text"])
 
 
 line = json.dumps({"argv": argv, "cwd": os.getcwd(), "sid": os.getsid(0), "started": started, "env": env}) + "\n"
@@ -101,6 +152,10 @@ if canned.get("hang"):
     time.sleep(3600)
 if canned.get("stdout") is not None:
     say(1, canned["stdout"])
+    if call == "open" and not canned["status"]:
+        note_left_out(canned["stdout"])
+    if call == "close" and not canned["status"]:
+        leave_report()
     sys.exit(canned["status"])
 if canned.get("status") or canned.get("replay"):
     sys.exit(canned["status"])
@@ -109,11 +164,13 @@ if call == "begin":
     leaves, named = read(LEAVES_FILE, {}), document()
     left = {name: leaves[name] for name in named if name in leaves}
     write(LEFT_FILE, left)
-    answer([name for name in named if name not in left], left)
+    print(answer([name for name in named if name not in left], left))
 elif call == "open":
     left, built = read(LEFT_FILE, {}), document()
     write(LEFT_FILE, {})
-    answer(built, {name: tests for name, tests in left.items() if name not in built})
+    said = answer(built, {name: tests for name, tests in left.items() if name not in built})
+    note_left_out(said)
+    print(said)
 elif call == "run":
     words = argv[argv.index("--") + 1:]
     try:
@@ -121,11 +178,9 @@ elif call == "run":
     except OSError as error:
         sys.exit(f"stand-in: cannot start {words[0]}: {error}")
 elif call == "close":
-    with open(path(CALLS_FILE), encoding="utf-8") as handle:
-        made = [json.loads(entry)["argv"] for entry in handle]
-    for words in made:
-        if words[0] == "run":
-            print(f"{words[words.index('--unit') + 1]}: run no_recording")
+    for words in runs():
+        print(f"{option(words, '--unit')}: run no_recording")
+    leave_report()
 else:
     sys.exit(f"stand-in: no call {call!r}")
 '''
@@ -161,6 +216,50 @@ def build_answer(build: Iterable[str], left_out: Mapping[str, Iterable[str]] | N
     }
 
 
+def session_report(
+    units: Mapping[str, str],
+    left_out: Mapping[str, Iterable[str]] | None = None,
+    unit_class: str = "rust",
+    complete: bool = True,
+) -> dict:
+    """A df.verify-report/1 document: `units` maps each unit id to its decision, `left_out` each program to its tests."""
+    return {
+        "schema": REPORT_SCHEMA,
+        "host": "stand-in",
+        "ending": "closed",
+        "built": [],
+        "left_out": [{"program": name, "tests": list(tests)} for name, tests in (left_out or {}).items()],
+        "units": [_unit(name, unit_class, decision) for name, decision in units.items()],
+        "parts": {"observations": [], "observation_sets": [], "variables": [], "launches": []},
+        "recordings": [],
+        "builds": [],
+        "not_recorded": {},
+        "divergences": [],
+        "drawn": [],
+        "canary": "not_due",
+        "complete": complete,
+    }
+
+
+def _unit(name: str, unit_class: str, decision: str) -> dict:
+    held, replayed = decision in _HOLDING, decision == "replay"
+    return {
+        "test_unit": name,
+        "class": unit_class,
+        "decision": decision,
+        "reason": "held" if held else "no_recording",
+        "ended": "replayed" if replayed else "passed",
+        "cpu_seconds": None if replayed else 0.5,
+        "tracer_cpu_seconds": None if replayed else 0.1,
+        "cites": {"recording_id": 1, "evidence_event_id": 1} if held else None,
+        "cited_cpu_seconds": 0.5 if held else None,
+        "differing": [],
+        "differed": [],
+        "of_no_use_to_begin": False,
+        "unheld": None,
+    }
+
+
 class StandIn:
     """A client executable and the session it answers in, both under `directory`; `on` is the classes on."""
 
@@ -168,7 +267,8 @@ class StandIn:
         self.client = directory / "units-client"
         self.session = directory / "session"
         self.session.mkdir(parents=True)
-        self.client.write_text(f"#!{sys.executable} -IB\n{_CLIENT}", encoding="utf-8")
+        here = f"MODULE_DIRECTORY = {str(Path(__file__).resolve().parent)!r}\n"
+        self.client.write_text(f"#!{sys.executable} -IB\n{here}{_CLIENT}", encoding="utf-8")
         self.client.chmod(0o755)
         self.env = {
             CLIENT_VARIABLE: str(self.client),
@@ -197,6 +297,11 @@ class StandIn:
         """Every later begin leaves these programs out of its document's, each with its tests."""
         named = {name: list(tests) for name, tests in tests_by_program.items()}
         (self.session / "leaves-out.json").write_text(json.dumps(named), encoding="utf-8")
+
+    def reports(self, document: dict | str | None) -> None:
+        """Every later close leaves `document` as the session's report: a dict as JSON, a str as it is, None no file."""
+        text = json.dumps(document) if isinstance(document, dict) else document
+        (self.session / "canned-report.json").write_text(json.dumps({"text": text}), encoding="utf-8")
 
     def replays(self) -> None:
         """Every later run exits 0 without starting the test."""
