@@ -5,7 +5,7 @@
 use faer::sparse::{SparseRowMat, SymbolicSparseRowMat, Triplet};
 use reify_solver_elastic::eigensolve::test_support::laplacian_pencil;
 use reify_solver_elastic::linear_solve::{
-    FactorEstimate, LinearSolverChoice, NearNullspace, PreconditionerKind, SolveFailure,
+    AmgParams, FactorEstimate, LinearSolverChoice, NearNullspace, PreconditionerKind, SolveFailure,
     SolvePolicy, SpdSystem, Strategy, StrategyDecision, StrategyReason, SystemInvalid,
     choose_strategy,
 };
@@ -367,13 +367,14 @@ const ESTIMATE: FactorEstimate = FactorEstimate {
     predicted_flops: 5.0e4,
 };
 
-const JACOBI: Strategy = Strategy::Pcg(PreconditionerKind::Jacobi);
+const AMG: Strategy = Strategy::Pcg(PreconditionerKind::SmoothedAggregation);
 
 fn policy(auto_direct_budget: u64, direct_ceiling: u64, work: Option<f64>) -> SolvePolicy {
     SolvePolicy {
         auto_direct_budget,
         direct_ceiling,
         auto_direct_work_budget: work,
+        amg: AmgParams::default(),
     }
 }
 
@@ -387,6 +388,19 @@ fn default_policy_budgets() {
     assert_eq!(p.auto_direct_budget, 2 * 1024u64.pow(3));
     assert_eq!(p.direct_ceiling, 8 * 1024u64.pow(3));
     assert_eq!(p.auto_direct_work_budget, None);
+}
+
+#[test]
+fn default_amg_parameters_are_the_measured_configuration() {
+    assert_eq!(
+        SolvePolicy::default().amg,
+        AmgParams {
+            theta: 0.05,
+            coarse_max: 4000,
+            max_levels: 12,
+            stall_ratio: 0.9,
+        }
+    );
 }
 
 #[test]
@@ -416,7 +430,7 @@ fn auto_one_byte_over_budget_goes_iterative() {
             &policy(9_999, GIB, None)
         ),
         decision(
-            JACOBI,
+            AMG,
             StrategyReason::AutoOverBudget {
                 predicted_bytes: 10_000,
                 budget: 9_999
@@ -452,7 +466,7 @@ fn auto_over_the_work_budget_goes_iterative() {
             &policy(10_000, GIB, Some(4.9e4))
         ),
         decision(
-            JACOBI,
+            AMG,
             StrategyReason::AutoOverWorkBudget {
                 predicted_flops: 5.0e4,
                 budget: 4.9e4
@@ -470,7 +484,7 @@ fn auto_over_both_budgets_names_the_memory_term() {
             &policy(9_999, GIB, Some(4.9e4))
         ),
         decision(
-            JACOBI,
+            AMG,
             StrategyReason::AutoOverBudget {
                 predicted_bytes: 10_000,
                 budget: 9_999
@@ -524,7 +538,7 @@ fn iterative_is_requested_with_or_without_an_estimate() {
     for estimate in [None, Some(&ESTIMATE)] {
         assert_eq!(
             choose_strategy(LinearSolverChoice::Iterative, estimate, &p),
-            decision(JACOBI, StrategyReason::Requested)
+            decision(AMG, StrategyReason::Requested)
         );
     }
 }

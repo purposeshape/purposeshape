@@ -45,9 +45,9 @@ use fea_harness::bits;
 #[path = "common/linear_solve_fixtures.rs"]
 mod linear_solve_fixtures;
 use linear_solve_fixtures::{
-    BT4_A, BT4_B, BT4_N, LIMITS, build_cantilever, calls, cantilever, indefinite_block,
-    nodal_system, prepare, prepared, quiet, recorded, scalar_dofs, scattered_rhs, solve, system,
-    unit_pair,
+    BT4_A, BT4_B, BT4_N, LIMITS, build_cantilever, calls, cantilever, coarsening_to,
+    indefinite_block, nodal_system, prepare, prepared, quiet, recorded, scalar_dofs, scattered_rhs,
+    solve, system, unit_pair,
 };
 #[path = "common/spd_fixtures.rs"]
 mod spd_fixtures;
@@ -229,7 +229,7 @@ fn probe_sees_only_its_own_thread_and_only_while_installed() {
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
-const JACOBI: Strategy = Strategy::Pcg(PreconditionerKind::Jacobi);
+const AMG: Strategy = Strategy::Pcg(PreconditionerKind::SmoothedAggregation);
 
 /// F3: the `supernodal_banded` shape (eigenvalues in [389, 411], κ ≤ 1.06)
 /// with every strict-upper entry replaced by `f64::next_up` of itself, so
@@ -352,7 +352,7 @@ fn bt2_auto_compares_the_factor_bytes_with_the_budget() {
     assert_eq!(
         *over.decision(),
         StrategyDecision {
-            strategy: JACOBI,
+            strategy: AMG,
             reason: StrategyReason::AutoOverBudget {
                 predicted_bytes: fb,
                 budget: fb - 1
@@ -661,7 +661,10 @@ fn has_factor_turns_true_with_the_first_direct_solve_that_factors() {
     let mut iterative = prepared(&system, LinearSolverChoice::Iterative);
     assert!(!iterative.has_factor());
     solve(&mut iterative, &f, LIMITS, None).expect("Iterative solve");
-    assert!(!iterative.has_factor(), "PCG builds no factor");
+    assert!(
+        !iterative.has_factor(),
+        "a hierarchy is not a factor of the system"
+    );
 }
 
 #[test]
@@ -692,7 +695,7 @@ fn held_bytes_is_the_matrix_plus_a_direct_tiers_predicted_factor() {
         ..SolvePolicy::default()
     };
     let auto = prepare(&system, LinearSolverChoice::Auto, &over_budget).expect("prepare");
-    assert_eq!(auto.decision().strategy, JACOBI, "premise: over the budget");
+    assert_eq!(auto.decision().strategy, AMG, "premise: over the budget");
     assert_eq!(
         auto.held_bytes(),
         iterative,
@@ -908,7 +911,9 @@ fn what_a_cached_factor_serves_depends_on_the_system_and_the_choice() {
             FactorReuse::None,
             (1, 1),
         ),
-        ("iterative", &line, Iterative, FactorReuse::None, (0, 0)),
+        // The two calls factor the hierarchy's one level: on the cached
+        // factor there would be none.
+        ("iterative", &line, Iterative, FactorReuse::None, (1, 1)),
     ] {
         let fresh = fresh_bits(system, choice, &rhs);
         let probe = FaultProbe::new();
@@ -942,11 +947,13 @@ fn the_policy_still_decides_the_tier_of_a_cached_factor() {
     };
     let mut solver =
         prepare_from(&system, LinearSolverChoice::Auto, &over_budget, &auto).expect("prepare");
-    assert_eq!(solver.decision().strategy, JACOBI);
+    assert_eq!(solver.decision().strategy, AMG);
+    assert_eq!(calls(&probe), (0, 0), "the over-budget prepare");
     let report = solve(&mut solver, &f, LIMITS, None)
         .expect("PCG converges")
         .report;
     assert_eq!(report.reuse, FactorReuse::None);
+    let after_the_solve = (calls(&probe), probe.reservations());
 
     let under_ceiling = SolvePolicy {
         direct_ceiling: too_small,
@@ -959,8 +966,11 @@ fn the_policy_still_decides_the_tier_of_a_cached_factor() {
             ceiling: too_small
         }))
     );
-    assert_eq!(calls(&probe), (0, 0));
-    assert!(probe.reservations().is_empty());
+    assert_eq!(
+        (calls(&probe), probe.reservations()),
+        after_the_solve,
+        "the refused prepare"
+    );
 }
 
 #[test]
@@ -1129,11 +1139,14 @@ fn iterative_phases_report_every_iteration_with_its_relative_residual() {
         .expect("PCG iterations") as usize;
 
     assert_eq!(
-        events.first(),
-        Some(&SolveEvent::Phase(SolvePhase::Iterate))
+        events[..2],
+        [
+            SolveEvent::Phase(SolvePhase::AmgSetup { level: 0 }),
+            SolveEvent::Phase(SolvePhase::Iterate)
+        ]
     );
     assert_eq!(events.last(), Some(&SolveEvent::Phase(SolvePhase::Verify)));
-    let iterations: Vec<(u32, f64)> = events[1..events.len() - 1]
+    let iterations: Vec<(u32, f64)> = events[2..events.len() - 1]
         .iter()
         .map(|event| match *event {
             SolveEvent::Iteration { iter, residual } => (iter, residual),
@@ -1161,7 +1174,7 @@ fn auto_going_iterative_still_emits_the_analyse_phase() {
         |_| false,
         |ctl| SpdSolver::prepare(system(dense8()), LinearSolverChoice::Auto, &policy, ctl),
     );
-    assert_eq!(prepared.expect("prepare").decision().strategy, JACOBI);
+    assert_eq!(prepared.expect("prepare").decision().strategy, AMG);
     assert_eq!(events, [SolveEvent::Phase(SolvePhase::Analyse)]);
 }
 
@@ -1241,7 +1254,13 @@ fn breaking_on_iterate_or_verify_cancels_the_iterative_tier_in_that_phase() {
             .filter(|event| matches!(event, SolveEvent::Iteration { .. }))
             .count();
         match phase {
-            SolvePhase::Iterate => assert_eq!(events, [SolveEvent::Phase(phase)]),
+            SolvePhase::Iterate => assert_eq!(
+                events,
+                [
+                    SolveEvent::Phase(SolvePhase::AmgSetup { level: 0 }),
+                    SolveEvent::Phase(phase)
+                ]
+            ),
             _ => {
                 assert!(iterations >= 1, "PCG ran before Verify: {events:?}");
                 assert_eq!(events.last(), Some(&SolveEvent::Phase(phase)));
@@ -1266,7 +1285,7 @@ fn breaking_on_an_iteration_cancels_the_iterate_phase() {
 }
 
 #[test]
-fn jacobi_pcg_converges_on_the_cantilever_without_a_factor_estimate() {
+fn pcg_converges_on_the_cantilever_without_a_factor_estimate() {
     let (system, f) = cantilever();
     let mut solver = prepared(&system, LinearSolverChoice::Iterative);
     let report = solve(&mut solver, &f, LIMITS, None)
@@ -1274,7 +1293,7 @@ fn jacobi_pcg_converges_on_the_cantilever_without_a_factor_estimate() {
         .report;
     let k = report.iterations.expect("PCG iterations");
     eprintln!(
-        "F1 Jacobi-PCG: {k} iterations, true_rel_residual = {:.3e}",
+        "F1 PCG: {k} iterations, true_rel_residual = {:.3e}",
         report.true_rel_residual
     );
     assert!(k >= 1);
@@ -1282,9 +1301,10 @@ fn jacobi_pcg_converges_on_the_cantilever_without_a_factor_estimate() {
 }
 
 #[test]
-fn jacobi_pcg_at_its_cap_is_not_converged_with_the_true_residual() {
+fn pcg_at_its_cap_is_not_converged_with_the_true_residual() {
     let (system, f) = cantilever();
-    let mut solver = prepared(&system, LinearSolverChoice::Iterative);
+    let mut solver =
+        prepare(&system, LinearSolverChoice::Iterative, &coarsening_to(200)).expect("prepare");
     let limits = SolveLimits {
         max_iter: 1,
         ..LIMITS
@@ -1307,16 +1327,18 @@ fn jacobi_pcg_at_its_cap_is_not_converged_with_the_true_residual() {
     }
 }
 
+/// At the default `coarse_max` a small system is one factored level, so its
+/// indefiniteness shows as a pivot there.
 #[test]
-fn jacobi_pcg_on_negative_curvature_is_a_typed_failure() {
+fn pcg_on_an_indefinite_system_names_a_dof_of_the_indefinite_block() {
     let mut solver = prepared(&system(indefinite_block()), LinearSolverChoice::Iterative);
     let rhs = unit_pair(BT4_N, BT4_A, BT4_B, -1.0);
-    assert_eq!(
-        solve(&mut solver, &rhs, LIMITS, None).err(),
-        Some(SolveStop::Failed(SolveFailure::NotPositiveDefinite {
-            site: NpdSite::Curvature { iteration: 1 }
-        }))
-    );
+    match solve(&mut solver, &rhs, LIMITS, None) {
+        Err(SolveStop::Failed(SolveFailure::NotPositiveDefinite {
+            site: NpdSite::CoarseLevel { level: 0, dof },
+        })) => assert!([BT4_A, BT4_B].contains(&dof), "dof {dof}"),
+        other => panic!("expected a pivot of the only level, got {other:?}"),
+    }
 }
 
 #[test]
@@ -1351,7 +1373,7 @@ fn direct_and_pcg_agree_on_a_well_conditioned_system() {
 }
 
 #[test]
-fn jacobi_pcg_warm_started_at_the_solution_returns_it_unchanged() {
+fn pcg_warm_started_at_the_solution_returns_it_unchanged() {
     let banded = system(nudged_banded());
     let rhs = scattered_rhs(300);
     let direct = solve(

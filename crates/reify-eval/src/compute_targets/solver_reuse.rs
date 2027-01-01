@@ -1,6 +1,6 @@
 //! Solvers shared between the cases of one sweep, so that cases on one system
-//! solve on one factor. Contract: PRD
-//! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C10.
+//! solve on one factor or, on the iterative tier, on one AMG hierarchy.
+//! Contract: PRD `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C10.
 //!
 //! One [`SolverReuse`] serves one sweep, and so one dispatch and one
 //! `SolvePolicy`; that is why the policy is not part of a session's key.
@@ -305,9 +305,13 @@ mod tests {
     }
 
     #[test]
-    fn an_iterative_session_counts_the_matrix_it_holds() {
-        let one = session_bytes(LinearSolverChoice::Iterative);
-        for (byte_limit, prepared) in [(2 * one - 1, 3), (2 * one, 2)] {
+    fn an_iterative_session_counts_the_matrix_and_the_hierarchy_a_solve_built() {
+        let unsolved = session_bytes(LinearSolverChoice::Iterative);
+        let mut solver = prepare(system(K1), LinearSolverChoice::Iterative).expect("prepare");
+        solve(&mut solver, &rhs(1)).expect("PCG converges");
+        let solved = solver.held_bytes();
+        assert!(solved > unsolved, "{solved} against {unsolved} bytes");
+        for (byte_limit, prepared) in [(solved + unsolved - 1, 3), (solved + unsolved, 2)] {
             let sweep = Sweep::new(LinearSolverChoice::Iterative, byte_limit);
             assert_eq!(sweep.k1_k2_k1(), [None, None, None]);
             assert_eq!(sweep.prepared.get(), prepared, "{byte_limit} bytes");

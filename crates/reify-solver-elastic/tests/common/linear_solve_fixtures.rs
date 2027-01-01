@@ -10,63 +10,56 @@
 
 #![allow(dead_code)]
 
-use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::sync::{Arc, OnceLock};
 
 use faer::sparse::{SparseRowMat, Triplet};
 use reify_solver_elastic::linear_solve::fault_injection::FaultProbe;
 use reify_solver_elastic::linear_solve::{
-    LinearSolverChoice, NearNullspace, Solution, SolveControl, SolveEvent, SolveLimits,
+    AmgParams, LinearSolverChoice, NearNullspace, Solution, SolveControl, SolveEvent, SolveLimits,
     SolvePolicy, SolveStop, SpdSolver, SpdSystem,
 };
-use reify_solver_elastic::{
-    AssemblyElement, ElementOrder, ElementStiffness, IsotropicElastic,
-    apply_dirichlet_row_elimination, assemble_stiffness, element_stiffness, never_cancel,
-};
+use reify_solver_elastic::{IsotropicElastic, apply_dirichlet_row_elimination};
 
-use crate::fea_harness::{box_p1_mesh, dedup_bcs, dirichlet_fix_face, end_face_nodes};
+use crate::fea_harness::{
+    assemble_p1_stiffness, box_p1_mesh, dedup_bcs, dirichlet_fix_face, end_face_nodes,
+};
 
 pub const LIMITS: SolveLimits = SolveLimits {
     tolerance: 1e-6,
     max_iter: 10_000,
 };
 
-/// F1: the engine's smoke cantilever after boundary conditions — a
-/// 1.0×0.1×0.1 m steel beam on a 60×1×6 Kuhn-split hex grid, the x=0 face
-/// clamped and −1000 N in z spread equally over the x=L face. 2,562 DOF.
-/// Returns `K`, `f` and the node coordinates.
-pub fn build_cantilever() -> (SparseRowMat<usize, f64>, Vec<f64>, Vec<[f64; 3]>) {
-    const L: f64 = 1.0;
-    const NX: usize = 60;
+/// A steel block of `dims` metres and `cells` Kuhn-split hexes after boundary
+/// conditions: its x = 0 face clamped, −1000 N in z spread equally over the
+/// nodes of the opposite one. Returns `K`, `f` and the node coordinates.
+pub fn clamped_block(
+    [length, width, height]: [f64; 3],
+    [nx, ny, nz]: [usize; 3],
+) -> (SparseRowMat<usize, f64>, Vec<f64>, Vec<[f64; 3]>) {
     let steel = IsotropicElastic {
         youngs_modulus: 205e9,
         poisson_ratio: 0.29,
     };
-    let (nodes, conns) = box_p1_mesh(L, 0.1, 0.1, NX, 1, 6);
-    let stiffness: Vec<ElementStiffness> = conns
-        .iter()
-        .map(|conn| element_stiffness(ElementOrder::P1, &conn.map(|i| nodes[i]), &steel))
-        .collect();
-    let elements: Vec<AssemblyElement<'_>> = conns
-        .iter()
-        .zip(&stiffness)
-        .enumerate()
-        .map(|(id, (conn, k_e))| AssemblyElement::new(id, conn.as_slice(), k_e))
-        .collect();
-    let ControlFlow::Continue(mut k) =
-        assemble_stiffness(nodes.len(), &elements, NonZeroUsize::MIN, &mut never_cancel);
+    let (nodes, conns) = box_p1_mesh(length, width, height, nx, ny, nz);
+    let mut k = assemble_p1_stiffness(&nodes, &conns, &steel);
 
-    let tol = 0.5 * L / NX as f64;
+    let tol = 0.5 * length / nx as f64;
     let mut clamp = dirichlet_fix_face(&nodes, 0, 0.0, tol);
     dedup_bcs(&mut clamp);
-    let tip = end_face_nodes(&nodes, L, tol);
+    let tip = end_face_nodes(&nodes, length, tol);
     let mut f = vec![0.0; 3 * nodes.len()];
     for &n in &tip {
         f[3 * n + 2] -= 1000.0 / tip.len() as f64;
     }
     apply_dirichlet_row_elimination(&mut k, &mut f, &clamp);
     (k, f, nodes)
+}
+
+/// F1: the engine's smoke cantilever, 1.0×0.1×0.1 m on a 60×1×6 grid.
+/// 2,562 DOF.
+pub fn build_cantilever() -> (SparseRowMat<usize, f64>, Vec<f64>, Vec<[f64; 3]>) {
+    clamped_block([1.0, 0.1, 0.1], [60, 1, 6])
 }
 
 pub fn cantilever() -> (Arc<SpdSystem>, Vec<f64>) {
@@ -161,6 +154,18 @@ pub fn recorded<R>(
 
 pub fn quiet<R>(body: impl FnOnce(&mut SolveControl<'_>) -> R) -> R {
     recorded(|_| false, body).0
+}
+
+/// The default policy, but an AMG hierarchy coarsens to at most `coarse_max`
+/// DOFs: at the default 4,000 every small system is one exactly solved level.
+pub fn coarsening_to(coarse_max: usize) -> SolvePolicy {
+    SolvePolicy {
+        amg: AmgParams {
+            coarse_max,
+            ..AmgParams::default()
+        },
+        ..SolvePolicy::default()
+    }
 }
 
 pub fn prepare(
