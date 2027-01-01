@@ -60,7 +60,7 @@
 #   pattern in CLAUDE.md).
 #
 # Usage:
-#   scripts/warm-lane-source-integrity.sh [--lane DIR]
+#   scripts/warm-lane-source-integrity.sh [--lane DIR] [--record]
 #
 #   --lane DIR is taken LITERALLY — the directory named is the lane, and is
 #   never re-resolved through git. That is load-bearing: under a poisoned view
@@ -101,6 +101,13 @@
 #            Silent on a clean lane. Paths are printed VERBATIM, never in
 #            git's C-quoted porcelain rendering, so they can be pasted into a
 #            shell (this is why the porcelain is read in -z form).
+#   --record — on an exit-3 run, and only then, also append the sighting to the
+#            store's main-gate log (hooks/main-gate-lib.sh main_gate_logfile),
+#            because the lane's next reset erases the evidence on disk:
+#              source-integrity: deleted=N phantom=M lane=<abs lane> branch=<short branch|detached> head=<sha|unborn>
+#              source-integrity: deleted: <path> lane=<abs lane>     (one per path)
+#            It changes neither stdout nor the exit code. When the log's writer
+#            cannot be loaded, stderr says the sighting was NOT recorded.
 #
 # Exit codes:
 #   0  — Nothing attributable to THIS lane. Three distinguishable cases, and
@@ -123,7 +130,8 @@
 # Invariants:
 #   A1 — read-only: no write, create, touch, mkdir, stage or restore ever
 #        occurs under the lane. The only filesystem writes are to a private
-#        mktemp dir, removed on exit.
+#        mktemp dir, removed on exit, and --record's append to the main-gate
+#        log in the store's git COMMON dir.
 #   A2 — the stdout line is emitted on every classified run, zeros included,
 #        so a consumer can distinguish "clean" from "did not run".
 #   A3 — the exit-3 sentinel is a claim about THIS lane, so it is raised only
@@ -135,6 +143,8 @@
 
 set -euo pipefail
 
+_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
 warn()  { printf '\033[1;33m[warn]\033[0m  %s\n' "$*" >&2; }
@@ -143,7 +153,7 @@ hint()  { err "Hint:  $*"; }
 
 _usage() {
     cat >&2 <<EOF
-Usage: $(basename "$0") [--lane DIR]
+Usage: $(basename "$0") [--lane DIR] [--record]
 
   Read-only detector for tracked source files that have vanished from a warm
   lane's worktree. Re-stats every deletion git reports and separates the two
@@ -164,6 +174,8 @@ Usage: $(basename "$0") [--lane DIR]
                  nearest ancestor of the current directory carrying a .git
                  entry, found by a pure-filesystem walk-up). An empty value is
                  refused rather than falling back to that default.
+    --record     On an exit-3 run, also append the sighting to the store's
+                 main-gate log, as \`source-integrity:\` lines.
     -h, --help   Print this message and exit.
 
   Output:
@@ -173,6 +185,8 @@ Usage: $(basename "$0") [--lane DIR]
                  worktree or index, so the lane itself was NOT measured and the
                  counts are not evidence about it.
     stderr       Diagnostics, one tagged line per offending path.
+    main-gate log
+                 With --record, one summary line and one line per deleted path.
 
   Exit codes:
     0   — Nothing attributable to this lane: a clean lane, the phantom-only
@@ -188,6 +202,7 @@ EOF
 
 # ── argument parsing ──────────────────────────────────────────────────────────
 LANE_ARG=""
+RECORD=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --lane)
@@ -206,6 +221,8 @@ while [ $# -gt 0 ]; do
                 exit 2
             }
             LANE_ARG="$2"; shift 2 ;;
+        --record)
+            RECORD=1; shift ;;
         -h|--help)
             _usage; exit 0 ;;
         *)
@@ -450,6 +467,27 @@ while IFS= read -r -d '' _entry; do
     fi
 done < "$_STATUS_Z"
 
+# ── record ────────────────────────────────────────────────────────────────────
+# _record_sighting — append this run's sighting to the store's main-gate log.
+# The cwd is $LANE so main_gate_log resolves THAT store's common dir.
+_record_sighting() {
+    local lib="$_SCRIPT_DIR/../hooks/main-gate-lib.sh" branch head
+    if [ ! -r "$lib" ]; then
+        warn "sighting NOT recorded: hooks/main-gate-lib.sh is absent"
+        return 0
+    fi
+    branch="$(git -C "$LANE" symbolic-ref -q --short HEAD)" || branch="detached"
+    head="$(git -C "$LANE" rev-parse -q --verify HEAD)" || head="unborn"
+    (
+        # shellcheck source=hooks/main-gate-lib.sh
+        cd "$LANE" && . "$lib" || exit 1
+        main_gate_log "source-integrity: deleted=$_n_deleted phantom=$_n_phantom lane=$LANE branch=$branch head=$head"
+        for _p in "${DELETED[@]}"; do
+            main_gate_log "source-integrity: deleted: $_p lane=$LANE"
+        done
+    ) || warn "sighting NOT recorded: cannot enter $LANE or load hooks/main-gate-lib.sh"
+}
+
 # ── report ────────────────────────────────────────────────────────────────────
 _n_deleted=${#DELETED[@]}
 _n_phantom=${#PHANTOM[@]}
@@ -504,5 +542,6 @@ printf 'source-integrity: deleted=%d phantom=%d lane=%s view=%s\n' \
 # rule, no per-shape exceptions: every foreign-view shape above is the same
 # defect, and this one line closes all of them.
 [ -z "$FOREIGN_VIEW" ] || exit 0
-[ "$_n_deleted" -eq 0 ] || exit 3
-exit 0
+[ "$_n_deleted" -gt 0 ] || exit 0
+[ -z "$RECORD" ] || _record_sighting
+exit 3
