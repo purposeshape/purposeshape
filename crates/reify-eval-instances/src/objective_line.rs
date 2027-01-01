@@ -31,6 +31,22 @@ pub struct ObjectiveLine {
     pub in_braces_of: Option<Vec<PathStep>>,
 }
 
+impl ObjectiveLine {
+    /// The instance the line is a member of, typed below the solve's owner,
+    /// no steps for the owner itself: the one whose braces hold it, or, for a
+    /// line of a definition, its writer.
+    // G-allow: a solve's ranks tell a term inside an instance a trial could not enter by it (reify-eval-solve)
+    pub fn instance(&self) -> &[PathStep] {
+        match (&self.in_braces_of, &self.writer) {
+            (Some(holder), _) => holder,
+            (None, Writer::Below(steps)) => steps,
+            // The owner's writer writes the owner's braces alone, and their
+            // lines name the owner, so this is never asked.
+            (None, Writer::OwnersWriter) => &[],
+        }
+    }
+}
+
 /// Who wrote an objective line, as seen from a solve's owner.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Writer {

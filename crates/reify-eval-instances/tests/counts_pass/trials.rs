@@ -338,8 +338,8 @@ fn instances_below(
             }
         }
     }
-    for steps in &answer.relation.instances_below {
-        let made = joined(instance, steps);
+    for listed in &answer.relation.instances_below {
+        let made = joined(instance, &listed.steps);
         if !below.contains(&made) {
             below.push(made);
         }

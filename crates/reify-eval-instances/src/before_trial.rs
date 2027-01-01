@@ -232,7 +232,12 @@ impl OwnProblem {
         relation
             .terms()
             .map(|(_, term)| &term.affected_by)
-            .chain(&relation.braces_terms)
+            .chain(
+                relation
+                    .instances_below
+                    .iter()
+                    .flat_map(|below| &below.braces_terms),
+            )
             .filter(|affected_by| !affected_by.names_none_of(group))
             .flat_map(|affected_by| &affected_by.inputs)
             .inspect(|_| step())

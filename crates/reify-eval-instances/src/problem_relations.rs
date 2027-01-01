@@ -40,15 +40,15 @@
 use reify_core::PathStep;
 use reify_eval_core::Step;
 use reify_eval_source::{
-    ArgumentReads, BelowDirectly, GapPlace, InputsReached, MemberTable, ObjectiveAffects,
-    PlaceAffects, Reach as SourceReach, Reached as SourceReached, ReachedDirectly, Source,
-    TableAffects, WrittenValue,
+    ArgumentReads, BelowDirectly, GapPlace, InputsReached, InstanceBelow as SourceInstanceBelow,
+    MemberTable, ObjectiveAffects, PlaceAffects, Reach as SourceReach, Reached as SourceReached,
+    ReachedDirectly, Source, TableAffects, WrittenValue,
 };
 
 use crate::affect::{
-    Affectors, ArgumentRead, ArgumentRelation, BelowReach, Input, InputAffects, ObjectiveRelation,
-    Place, PlaceRelation, ProblemRelation, Reach, Reached, TermRelation, UnknownAffects,
-    UnknownsBelow,
+    Affectors, ArgumentRead, ArgumentRelation, BelowReach, Input, InputAffects, InstanceBelow,
+    ObjectiveRelation, Place, PlaceRelation, ProblemRelation, Reach, Reached, TermRelation,
+    UnknownAffects, UnknownsBelow,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::given_arguments::{GivenArguments, handed_in};
@@ -126,17 +126,17 @@ pub(crate) fn relation_of(
         .chain(braced.into_iter().flat_map(|braced| &braced.objectives))
         .map(|objective| names.objective(objective))
         .collect();
-    let braces_terms: Vec<Affectors> = own
-        .braces_terms
+    let instances_below: Vec<InstanceBelow> = own
+        .instances_below
         .iter()
-        .map(|sources| names.affectors(sources))
+        .map(|below| names.instance_below(below))
         .collect();
     let groups = groups::of(&groups::Listed {
         problem,
         sources: &names.unknowns,
         unknowns: &unknowns,
         objectives: &objectives,
-        braces_terms: &braces_terms,
+        instances_below: &instances_below,
         own,
         braced,
     });
@@ -160,11 +160,10 @@ pub(crate) fn relation_of(
         unknowns,
         inputs,
         objectives,
-        braces_terms,
         groups,
         arguments,
         places,
-        instances_below: own.instances_below.clone(),
+        instances_below,
         given_to_solves_below: own.below_given.clone(),
     }
 }
@@ -274,6 +273,20 @@ impl Names {
         Self {
             unknowns: BySource::new(unknowns),
             inputs: BySource::new(parameters.chain(handed).chain(writer).collect()),
+        }
+    }
+
+    /// What `below`, of the definition's table, records of an instance below.
+    fn instance_below(&self, below: &SourceInstanceBelow) -> InstanceBelow {
+        InstanceBelow {
+            steps: below.steps.clone(),
+            may_hold_constraint: below.may_hold_constraint,
+            objectives_read_directly_by: self.affectors(&below.objectives_read_directly_by),
+            braces_terms: below
+                .braces_terms
+                .iter()
+                .map(|sources| self.affectors(sources))
+                .collect(),
         }
     }
 

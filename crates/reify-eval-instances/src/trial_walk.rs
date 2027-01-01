@@ -46,7 +46,11 @@
 //! cells, problems and made lists) are not readings: none is recorded or
 //! shown to `stop_at`, and whether it depended on the trial is not
 //! reported, so [`Walked::readings`] is not all a part's trial depended
-//! on.
+//! on. Where a structure read finds the presence of an instance undetermined,
+//! the walk cannot enter it, and says with the read what the source tells of
+//! its inside ([`StructureSeen::unread`]): whether it may hold a constraint,
+//! and what is known of the terms of its objectives (#13325). That takes no
+//! read.
 //!
 //! A walk of a part reads more only when asked ([`Asks`]; leaf ε₁
 //! #11838, D9): with measures, the measure of each verdict that gave a
@@ -104,6 +108,7 @@ use crate::relation_index::RelationIndex;
 use crate::solve_failure::{SolveFailure, SolvesOwn};
 use crate::step_map;
 use crate::trial_verdict::{TrialState, TrialVerdict};
+use crate::unread::Unread;
 use crate::verdict::{Verdict, VerdictState};
 
 /// A view a solve's body opened supposing its own unknowns' cells: one
@@ -451,6 +456,10 @@ pub struct StructureSeen {
     /// affect", so a solve judges a structure read by where it starts
     /// ([`Walked::part_can_affect`]), as it judges a verdict.
     pub gap: Option<Gap>,
+    /// What may be inside what the read did not find, as the source says it:
+    /// some for each structure read of undetermined presence a walk of a part
+    /// reads, as the gap is, none otherwise.
+    pub unread: Option<Unread>,
 }
 
 /// Where a structure read was made, below the owner; how an instance is
@@ -489,7 +498,8 @@ pub enum Fate {
     Read,
     Absent,
     /// Of undetermined presence; a walk of a part gives its gap
-    /// ([`StructureSeen::gap`]).
+    /// ([`StructureSeen::gap`]) and what may be inside
+    /// ([`StructureSeen::unread`]).
     PresenceUndetermined(Class),
     /// Failed, followed to where the failure starts, as a verdict's is.
     Failed(FailedSeen),
@@ -1387,10 +1397,12 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             .read_failing::<T>(&before_trial::below_instance(&at))
             .await;
         let follows = self.part.is_some();
+        let mut unread = None;
         let (value, fate, gap) = match got {
             Read::Value(value) => (Some(value), Fate::Read, None),
             Read::Absent => (None, Fate::Absent, None),
             Read::PresenceUndetermined(class) => {
+                unread = self.unread(from, &at);
                 let gap = match follows {
                     true => {
                         let cell = failure.as_ref().and_then(PresenceUndetermined::of).map(
@@ -1423,8 +1435,31 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             read,
             fate,
             gap,
+            unread,
         }))?;
         Ok(value)
+    }
+
+    /// What may be inside what the node at `at`, read from the entered
+    /// instance at `from`, could not show a walk of a part
+    /// ([`Unread::of`]); none for a walk of everything.
+    fn unread(&self, from: &[Step], at: &[Step]) -> Option<Unread> {
+        let part = self.part.as_ref()?;
+        // The place of a made list is what made it, and where that is a
+        // structural query's list, which no typed step names, its holder.
+        let place = step_map::place_of(step_map::place_of(at)).get(from.len()..)?;
+        Some(Unread::of(
+            &self.entered_at(from)?.problem.get().relation,
+            &typed(from),
+            &typed(place),
+            part.reach.get(from)?,
+            part.direct.get(from)?,
+        ))
+    }
+
+    /// The instance at `at` as the walk entered it, where it did.
+    fn entered_at(&self, at: &[Step]) -> Option<&Entered> {
+        self.entered.iter().rev().find(|entered| entered.at == at)
     }
 
     /// Where `read`, a ref the node at `at` reported to a structure read
@@ -1433,12 +1468,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
     /// Asked only of a read that gave no value, so a read that gives one
     /// looks up no entered instance.
     fn placed_from(&self, from: &[Step], at: &[Step], read: &Ref) -> Placed {
-        let problem = self
-            .entered
-            .iter()
-            .rev()
-            .find(|entered| entered.at == from)
-            .map(|entered| entered.problem.get());
+        let problem = self.entered_at(from).map(|entered| entered.problem.get());
         cause_follow::placed_from_reader(from, problem, at, read)
     }
 }

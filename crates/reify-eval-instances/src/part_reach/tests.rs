@@ -242,7 +242,7 @@ fn a_part_reaching_an_instance_through_an_argument_reads_directly_only_what_read
     };
     let beam_l = objectives_relation("AsmY", "AsmY.a/problem");
     assert_eq!(through_len.uses(&RelationIndex::of(&beam_l)), [(0, 0)]);
-    assert!(through_len.reads_directly(&beam_l.objectives[0]));
+    assert!(through_len.meets(&beam_l.objectives[0].reads_directly));
     let beam = objectives_relation("AsmK", "AsmK.a/problem");
     assert_eq!(
         through_len.uses(&RelationIndex::of(&beam)),
@@ -250,11 +250,11 @@ fn a_part_reaching_an_instance_through_an_argument_reads_directly_only_what_read
         "`minimize k` is used for `len`"
     );
     assert!(
-        !through_len.reads_directly(&beam.objectives[0]),
+        !through_len.meets(&beam.objectives[0].reads_directly),
         "`minimize k` reaches `len` only through Beam's own solve"
     );
-    assert!(PartReach::Whole.reads_directly(&beam.objectives[0]));
-    assert!(!PartReach::of_part(&[]).reads_directly(&beam_l.objectives[0]));
+    assert!(PartReach::Whole.meets(&beam.objectives[0].reads_directly));
+    assert!(!PartReach::of_part(&[]).meets(&beam_l.objectives[0].reads_directly));
 }
 
 /// The negative of `minimize k` used for `len`: `BeamW`'s own unknown `k`
