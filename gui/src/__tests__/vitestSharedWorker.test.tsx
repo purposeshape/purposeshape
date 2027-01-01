@@ -108,4 +108,15 @@ describe('restoreGlobalBaseline', () => {
 
     expect(shared.method).toBe(original)
   })
+
+  it('puts a configured vi.fn back to its original implementation with no recorded calls', () => {
+    const shared = vi.fn(() => 'created')
+    shared.mockReturnValue('configured')
+    shared()
+
+    restoreGlobalBaseline()
+
+    expect(shared).not.toHaveBeenCalled()
+    expect(shared()).toBe('created')
+  })
 })
