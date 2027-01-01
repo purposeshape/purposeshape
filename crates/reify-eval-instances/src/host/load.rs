@@ -144,9 +144,9 @@ mod tests {
 
     use reify_core::InstancePath;
     use reify_eval_core::{Input, InputKey};
-    use reify_eval_source::{DefinitionList, MemberTable};
+    use reify_eval_source::{CollectionMember, DefinitionList, MemberTable, UnitId};
 
-    use super::{Inputs, changes, inputs, insert_once};
+    use super::{Inputs, argument_texts, changes, inputs, insert_once};
     use crate::Settings;
     use crate::content::{content_of, member_table_content};
     use crate::host::{Host, HostAnswer, Loaded};
@@ -288,6 +288,45 @@ mod tests {
                 (unit_key::of(&peg, unit_of("Peg", "area")), None),
             ])
         );
+    }
+
+    /// An `Asm` that writes an argument each way: in braces, in a call, by
+    /// path, and in a keyed entry's braces.
+    const ARGUED: &str = "structure def Peg { param w : Length = 10mm }\n\
+                          structure def Box { sub peg : Peg }\n\
+                          structure def Asm { sub a : Peg { w = 12mm }   sub b = Peg(w: 13mm)   \
+                          sub c : Box { peg.w = 14mm }   \
+                          sub ks : Keyed<Peg> { \"k\" => { w = 15mm } } }\n";
+
+    /// The host's table of argument texts names each argument by the key of
+    /// its unit's input, and holds every argument a definition writes.
+    #[test]
+    fn each_argument_s_text_is_kept_under_its_unit_s_input_key() {
+        let (definitions, inputs) = program(ARGUED);
+        let texts = argument_texts(&definitions);
+        for definition in &definitions {
+            for (unit, text) in definition.argument_texts.iter() {
+                let key = unit_key::of(&definition.name, unit);
+                assert_eq!(texts.get(&key), Some(text), "{key:?}");
+                assert!(inputs.contains_key(&key), "{key:?} is a unit's input");
+            }
+        }
+        let asm = in_entry("Asm");
+        let text = |unit: Option<UnitId>| {
+            let unit = unit.expect("the argument has a unit");
+            texts.get(&unit_key::of(&asm, unit)).map(|text| &**text)
+        };
+        let asm_member = |name: &str| member_of(&definitions, "Asm", name);
+        assert_eq!(text(asm_member("a").arguments[0].unit), Some("w = 12mm"));
+        assert_eq!(text(asm_member("b").arguments[0].unit), Some("w: 13mm"));
+        assert_eq!(
+            text(asm_member("c").path_arguments[0].argument.unit),
+            Some("peg.w = 14mm")
+        );
+        let Some(CollectionMember::Keyed(entries)) = &asm_member("ks").collection else {
+            panic!("`ks` is a keyed collection");
+        };
+        assert_eq!(text(entries[0].arguments[0].unit), Some("w = 15mm"));
     }
 
     const LIB: &str = "module lib\npub structure def Plate { param t : Length = 1mm }\n";

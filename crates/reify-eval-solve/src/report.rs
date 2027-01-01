@@ -142,11 +142,12 @@ fn once<T: Clone + PartialEq>(list: &mut Vec<T>, item: &T) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashSet};
 
     use reify_core::{PathName, PathStep};
-    use reify_eval_instances::LoopReport;
+    use reify_eval_core::InputKey;
     use reify_eval_instances::loop_side::{ClosingRead, LoopSide};
+    use reify_eval_instances::{LoopReport, ReadSource};
 
     use super::loop_report;
 
@@ -157,10 +158,18 @@ mod tests {
             .collect()
     }
 
+    /// The argument `len` written for `of`, as a stored report names it: by
+    /// its unit.
+    fn len_of(of: &str) -> Option<ReadSource> {
+        Some(ReadSource::Argument(InputKey::named(format!(
+            "the unit of {of}.len"
+        ))))
+    }
+
     /// The argument `len` written for `of`, reading `leads_to`'s `k`.
     fn read(of: &str, leads_to: &str) -> ClosingRead {
         ClosingRead {
-            text: Some(format!("len = self.{leads_to}.k")),
+            source: len_of(of),
             of: at(&[of]),
             leads_to: vec![at(&[leads_to])],
             unknowns: vec![at(&[leads_to, "k"])],
@@ -203,26 +212,17 @@ mod tests {
             a,
             LoopReport {
                 solves: vec![at(&["a"]), at(&["b"]), at(&["c"])],
-                closing_reads: vec![
-                    Some("len = self.b.k".to_string()),
-                    Some("len = self.a.k".to_string()),
-                ],
+                closing_reads: vec![len_of("a"), len_of("c")],
                 auto_at: vec![at(&["b", "k"]), at(&["a", "k"])],
             }
         );
         let b = loop_report(&seen_from("b"));
         assert_eq!(set(&b.solves), set(&[at(&["a"]), at(&["b"]), at(&["c"])]));
-        assert_eq!(
-            b.closing_reads,
-            vec![
-                Some("len = self.c.k".to_string()),
-                Some("len = self.b.k".to_string()),
-            ]
-        );
+        assert_eq!(b.closing_reads, vec![len_of("b"), len_of("a")]);
         assert_eq!(b.auto_at, vec![at(&["c", "k"]), at(&["b", "k"])]);
 
         let reports = [a, b, loop_report(&seen_from("c"))];
-        let reads: BTreeSet<&Option<String>> = reports
+        let reads: HashSet<&Option<ReadSource>> = reports
             .iter()
             .flat_map(|report| &report.closing_reads)
             .collect();
@@ -233,22 +233,31 @@ mod tests {
         );
     }
 
-    /// A closing read whose source text was not recorded is reported as
-    /// having none, never as a stand-in, beside the reads that have one.
+    /// A closing read no child of the writer's problem declares an argument
+    /// for names no source, and is reported as having none, never as a
+    /// stand-in, beside a writer's name, named by the name.
     #[test]
-    fn a_closing_read_with_no_recorded_text_is_reported_as_having_none() {
-        let untexted = ClosingRead {
-            text: None,
+    fn a_closing_read_is_reported_by_its_source_or_as_having_none() {
+        let span = Some(ReadSource::WriterName(
+            PathName::new("span").expect("a test name is a name"),
+        ));
+        let named = ClosingRead {
+            source: span.clone(),
+            ..read("a", "b")
+        };
+        let sourceless = ClosingRead {
+            source: None,
             ..read("b", "a")
         };
         let report = loop_report(&LoopSide {
             own: Some(at(&["a"])),
-            reads: vec![read("a", "b"), untexted],
+            reads: vec![read("a", "b"), named, sourceless, read("a", "b")],
             unknowns: vec![at(&["a", "k"])],
         });
         assert_eq!(
             report.closing_reads,
-            vec![Some("len = self.b.k".to_string()), None]
+            vec![len_of("a"), span, None],
+            "each source once, in the order the side gives its reads"
         );
     }
 

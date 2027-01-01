@@ -548,6 +548,7 @@ mod unit_tests {
     mod groups;
     mod models;
     mod relation;
+    mod written;
 
     use reify_core::{
         AutoAnchor, AutoSite, AutoSiteSegment, CallChain, InstancePath, PathKey, PathName,
