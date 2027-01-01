@@ -244,8 +244,8 @@ inflated by load and is quoted only where nothing better exists. "Factor size" b
   lost needs 2.1e9. An earlier probe of the same systems had it lose B14 already (0.19 s against
   0.16 s at 1.25e9), so the round value below that one was taken.
 
-  **What it costs.** Flops alone do not separate the families. On every plate up to 6.3e10 flops Direct
-  takes 0.15–0.51 of AMG's time, and the budget now sends those plates above 1e9 to AMG: the 600 mm plate
+  **What it costs.** Flops alone do not separate the families. On the plates between 3.3e9 and 6.3e10
+  flops, all of which the budget now sends to AMG, Direct takes 0.15–0.51 of AMG's time: the 600 mm plate
   pays 19.2 s for 8.3 s. On the cubes the same budget saves 1.2–25 times from 2.1e9 flops up. Whether to
   move the budget along that trade-off is #13326's.
 
