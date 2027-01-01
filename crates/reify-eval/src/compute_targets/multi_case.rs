@@ -805,4 +805,11 @@ mod tests {
             &MULTI_CASE_LOAD_CASE_HONORED_SET,
         );
     }
+
+    #[test]
+    fn the_point_force_declaration_partitions_point_force() {
+        crate::compute_targets::stdlib_inputs::test_support::assert_partitions_its_structure(
+            &MULTI_CASE_POINT_FORCE_HONORED_SET,
+        );
+    }
 }

@@ -1326,7 +1326,7 @@ mod tests {
 
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::stdlib_inputs::test_support::{
-        down, gravity_load, named_target, normal_pressure_direction, pressure_load,
+        down, gravity_load, named_target, normal_pressure_direction, point_force, pressure_load,
     };
     use crate::compute_targets::stdlib_inputs::{DecodeFailure, InputDecodeError};
     use crate::compute_targets::{scalar, structure};
@@ -1361,7 +1361,7 @@ mod tests {
         )
     }
 
-    /// Buckling does not honour a PressureLoad or a Gravity load yet, so it
+    /// Buckling honours no PressureLoad, Gravity or PointForce yet, so it
     /// refuses each, alone or beside a PointLoad it does honour, naming the
     /// live owner, never summing it as zero force.
     #[test]
@@ -1380,6 +1380,10 @@ mod tests {
                     named_target("x_max"),
                     normal_pressure_direction(),
                 ),
+            ),
+            (
+                "PointForce",
+                point_force([0.8, 0.01, 0.01], [0.0, 0.0, -1000.0], 0.0),
             ),
         ];
         for (kind, load) in refused {
