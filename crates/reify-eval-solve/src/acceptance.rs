@@ -60,7 +60,7 @@ use reify_eval_instances::{
 
 use crate::answers::ShowsNothing;
 use crate::closeness::Closeness;
-use crate::ranks::{TermRead, TermReading, UsedTerm};
+use crate::ranks::{TermRead, TermReading, UsedTerm, UsedTerms};
 
 /// Whether a judgement reads the terms the part uses. A search's proposal
 /// needs them, for the ranks, and so does a value the stretch finder
@@ -76,12 +76,11 @@ pub(crate) enum Terms {
 /// What a trial shows of its candidate.
 #[derive(Debug, Clone)]
 pub(crate) enum Judgement {
-    /// It fits: how close it meets its `==`s, and each term the part uses
-    /// as the walk read it, in that order; none where the terms were
-    /// [`Terms::Skipped`].
+    /// It fits: how close it meets its `==`s, and what the walk gave of the
+    /// terms the part uses; nothing where the terms were [`Terms::Skipped`].
     Fits {
         closeness: Closeness,
-        terms: Vec<TermReading<UnknownName>>,
+        terms: UsedTerms<UnknownName>,
     },
     TurnedDown {
         /// The verdicts that turned it down, one per constraint, in the
@@ -176,9 +175,9 @@ pub(crate) async fn judge(
         .terms()
         .iter()
         .map(|term| digested(&walked, term))
-        .collect();
+        .collect::<Vec<_>>();
     JudgedTrial {
-        judgement: judged.judgement(terms),
+        judgement: judged.judgement(terms.into()),
         verdicts,
     }
 }
@@ -376,7 +375,7 @@ impl Judged {
         }
     }
 
-    fn judgement(self, terms: Vec<TermReading<UnknownName>>) -> Judgement {
+    fn judgement(self, terms: UsedTerms<UnknownName>) -> Judgement {
         if let Some(by) = self.blocked {
             Judgement::Blocked {
                 by,

@@ -7,7 +7,9 @@
 //! - **Rank.** A line's rank is the number of writers of used lines its own
 //!   writer is strictly inside (PROPOSED in 2.2), "inside" answered by
 //!   [`Writer::is_inside`] alone, so a level that writes no used line adds
-//!   no rank. A writer's ancestors among the used writers form a chain, so
+//!   no rank. A used line may be one no trial read, in the braces of an
+//!   instance none could enter ([`UnreadTerms::writer`]): its writer counts
+//!   all the same, though the line itself is in no record. A writer's ancestors among the used writers form a chain, so
 //!   the ranks run 0, 1, ... with no gap, and a rank's number is its place
 //!   in the record.
 //! - **Within a rank,** the terms of one sense and one dimension are one
@@ -16,8 +18,11 @@
 //!   An absent term adds nothing. A term with no number reading under a
 //!   candidate, for a cause the part can affect, turns nothing down, and that
 //!   candidate is never best for its sum where another has the sum defined
-//!   (PROPOSED, Part 5 point 4). The rank leaves the candidates best for
-//!   every sum at once (point 22).
+//!   (PROPOSED, Part 5 point 4). So is a term inside an instance a
+//!   candidate's trial could not enter, where another's read one there
+//!   (introduced by #13325): left out, it would add nothing, as an absent
+//!   term does. The rank leaves the candidates best for every sum at once
+//!   (point 22).
 //! - **Between ranks,** exact: a rank leaves only candidates exactly equal
 //!   under each of its sums, and no tolerance enters ("Exact").
 //! - **A rank that cannot compare** stops the comparison: a term undefined
@@ -28,7 +33,7 @@
 
 use std::sync::Arc;
 
-use reify_core::DimensionVector;
+use reify_core::{DimensionVector, PathStep};
 use reify_eval_instances::{
     ObjectiveLine, PlaceName, RankDid, RankRecord, Reason, SettledBy, Writer,
 };
@@ -78,12 +83,71 @@ pub(crate) struct TermReading<U> {
     pub(crate) read_directly_by: Vec<U>,
 }
 
-/// A candidate the ranks compare: its values in the part's order, and its
-/// used terms' readings in the order the walk read them.
+/// What a candidate's trial gave of the terms the part uses.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct UsedTerms<U> {
+    /// Each it read, in the order the walk read them.
+    pub(crate) read: Vec<TermReading<U>>,
+    /// Each place it could not enter, so that no term inside was read.
+    pub(crate) unread: Vec<UnreadTerms<U>>,
+}
+
+/// A place a candidate's trial could not enter, for a cause the part can
+/// affect, and what is known of the terms inside it from the source alone
+/// (introduced by #13325).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct UnreadTerms<U> {
+    /// The instance, or the collection of them, typed below the solve's
+    /// owner.
+    pub(crate) at: Vec<PathStep>,
+    /// Who wrote its braces, where the part uses a term they hold.
+    pub(crate) writer: Option<Writer>,
+    /// The part's unknowns an objective inside reads directly, as
+    /// [`TermReading::read_directly_by`].
+    pub(crate) read_directly_by: Vec<U>,
+}
+
+impl<U> Default for UsedTerms<U> {
+    fn default() -> Self {
+        Vec::new().into()
+    }
+}
+
+/// What a trial gave that read every term the part uses.
+impl<U> From<Vec<TermReading<U>>> for UsedTerms<U> {
+    fn from(read: Vec<TermReading<U>>) -> Self {
+        Self {
+            read,
+            unread: Vec::new(),
+        }
+    }
+}
+
+impl<U> UsedTerms<U> {
+    /// Whether `line` is of an instance the trial could not enter.
+    fn leaves_unread(&self, line: &ObjectiveLine) -> bool {
+        self.unread
+            .iter()
+            .any(|unread| line.instance().starts_with(&unread.at))
+    }
+}
+
+impl<U: PartialEq> UsedTerms<U> {
+    /// Whether an objective the part uses, whether the trial read its terms
+    /// or not, reads `unknown` directly.
+    pub(crate) fn read_directly(&self, unknown: &U) -> bool {
+        let read = self.read.iter().map(|term| &term.read_directly_by);
+        let unread = self.unread.iter().map(|place| &place.read_directly_by);
+        read.chain(unread).any(|readers| readers.contains(unknown))
+    }
+}
+
+/// A candidate the ranks compare: its values in the part's order, and what
+/// its trial gave of the terms the part uses.
 #[derive(Debug, Clone)]
 pub(crate) struct Candidate<U> {
     pub(crate) values: Vec<Value>,
-    pub(crate) terms: Vec<TermReading<U>>,
+    pub(crate) terms: UsedTerms<U>,
 }
 
 /// What the ranks made of the candidates.
@@ -111,7 +175,7 @@ pub(crate) fn rank<U>(best: &[Candidate<U>]) -> Ranked {
         .map(|at| one_value(best, &left, at).then_some(SettledBy::Pinned))
         .collect();
     let used = used_terms(best);
-    let of_ranks = of_ranks(&used);
+    let of_ranks = of_ranks(best, &used);
 
     let mut ranks = Vec::with_capacity(of_ranks.len());
     let mut stop = None;
@@ -160,7 +224,7 @@ pub(crate) fn rank<U>(best: &[Candidate<U>]) -> Ranked {
 /// compared (C4, a setting's stop), none where no candidate read a term.
 pub(crate) fn not_reached<U>(best: &[Candidate<U>]) -> Vec<RankRecord> {
     let used = used_terms(best);
-    of_ranks(&used)
+    of_ranks(best, &used)
         .iter()
         .map(|of_rank| RankRecord {
             terms: lines(of_rank),
@@ -169,10 +233,10 @@ pub(crate) fn not_reached<U>(best: &[Candidate<U>]) -> Vec<RankRecord> {
         .collect()
 }
 
-/// The terms of each rank of `used`, ranks in order, each rank's terms in
-/// `used`'s order.
-fn of_ranks(used: &[UsedTerm]) -> Vec<Vec<&UsedTerm>> {
-    let levels = levels(used);
+/// The terms of each rank of `used`, the terms `best` read, ranks in order,
+/// each rank's terms in `used`'s order.
+fn of_ranks<'u, U>(best: &[Candidate<U>], used: &'u [UsedTerm]) -> Vec<Vec<&'u UsedTerm>> {
+    let levels = levels(best, used);
     let mut rank_levels: Vec<usize> = levels.clone();
     rank_levels.sort_unstable();
     rank_levels.dedup();
@@ -212,7 +276,7 @@ fn one_value<U>(best: &[Candidate<U>], left: &[usize], at: usize) -> bool {
 /// Every term any of `best` reads, each once, in the order first read.
 fn used_terms<U>(best: &[Candidate<U>]) -> Vec<UsedTerm> {
     let mut used: Vec<UsedTerm> = Vec::new();
-    for reading in best.iter().flat_map(|candidate| &candidate.terms) {
+    for reading in best.iter().flat_map(|candidate| &candidate.terms.read) {
         if !used.contains(&reading.used) {
             used.push(reading.used.clone());
         }
@@ -220,13 +284,18 @@ fn used_terms<U>(best: &[Candidate<U>]) -> Vec<UsedTerm> {
     used
 }
 
-/// Each of `used`'s rank before numbering: how many writers of used terms
-/// its own writer is strictly inside.
-fn levels(used: &[UsedTerm]) -> Vec<usize> {
+/// Each of `used`'s rank before numbering: how many writers of used terms,
+/// those `best` read and those in the braces of an instance one of them could
+/// not enter, its own writer is strictly inside.
+fn levels<U>(best: &[Candidate<U>], used: &[UsedTerm]) -> Vec<usize> {
+    let unread = best
+        .iter()
+        .flat_map(|candidate| &candidate.terms.unread)
+        .filter_map(|unread| unread.writer.as_ref());
     let mut writers: Vec<&Writer> = Vec::new();
-    for term in used {
-        if !writers.contains(&&term.objective.writer) {
-            writers.push(&term.objective.writer);
+    for writer in used.iter().map(|term| &term.objective.writer).chain(unread) {
+        if !writers.contains(&writer) {
+            writers.push(writer);
         }
     }
     used.iter()
@@ -254,6 +323,7 @@ fn undetermined<U>(
         for &candidate in left {
             for reading in best[candidate]
                 .terms
+                .read
                 .iter()
                 .filter(|reading| reading.used == **term)
             {
@@ -293,7 +363,7 @@ fn best_for_every_sum<U>(
 ) -> Vec<usize> {
     let dimension_of = |term: &UsedTerm| -> Option<DimensionVector> {
         best.iter()
-            .flat_map(|candidate| &candidate.terms)
+            .flat_map(|candidate| &candidate.terms.read)
             .filter(|reading| reading.used == *term)
             .find_map(|reading| match &reading.read {
                 TermRead::Value(value) => number(value).map(|(_, dimension)| dimension),
@@ -319,7 +389,8 @@ fn best_for_every_sum<U>(
     let mut kept: Vec<usize> = left.to_vec();
     for sum in &sums {
         // Each candidate's total for `sum`, added in its read order; none
-        // where a term of it has no value for a cause the part can affect.
+        // where a term of it has no value for a cause the part can affect, or
+        // is of an instance the candidate's trial could not enter.
         let totals: Vec<(usize, Option<f64>)> = left
             .iter()
             .map(|&candidate| (candidate, total(&best[candidate], sum, &sum_of_term)))
@@ -345,14 +416,21 @@ fn best_for_every_sum<U>(
 
 /// `candidate`'s total for `sum`: each of its readings of a term of that
 /// sum, `sum_of_term` naming each term's, added in the order read; none
-/// where one has no value for a cause the part can affect.
+/// where one has no value for a cause the part can affect, or is of an
+/// instance its trial could not enter.
 fn total<U>(
     candidate: &Candidate<U>,
     sum: &SumOf,
     sum_of_term: &[(&UsedTerm, SumOf)],
 ) -> Option<f64> {
+    let unread = sum_of_term
+        .iter()
+        .any(|(term, of)| of == sum && candidate.terms.leaves_unread(&term.objective));
+    if unread {
+        return None;
+    }
     let mut total = 0.0;
-    for reading in &candidate.terms {
+    for reading in &candidate.terms.read {
         let Some((_, of)) = sum_of_term.iter().find(|(term, _)| **term == reading.used) else {
             continue;
         };
@@ -1091,17 +1169,48 @@ mod tests {
             ..line(below(&["m"]), "minimize self.p", MIN)
         };
         for (inside, at, read_it_is_best) in [
-            (line(below(&["m", "o"]), "minimize t", MIN), steps(&["m", "o"]), true),
-            (line(below(&["m", "o", "g"]), "minimize t", MIN), steps(&["m", "o"]), true),
+            (
+                line(below(&["m", "o"]), "minimize t", MIN),
+                steps(&["m", "o"]),
+                true,
+            ),
+            (
+                line(below(&["m", "o", "g"]), "minimize t", MIN),
+                steps(&["m", "o"]),
+                true,
+            ),
             (in_braces, steps(&["m", "o"]), true),
-            (line(Writer::Below(entry("k")), "minimize t", MIN), steps(&["m", "o"]), true),
-            (line(Writer::Below(entry("k")), "minimize t", MIN), entry("k"), true),
-            (line(Writer::Below(entry("k")), "minimize t", MIN), entry("l"), false),
-            (line(below(&["m", "other"]), "minimize t", MIN), steps(&["m", "o"]), false),
-            (line(below(&["m"]), "minimize t", MIN), steps(&["m", "o"]), false),
+            (
+                line(Writer::Below(entry("k")), "minimize t", MIN),
+                steps(&["m", "o"]),
+                true,
+            ),
+            (
+                line(Writer::Below(entry("k")), "minimize t", MIN),
+                entry("k"),
+                true,
+            ),
+            (
+                line(Writer::Below(entry("k")), "minimize t", MIN),
+                entry("l"),
+                false,
+            ),
+            (
+                line(below(&["m", "other"]), "minimize t", MIN),
+                steps(&["m", "o"]),
+                false,
+            ),
+            (
+                line(below(&["m"]), "minimize t", MIN),
+                steps(&["m", "o"]),
+                false,
+            ),
         ] {
             let given = vec![
-                candidate(vec![m(1.0)], vec![reads(&owner, m(0.0)), reads(&inside, m(5.0))]),
+                candidate(
+                    vec![m(1.0)],
+                    vec![reads(&owner, m(0.0)), reads(&inside, m(5.0))],
+                ),
                 leaving_unread(m(2.0), vec![reads(&owner, m(0.0))], at.clone(), None),
             ];
             let reversed: Vec<_> = given.iter().rev().cloned().collect();
@@ -1161,6 +1270,9 @@ mod tests {
 
         let ranked = rank(&given(None));
         assert_eq!(did(&ranked), vec![RankDid::Conflict]);
-        assert_eq!(lines(&ranked), vec![vec![inside_m.clone(), beside_m.clone()]]);
+        assert_eq!(
+            lines(&ranked),
+            vec![vec![inside_m.clone(), beside_m.clone()]]
+        );
     }
 }
