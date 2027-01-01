@@ -47,6 +47,12 @@ pub(crate) const NX_MAX: usize = 120;
 /// - these are Jacobi-CG timings, and a static solve of this size now factors
 ///   directly or iterates under AMG, whichever its predicted work allows;
 ///   re-measuring the ceiling on the tiers of today is owned by #13219.
+/// - One solve on those tiers (solver-performance BT31, #8386; same release
+///   profile and host shape, load ~160): the 800×500×12 mm P1 plate on three
+///   point supports, capped here from 120×75×6 to 53×34×6 (39,690 DOFs), took
+///   AMG-PCG under Auto (predicted factorisation 1.715e10 flops, over the
+///   1e9 budget) and converged in 47 iterations (true relative residual
+///   8.878e-7); the whole `reify eval` was ~26 s wall (~18 s CPU).
 ///
 /// A static solve is bit-identical across `threads` at any size, and modal
 /// assembly is always deterministic.

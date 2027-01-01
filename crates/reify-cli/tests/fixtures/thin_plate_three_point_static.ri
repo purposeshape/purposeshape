@@ -1,0 +1,37 @@
+// Thin plate on three points, static: BT31 of
+// docs/prds/v0_6/elastic-static-solver-performance.md.
+//
+// Steel plate 800 x 500 x 12 mm under self-weight, held by three
+// PointSupports and nothing else. Element order is the default P1 (the static
+// solve refuses P2 today), so the coordinate kind selects the linear rule of
+// the synthetic grid (coordinate-target-fea C8): 120 x 75 x 6 requested,
+// coarsened in-plane to 53 x 34 x 6 under the DOF ceiling, 54 x 35 x 7 =
+// 13,230 nodes, 39,690 DOFs.
+//
+// Each support fixes all three translations of one node at mid-thickness
+// (z = H/2). The three are not collinear, so together they restrain every
+// rigid-body mode.
+
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure ThinPlateThreePointStatic {
+    param length : Length = 800mm
+    let width  = 500mm
+    let height = 12mm
+
+    let material = Steel_AISI_1045()
+
+    let result = solve_elastic_static(
+        material, length, width, height, [Gravity()],
+        [
+            PointSupport(at: point3(150mm, 100mm, 6mm)),
+            PointSupport(at: point3(650mm, 100mm, 6mm)),
+            PointSupport(at: point3(400mm, 400mm, 6mm))
+        ]
+    )
+
+    let converged = result.converged
+}
