@@ -6,6 +6,11 @@ use super::outcome::SolveFailure;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
+/// The factorisation work up to which Direct was the cheaper tier on every
+/// measured system: PRD
+/// `docs/prds/v0_6/elastic-static-solver-performance.md` §3 P8.
+const AUTO_DIRECT_WORK_BUDGET: f64 = 1e9;
+
 /// The tier every iterative decision names.
 const ITERATIVE_TIER: Strategy = Strategy::Pcg(PreconditionerKind::SmoothedAggregation);
 
@@ -27,7 +32,8 @@ pub struct SolvePolicy {
     /// An explicit Direct request fails when the factor exceeds this.
     pub direct_ceiling: u64,
     /// Auto picks Direct only when the predicted factorisation flops fit
-    /// in this; `None` leaves the work term off.
+    /// in this; `None` leaves the work term off. The default's calibration is
+    /// PRD §3 P8.
     pub auto_direct_work_budget: Option<f64>,
     pub amg: AmgParams,
 }
@@ -37,7 +43,7 @@ impl Default for SolvePolicy {
         Self {
             auto_direct_budget: 2 * GIB,
             direct_ceiling: 8 * GIB,
-            auto_direct_work_budget: None,
+            auto_direct_work_budget: Some(AUTO_DIRECT_WORK_BUDGET),
             amg: AmgParams::default(),
         }
     }

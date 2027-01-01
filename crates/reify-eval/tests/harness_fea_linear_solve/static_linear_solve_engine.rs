@@ -1,16 +1,19 @@
 //! The elastic-static linear solve through the engine: which tier a `.ri`
-//! solve takes and says it took, its Warning about a cap the direct tier never
-//! read, the engine's own policy, the coded Errors of a solve that stops, the
+//! solve takes and says it took, the multigrid tier's phases and its agreement
+//! with the direct one (PRD BT14, BT15), its Warning about a cap the direct
+//! tier never read, the engine's own policy, the coded Errors of a solve that stops, the
 //! one factor its load cases share, the factor it keeps across an edit of the
 //! model (PRD BT32-BT34), and the replay of its Info from the persistent
 //! cache.
 
+use std::sync::{Arc, Mutex};
+
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::cache::NodeId;
 use reify_eval::warm_pool::WarmPoolEvent;
-use reify_eval::{Engine, EvalResult};
+use reify_eval::{Engine, EvalResult, SolverProgressSink, SolverProgressUpdate};
 use reify_ir::Value;
-use reify_solver_elastic::linear_solve::SolvePolicy;
+use reify_solver_elastic::linear_solve::{AmgParams, SolvePolicy};
 use reify_solver_elastic::linear_solve::fault_injection::{FaultProbe, ReservationSite};
 use reify_test_support::{check_faithful, make_simple_engine};
 
@@ -289,13 +292,128 @@ structure def TwoTiers {{
     };
     assert!(auto.contains("linear solve: direct"), "{auto}");
     assert!(
-        iterative.contains("linear solve: jacobi-pcg") && iterative.contains("requested"),
+        iterative.contains("linear solve: amg-pcg") && iterative.contains("requested"),
         "{iterative}"
     );
 }
 
+/// The default policy, but the AMG hierarchy coarsens to at most 200 DOFs: at
+/// the default 4,000 the smoke cantilever is one factored level, a direct
+/// solve in all but name.
+fn coarsening() -> SolvePolicy {
+    SolvePolicy {
+        amg: AmgParams {
+            coarse_max: 200,
+            ..AmgParams::default()
+        },
+        ..SolvePolicy::default()
+    }
+}
+
+/// Records the `(solver_kind, iter)` of every update.
+#[derive(Default)]
+struct RecordingSink(Mutex<Vec<(&'static str, u32)>>);
+
+impl SolverProgressSink for RecordingSink {
+    fn on_iteration(&self, update: &SolverProgressUpdate) {
+        let mut updates = self.0.lock().unwrap();
+        updates.push((update.solver_kind, update.iter));
+    }
+}
+
+/// BT14: over the byte budget Auto takes the multigrid tier, says so, and
+/// reports each level of a hierarchy that really coarsens.
+#[test]
+fn bt14_auto_over_the_budget_takes_the_multigrid_tier() {
+    let source = cantilever("ElasticOptions()");
+    let (diagnostics, _) = eval(&mut engine(), &source);
+    let factor_bytes = figure_before(strategy_infos(&diagnostics)[0], " bytes");
+    let budget = factor_bytes - 1;
+
+    let sink = Arc::new(RecordingSink::default());
+    let mut engine = engine().with_solve_policy(SolvePolicy {
+        auto_direct_budget: budget,
+        ..coarsening()
+    });
+    engine.set_solver_progress_sink(sink.clone());
+    let (diagnostics, result) = eval(&mut engine, &source);
+    assert_no_error(&diagnostics);
+    let infos = strategy_infos(&diagnostics);
+    let [info] = infos.as_slice() else {
+        panic!("expected one strategy, got {infos:?}");
+    };
+    for needle in [
+        "linear solve: amg-pcg",
+        "exceeds",
+        &format!("{factor_bytes} bytes"),
+        &format!("{budget} bytes"),
+    ] {
+        assert!(info.contains(needle), "{needle}: {info}");
+    }
+    let Some(Value::StructureInstance(result)) = result else {
+        panic!("expected an ElasticResult, got {result:?}");
+    };
+    let converged = result.fields.get(&"converged".to_string());
+    assert_eq!(converged, Some(&Value::Bool(true)));
+
+    let updates = sink.0.lock().unwrap().clone();
+    let (analyse, iterative) = updates.split_first().expect("updates");
+    assert_eq!(*analyse, ("direct", 0));
+    assert!(
+        iterative.iter().all(|&(kind, _)| kind == "amg-pcg"),
+        "{updates:?}"
+    );
+    // One phase entry per level, then Iterate and Verify.
+    let phases = iterative.iter().filter(|&&(_, iter)| iter == 0).count();
+    eprintln!("BT14: {} levels; {info}", phases - 2);
+    assert!(phases >= 3 + 2, "{updates:?}");
+}
+
+/// Auto's other budget, the predicted factorisation's flops, reaches the
+/// author the same way.
+#[test]
+fn auto_over_the_work_budget_takes_the_multigrid_tier_and_names_the_flops() {
+    let mut engine = engine().with_solve_policy(SolvePolicy {
+        auto_direct_work_budget: Some(1e6),
+        ..SolvePolicy::default()
+    });
+    let (diagnostics, _) = eval(&mut engine, &cantilever("ElasticOptions()"));
+    assert_no_error(&diagnostics);
+    let infos = strategy_infos(&diagnostics);
+    let [info] = infos.as_slice() else {
+        panic!("expected one strategy, got {infos:?}");
+    };
+    for needle in [
+        "linear solve: amg-pcg",
+        "flops exceeds the budget of 1.000e6",
+    ] {
+        assert!(info.contains(needle), "{needle}: {info}");
+    }
+}
+
+/// BT15: both tiers solve the smoke cantilever to the same displacement.
+#[test]
+fn bt15_the_tiers_agree_on_the_displacement_field() {
+    let displacement = |tier: &str| {
+        let source = cantilever(&format!(
+            "ElasticOptions(linear_solver: LinearSolver.{tier})"
+        ));
+        let mut engine = engine().with_solve_policy(coarsening());
+        let (diagnostics, result) = eval(&mut engine, &source);
+        assert_no_error(&diagnostics);
+        field_samples(&result.expect("the cantilever solves"), "displacement")
+    };
+    let (direct, iterative) = (displacement("Direct"), displacement("Iterative"));
+    assert_eq!(direct.len(), iterative.len());
+    let norm = |v: &mut dyn Iterator<Item = f64>| v.map(|x| x * x).sum::<f64>().sqrt();
+    let relative = norm(&mut direct.iter().zip(&iterative).map(|(d, i)| d - i))
+        / norm(&mut direct.iter().copied());
+    eprintln!("BT15: ‖u_amg − u_direct‖/‖u_direct‖ = {relative:.3e}");
+    assert!(relative <= 1e-5, "{relative:.3e}");
+}
+
 /// Every sample of the field `name` of the ElasticResult `result`.
-fn field_bits(result: &Value, name: &str) -> Vec<u64> {
+fn field_samples(result: &Value, name: &str) -> Vec<f64> {
     let Value::StructureInstance(instance) = result else {
         panic!("expected an ElasticResult, got {result:?}");
     };
@@ -306,7 +424,12 @@ fn field_bits(result: &Value, name: &str) -> Vec<u64> {
         panic!("`{name}` must be sampled, got {lambda:?}");
     };
     assert!(sampled.data.iter().any(|x| *x != 0.0), "`{name}` is zero");
-    sampled.data.iter().map(|x| x.to_bits()).collect()
+    sampled.data.to_vec()
+}
+
+fn field_bits(result: &Value, name: &str) -> Vec<u64> {
+    let samples = field_samples(result, name);
+    samples.iter().map(|x| x.to_bits()).collect()
 }
 
 #[test]

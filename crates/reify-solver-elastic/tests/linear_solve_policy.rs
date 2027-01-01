@@ -387,7 +387,8 @@ fn default_policy_budgets() {
     let p = SolvePolicy::default();
     assert_eq!(p.auto_direct_budget, 2 * 1024u64.pow(3));
     assert_eq!(p.direct_ceiling, 8 * 1024u64.pow(3));
-    assert_eq!(p.auto_direct_work_budget, None);
+    let work = p.auto_direct_work_budget.expect("a calibrated work budget");
+    assert!(work.is_finite() && work > 0.0, "{work}");
 }
 
 #[test]

@@ -14134,9 +14134,28 @@ mod tests {
         }
     }
 
+    /// Installs a policy whose AMG hierarchy coarsens even the 84-DOF bar. At
+    /// the default `coarse_max` it is one factored level, which conjugate
+    /// gradients solve in one iteration.
+    fn install_coarsening_policy() -> crate::solver_progress::SolveDispatchContextGuard {
+        use reify_solver_elastic::linear_solve::{AmgParams, SolvePolicy};
+        crate::solver_progress::install_solve_dispatch_context(
+            None,
+            None,
+            SolvePolicy {
+                amg: AmgParams {
+                    coarse_max: 20,
+                    ..AmgParams::default()
+                },
+                ..SolvePolicy::default()
+            },
+        )
+    }
+
     #[test]
     fn a_realized_mesh_seed_solve_fails_on_an_exhausted_cg_cap() {
         const DIMS: [f64; 3] = [1.0, 0.1, 0.1];
+        let _context = install_coarsening_policy();
         let outcome = run_adaptive_trampoline_outcome_on(
             DIMS,
             &[vm_read_handle(make_box_tet_volume_mesh(DIMS, [6, 1, 1]))],
@@ -14183,6 +14202,7 @@ mod tests {
             eprintln!("skipping: libgmsh not available in this build");
             return;
         }
+        let _context = install_coarsening_policy();
         const DIMS: [f64; 3] = [1.0, 0.1, 0.1];
         let vm = make_box_tet_volume_mesh(DIMS, [6, 1, 1]);
         let run = |refinements, cap| {

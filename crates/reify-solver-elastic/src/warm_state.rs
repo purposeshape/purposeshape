@@ -1,8 +1,8 @@
 //! FEA-solver warm-state shape and OpaqueState conversion (PRD task #14).
 //!
-//! Per PRD `docs/prds/v0_3/structural-analysis-fea.md` task #14, the
-//! Jacobi-CG warm state is "just `u_0` — preconditioner is trivial to
-//! recompute". The factor a direct solve keeps is
+//! Per PRD `docs/prds/v0_3/structural-analysis-fea.md` task #14, a CG warm
+//! state is just `u_0`, never a preconditioner. It seeds `solve_cg` and the
+//! seam's AMG-preconditioned CG alike. The factor a direct solve keeps is
 //! [`crate::linear_solve::CachedFactor`] (PRD
 //! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C14). This module
 //! owns the engine-integration surface (`OpaqueState` conversion) so the
@@ -10,12 +10,12 @@
 
 use std::sync::Arc;
 
-/// Warm-start state for the Jacobi-preconditioned CG solver.
+/// Warm-start state for the conjugate-gradient solvers.
 ///
 /// Carries the displacement vector `u` from a previous solve so it can be
-/// passed as the CG initial guess `u_0` on the next solve. The Jacobi
-/// preconditioner itself is trivially recomputed from `K`, so it is not
-/// part of the state.
+/// passed as the CG initial guess `u_0` on the next solve. It holds no
+/// preconditioner: Jacobi's is trivially recomputed from `K`, and an AMG
+/// hierarchy serves only the `K` it was built from.
 ///
 /// `u` is wrapped in `Arc<Vec<f64>>` so [`solve_cg_with_warm_state`] can
 /// share the single allocation produced by the solver between the

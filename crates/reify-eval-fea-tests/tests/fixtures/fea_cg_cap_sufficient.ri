@@ -1,8 +1,8 @@
 // FEA diagnostic fixture: a conjugate-gradient cap the solve fits under.
 //
-// The examples/fea_cantilever_smoke.ri cantilever (2,562 DOFs; its CG solve
-// needs about 718 iterations at the default cg_tolerance 1e-6) under
-// ElasticOptions(max_iter: 5000). The solve converges within the cap and
+// A 2 m cantilever of 5,082 DOFs, enough for the iterative tier to coarsen
+// (its CG solve needs about 19 iterations at the default cg_tolerance 1e-6),
+// under ElasticOptions(max_iter: 5000). The solve converges within the cap and
 // returns its ElasticResult; the stress constraint is decided.
 
 import std.fea.multi_case
@@ -11,7 +11,7 @@ import std.si_units
 import std.solver.elastic
 
 structure FeaCgCapSufficient {
-    param length : Length = 1000mm
+    param length : Length = 2000mm
     param width  : Length = 100mm
     param height : Length = 100mm
 

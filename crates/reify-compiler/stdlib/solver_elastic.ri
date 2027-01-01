@@ -82,14 +82,16 @@ enum ShellForce { Off, Auto, On }
 
 // `LinearSolver` picks what solves the assembled linear system of a solid
 // (tetrahedral) elastic_static solve. Variant semantics:
-//   Auto      — the engine decides from the predicted size of the sparse
-//               Cholesky factor: Direct when it fits the engine's budget
-//               (2 GiB), else the iterative tier. The default.
+//   Auto      — the engine decides from what the sparse Cholesky
+//               factorisation is predicted to cost: Direct when the factor
+//               fits the engine's memory budget (2 GiB) and computing it fits
+//               the work budget (1e9 floating-point operations), else the
+//               iterative tier. The default.
 //   Direct    — sparse Cholesky factorisation, up to the engine's ceiling
 //               (8 GiB); a larger factor fails with E_FEA_DIRECT_FACTOR_TOO_LARGE.
-//   Iterative — preconditioned conjugate gradients (Jacobi-preconditioned
-//               until #8376 adds an algebraic-multigrid preconditioner).
-// Budget and ceiling are engine configuration; no `.ri` knob sets them.
+//   Iterative — conjugate gradients with an algebraic-multigrid
+//               preconditioner.
+// Budgets and ceiling are engine configuration; no `.ri` knob sets them.
 // Variant order [Auto, Direct, Iterative] is canonical, pinned like
 // ShellForce's.
 // PRD reference: docs/prds/v0_6/elastic-static-solver-performance.md (C4, C6).

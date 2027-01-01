@@ -1,8 +1,8 @@
 //! The AMG tier through the `linear_solve` seam (PRD
 //! `docs/prds/v0_6/elastic-static-solver-performance.md` §5 C3, §9 BT16 and
 //! BT17): what hierarchy an elastic system gets, that AMG-preconditioned CG on
-//! it agrees with the direct tier and is deterministic, and how a session
-//! builds, reuses and reports it.
+//! it agrees with the direct tier and is deterministic, how a session builds,
+//! reuses and reports it, and which systems Auto sends to it by default.
 //!
 //! No row asserts a wall-clock time or a committed bit pattern; bit equality
 //! is compared within one run.
@@ -10,8 +10,9 @@
 use std::sync::Arc;
 
 use reify_solver_elastic::linear_solve::{
-    HierarchyShape, LinearSolverChoice, NpdSite, Solution, SolveEvent, SolveFailure, SolvePhase,
-    SolveStop, SpdSolver, SpdSystem,
+    HierarchyShape, LinearSolverChoice, NpdSite, PreconditionerKind, Solution, SolveEvent,
+    SolveFailure, SolvePhase, SolvePolicy, SolveStop, SpdSolver, SpdSystem, Strategy,
+    StrategyReason,
 };
 
 #[path = "common/fea_harness.rs"]
@@ -200,4 +201,39 @@ fn a_built_hierarchy_counts_as_held_and_is_no_factor_to_cache() {
     );
     assert!(!solver.has_factor());
     assert!(solver.into_cached().is_none());
+}
+
+#[test]
+fn auto_solves_the_small_cantilever_directly_by_default() {
+    let (system, _) = cantilever();
+    let decision = *prepared(&system, LinearSolverChoice::Auto).decision();
+    assert_eq!(decision.strategy, Strategy::Direct);
+    assert!(
+        matches!(decision.reason, StrategyReason::AutoWithinBudget { .. }),
+        "{decision:?}"
+    );
+}
+
+/// A chunky cube of 24,000 DOFs: its factor would take about 155 MiB, far
+/// inside the byte budget, but more work than building a hierarchy.
+#[test]
+fn auto_sends_a_chunky_cube_to_the_amg_tier_for_its_work_alone() {
+    let (system, _) = cube(19);
+    assert_eq!(system.n_dofs(), 24_000);
+    let policy = SolvePolicy::default();
+    let work_budget = policy.auto_direct_work_budget.expect("a default budget");
+    let decision = *prepared(&system, LinearSolverChoice::Auto).decision();
+    assert_eq!(
+        decision.strategy,
+        Strategy::Pcg(PreconditionerKind::SmoothedAggregation)
+    );
+    let StrategyReason::AutoOverWorkBudget {
+        predicted_flops,
+        budget,
+    } = decision.reason
+    else {
+        panic!("expected the work term, got {decision:?}");
+    };
+    assert_eq!(budget, work_budget);
+    assert!(predicted_flops > budget, "{predicted_flops:e}");
 }

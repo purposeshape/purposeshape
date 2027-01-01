@@ -31,6 +31,7 @@
 
 use reify_core::{ConstraintNodeId, ValueCellId};
 use reify_ir::{Satisfaction, Value, ValueMap};
+use reify_solver_elastic::linear_solve::{AmgParams, SolvePolicy};
 use reify_test_support::{collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Reify source: a `SmokeFixture` structure that exercises `case_names` and
@@ -1059,9 +1060,9 @@ fn solve_load_cases_one_vs_two_cases_entry_count() {
 // ── task 8244: a case's own CG cap reaches its solve ────────────────────────
 
 /// [`SOLVE_LOAD_CASES_SOURCE`] with the `"operating"` case carrying
-/// its own iterative-tier options with `max_iter: 50`: that case's cantilever
-/// needs about 718 CG iterations, so its solve exhausts the cap and fails the
-/// sweep with an E_FEA_CG_CAP_EXHAUSTED Error.
+/// its own iterative-tier options with `max_iter: 5`: coarsened to 200 DOFs,
+/// that case's cantilever needs about 19 CG iterations, so its solve exhausts
+/// the cap and fails the sweep with an E_FEA_CG_CAP_EXHAUSTED Error.
 #[test]
 fn a_case_whose_cg_cap_is_exhausted_fails_with_the_cap_error() {
     const OPERATING_CASE_TAIL: &str = "force: 1000.0N)],\n        supports: [FixedSupport(target: face(body, \"root\"))],\n";
@@ -1072,10 +1073,16 @@ fn a_case_whose_cg_cap_is_exhausted_fails_with_the_cap_error() {
     );
     let source = SOLVE_LOAD_CASES_SOURCE.replace(
         OPERATING_CASE_TAIL,
-        &format!("{OPERATING_CASE_TAIL}        options:  some(ElasticOptions(max_iter: 50, linear_solver: LinearSolver.Iterative)),\n"),
+        &format!("{OPERATING_CASE_TAIL}        options:  some(ElasticOptions(max_iter: 5, linear_solver: LinearSolver.Iterative)),\n"),
     );
     let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
-    let mut engine = production_engine();
+    let mut engine = production_engine().with_solve_policy(SolvePolicy {
+        amg: AmgParams {
+            coarse_max: 200,
+            ..AmgParams::default()
+        },
+        ..SolvePolicy::default()
+    });
     let result = engine.eval(&compiled);
 
     let errors = collect_errors(&result.diagnostics);

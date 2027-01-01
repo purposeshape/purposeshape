@@ -1833,7 +1833,7 @@ pub struct ModeShapeFrame {
 /// §2.2 task ζ / §3.2 field-name-exactness convention).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SolverProgress {
-    /// The solver at work: `"direct"`, `"jacobi-pcg"` or `"amg-pcg"`.
+    /// The solver at work: `"direct"` or `"amg-pcg"`.
     pub solver_kind: String,
     /// 1-based PCG iteration just completed; 0 on entering a solve phase.
     pub iter: u32,
