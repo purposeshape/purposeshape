@@ -71,7 +71,6 @@
 //! group are tied. All of it only grows with the closures, so the fixpoint
 //! still ends.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use reify_core::{DefinitionName, PathName, PathStep};
@@ -80,7 +79,7 @@ use reify_ir::CompiledExpr;
 use crate::affect_forms::{BelowKey, Form, FormKey, Forms, WrittenBelow};
 use crate::affect_sources::{
     AutosAt, BracesRead, SourceOrder, Sources, braces_read, element_places, entry_read,
-    numbers_holding, own_sources, placement_source, readable_below, unknown_sources, writer_reads,
+    own_sources, placement_source, readable_below, unknown_sources, writer_reads,
 };
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
@@ -190,10 +189,12 @@ pub(crate) struct BelowInstance<'d> {
     pub(crate) target: Option<Form<'d>>,
     /// The sources that reach it whole.
     pub(crate) whole: Sources,
+    /// Where the owner writes it; none for an instance a value makes, for
+    /// which no braces are written.
+    key: Option<BelowKey>,
     /// Per input given, a parameter or a handed path, as a source of the
-    /// instance's: the sources that can affect it, and the instance's own
-    /// constraints that input can affect.
-    pub(crate) inputs: Vec<(Source, Sources, Vec<u64>)>,
+    /// instance's: the sources that can affect it.
+    pub(crate) inputs: Vec<(Source, Sources)>,
     /// Per constraint its braces write: the sources, in the owner's terms,
     /// that can affect it.
     pub(crate) braces: Vec<Sources>,
@@ -216,6 +217,7 @@ impl BelowInstance<'_> {
         Self {
             steps,
             target: None,
+            key: None,
             whole,
             inputs: Vec::new(),
             braces: Vec::new(),
@@ -261,13 +263,10 @@ pub(crate) struct AffectClosures<'f, 'd> {
     closures: HashMap<FormKey<'d>, Closures>,
     /// The closures of a form not yet visited.
     none: Closures,
-    /// Each form's [`Self::input_reach`], taken from the
-    /// closures as they stood at the start of the latest round. The pass
-    /// settles on a round in which nothing grew, so once settled these are
-    /// the settled closures' own. A written or made instance reads its
-    /// target's from here, so a round builds each target's constraints
-    /// once, however many instances it has.
-    reaches: HashMap<FormKey<'d>, HashMap<Source, Vec<u64>>>,
+    /// What can affect each constraint of each form's own, in its terms,
+    /// followed through its solves: of the settled closures, so empty until
+    /// they are.
+    constraints: HashMap<FormKey<'d>, Vec<Sources>>,
 }
 
 impl<'f, 'd> AffectClosures<'f, 'd> {
@@ -302,9 +301,13 @@ impl<'f, 'd> AffectClosures<'f, 'd> {
             own_sources,
             closures: HashMap::new(),
             none: Closures::default(),
-            reaches: HashMap::new(),
+            constraints: HashMap::new(),
         };
         settle(&mut pass, &each);
+        pass.constraints = each
+            .iter()
+            .map(|&form| (form.key(), pass.constraints_through_solves(form)))
+            .collect();
         pass
     }
 
@@ -344,13 +347,6 @@ impl<'f, 'd> AffectClosures<'f, 'd> {
 impl<'d> Settling for AffectClosures<'_, 'd> {
     type Item = Form<'d>;
     type Closures = Closures;
-
-    /// A round reads its targets' reaches as they stood when it began. The
-    /// fixpoint ends on a round in which nothing grew, so the reaches it
-    /// read are those of the settled closures.
-    fn begin_round(&mut self, order: &[Form<'d>]) {
-        self.reaches = self.reaches_of(order);
-    }
 
     /// `form`'s closures, rebuilt from the closures of all. An argument
     /// another replaces is not among what it writes, so what such an
@@ -961,24 +957,6 @@ impl<'d> AffectClosures<'_, 'd> {
             })
     }
 
-    /// Each input of `definition`, as a source of its own: its parameters
-    /// and the paths it is handed.
-    fn every_input(&self, definition: &Definition) -> Sources {
-        self.parameters
-            .get(&definition.name)
-            .into_iter()
-            .flatten()
-            .map(|parameter| Source::Member(parameter.clone()))
-            .chain(
-                self.forms
-                    .handed_of(definition)
-                    .iter()
-                    .cloned()
-                    .map(Source::Handed),
-            )
-            .collect()
-    }
-
     /// What can affect each constraint of `table`, in `frame`, in the
     /// instance's numbering; with `lift`, in the writer's terms.
     pub(crate) fn table_constraints(
@@ -1146,38 +1124,57 @@ impl<'d> AffectClosures<'_, 'd> {
             .collect()
     }
 
-    /// [`Self::input_reach`] of each of `order`.
-    fn reaches_of(&self, order: &[Form<'d>]) -> HashMap<FormKey<'d>, HashMap<Source, Vec<u64>>> {
-        order
+    /// What can affect each constraint of `form`'s own, followed through its
+    /// solves.
+    fn constraints_through_solves(&self, form: Form<'d>) -> Vec<Sources> {
+        self.table_constraints(Frame::own(form), &form.definition.members, None)
             .iter()
-            .map(|&form| (form.key(), self.input_reach(form)))
+            .map(|read| self.through_solves(form, read))
             .collect()
     }
 
-    /// The own constraints of `form` each of its inputs can affect, as last
-    /// refreshed; built afresh for a form the pass did not reach.
-    fn reach_of(&self, form: Form<'d>) -> Cow<'_, HashMap<Source, Vec<u64>>> {
-        match self.reaches.get(&form.key()) {
-            Some(reach) => Cow::Borrowed(reach),
-            None => Cow::Owned(self.input_reach(form)),
-        }
+    /// [`Self::constraints_through_solves`], built once.
+    ///
+    /// # Panics
+    ///
+    /// If `form` is not one the pass settles.
+    pub(crate) fn constraints_of(&self, form: Form<'d>) -> &[Sources] {
+        self.constraints.get(&form.key()).unwrap_or_else(|| {
+            panic!(
+                "the pass holds no constraints for `{:?}`: every form it settles has them listed",
+                form.key()
+            )
+        })
     }
 
-    /// The own constraints of `form` each of its inputs, a parameter or a
-    /// handed path, can affect: by reading it, or, in the pass that follows
-    /// solves, by reading an unknown of the instance whose solve it is
-    /// given.
-    fn input_reach(&self, form: Form<'d>) -> HashMap<Source, Vec<u64>> {
-        let constraints: Vec<Sources> = self
-            .table_constraints(Frame::own(form), &form.definition.members, None)
+    /// What can affect each constraint of the own of `instance`, one of
+    /// `form`'s below, in `form`'s terms: what is given for an input the
+    /// constraint can be affected by, and what the braces written for the
+    /// instance give a solve whose unknown it reads.
+    pub(crate) fn constraints_below(
+        &self,
+        form: Form<'d>,
+        instance: &BelowInstance<'d>,
+    ) -> Vec<Sources> {
+        let Some(target) = instance.target else {
+            return Vec::new();
+        };
+        let by_braces = instance
+            .key
+            .as_ref()
+            .and_then(|key| self.closures(form).braces_given.get(key));
+        self.constraints_of(target)
             .iter()
-            .map(|read| self.through_solves(form, read))
-            .collect();
-        self.every_input(form.definition)
-            .into_iter()
-            .map(|input| {
-                let reach = numbers_holding(&constraints, &input);
-                (input, reach)
+            .map(|read| {
+                let by_input = instance
+                    .inputs
+                    .iter()
+                    .filter(|(input, _)| read.contains(input))
+                    .map(|(_, sources)| sources);
+                let by_solve = by_braces
+                    .into_iter()
+                    .flat_map(|given| read.iter().filter_map(|source| given.get(source)));
+                by_input.chain(by_solve).flatten().cloned().collect()
             })
             .collect()
     }
@@ -1239,14 +1236,10 @@ impl<'d> AffectClosures<'_, 'd> {
             }
             return BelowInstance::unseen(steps, whole);
         };
-        let reach = self.reach_of(target);
         let inputs = given
             .into_iter()
             .flatten()
-            .map(|(input, sources)| {
-                let constraints = reach.get(input).cloned().unwrap_or_default();
-                (input.clone(), sources.clone(), constraints)
-            })
+            .map(|(input, sources)| (input.clone(), sources.clone()))
             .collect();
         let lines = self.braces_lines(form, below);
         let writer = self.reads_of(form, &lines);
@@ -1261,6 +1254,7 @@ impl<'d> AffectClosures<'_, 'd> {
         BelowInstance {
             steps,
             target: Some(target),
+            key: Some(below.key.clone()),
             whole: presence.clone(),
             inputs,
             braces: in_writer(constraints).collect(),
@@ -1322,7 +1316,6 @@ impl<'d> AffectClosures<'_, 'd> {
             let steps = vec![PathStep::Member(name.clone())];
             return vec![BelowInstance::unseen(steps, whole)];
         };
-        let reach = self.reach_of(target);
         let inputs = made
             .arguments
             .iter()
@@ -1331,9 +1324,7 @@ impl<'d> AffectClosures<'_, 'd> {
                 for tree in given {
                     sources.extend(self.tree_sources(frame, unit, tree, Some(&autos), None));
                 }
-                let input = Source::Member(parameter.clone());
-                let constraints = reach.get(&input).cloned().unwrap_or_default();
-                (input, sources, constraints)
+                (Source::Member(parameter.clone()), sources)
             })
             .collect();
         let mut found = vec![BelowInstance {
@@ -1342,6 +1333,7 @@ impl<'d> AffectClosures<'_, 'd> {
                 PathStep::Made(made.chain.clone()),
             ],
             target: Some(target),
+            key: None,
             whole: presence.clone(),
             inputs,
             braces: Vec::new(),
@@ -1461,7 +1453,7 @@ impl<'d> AffectClosures<'_, 'd> {
         for below in self.below_instances(form) {
             let Some(target) = below.target else {
                 let mut whole = below.whole;
-                for (_, sources, _) in below.inputs {
+                for (_, sources) in below.inputs {
                     whole.extend(sources);
                 }
                 for sources in below.braces {
@@ -1473,7 +1465,7 @@ impl<'d> AffectClosures<'_, 'd> {
             links.push(below.whole.clone());
             for class in self.classes(target) {
                 let mut link = below.whole.clone();
-                for (input, sources, _) in &below.inputs {
+                for (input, sources) in &below.inputs {
                     if class.contains(input) {
                         link.extend(sources.iter().cloned());
                     }

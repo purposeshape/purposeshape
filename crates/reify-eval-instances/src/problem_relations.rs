@@ -37,6 +37,8 @@
 //! unknown through another instance, both solves answer a `cycle` in a
 //! model with no loop.
 
+use std::collections::HashMap;
+
 use reify_core::PathStep;
 use reify_eval_core::Step;
 use reify_eval_source::{
@@ -58,8 +60,10 @@ use crate::written_braces::WrittenBraces;
 
 mod by_source;
 mod groups;
+mod own_solves;
 
 use by_source::BySource;
+use own_solves::OwnSolves;
 
 /// What the second output records of an instance's sources, for the paths
 /// the instance is handed: of `table`, its definition's, and of the braces
@@ -106,20 +110,6 @@ pub(crate) fn relation_of(
             directly: directly(source),
         })
         .collect();
-    let inputs = names
-        .inputs
-        .listed()
-        .iter()
-        .map(|(source, input)| {
-            let reach = reach(source);
-            InputAffects {
-                input: input.clone(),
-                read_inside: groups::read_inside(&reach, &own.below_ties),
-                reach,
-                directly: directly(source),
-            }
-        })
-        .collect();
     let objectives: Vec<ObjectiveRelation> = own
         .objectives
         .iter()
@@ -145,7 +135,7 @@ pub(crate) fn relation_of(
         .iter()
         .map(|read| names.argument(read))
         .collect();
-    let places = own
+    let as_listed: Vec<PlaceRelation> = own
         .places
         .iter()
         .map(|held| names.place(held, Table::Own))
@@ -155,6 +145,53 @@ pub(crate) fn relation_of(
                 .flat_map(|braced| &braced.places)
                 .map(|held| names.place(held, Table::Braces)),
         )
+        .collect();
+    let (own_places, braces_places) = as_listed.split_at(own.places.len());
+    let place_of: HashMap<&GapPlace, &PlaceRelation> =
+        own.places.iter().map(|held| &held.place).zip(own_places).collect();
+    // What an own link gives is listed at the unknown's own place, which the
+    // second output follows through the definition's links.
+    let own_links = names.unknowns.listed().iter().filter_map(|(source, _)| {
+        place_of.get(&match source {
+            Source::Member(name) => GapPlace::Member(name.clone()),
+            Source::Auto(site) => GapPlace::Auto(site.clone()),
+            Source::Handed(_) | Source::Writer(_) => return None,
+        })
+    });
+    let braces_terms_of = objectives[own.objectives.len()..]
+        .iter()
+        .flat_map(|objective| &objective.terms)
+        .map(|term| &term.affected_by);
+    let links = own_links
+        .copied()
+        .chain(braces_places)
+        .map(|held| &held.affected_by)
+        .chain(braces_terms_of);
+    let solves = OwnSolves::of(&groups, &unknowns, links);
+    let given: Vec<Input> = names.inputs.listed().iter().map(|(_, input)| input.clone()).collect();
+    let inputs = names
+        .inputs
+        .listed()
+        .iter()
+        .map(|(source, input)| {
+            let reach = reach(source);
+            InputAffects {
+                input: input.clone(),
+                read_inside: groups::read_inside(&reach, &own.below_ties),
+                reach: solves.followed(input, reach, &as_listed),
+                directly: directly(source),
+            }
+        })
+        .collect();
+    let places = as_listed
+        .iter()
+        .map(|held| PlaceRelation {
+            place: held.place.clone(),
+            affected_by: Affectors {
+                unknowns: held.affected_by.unknowns.clone(),
+                inputs: solves.inputs_into(&held.affected_by, &given),
+            },
+        })
         .collect();
     ProblemRelation {
         unknowns,

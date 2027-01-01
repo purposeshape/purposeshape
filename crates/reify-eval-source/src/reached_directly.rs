@@ -72,7 +72,7 @@ impl DirectRoutes {
         for instance in direct.below_instances(form) {
             let into = routes.at(instance.steps);
             into.whole.extend(instance.whole);
-            for (input, sources, _) in instance.inputs {
+            for (input, sources) in instance.inputs {
                 into.comes_in_by(definition, input, sources);
             }
             for (read, sources) in instance.writer {

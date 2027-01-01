@@ -39,14 +39,14 @@
 //! what each source reaches directly one level below, and `gap_places`
 //! lists where a gap can start and what can affect each such place.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use reify_core::PathName;
 
 use crate::affect_closures::{AffectClosures, BelowInstance};
 use crate::affect_forms::{BelowKey, Form, Forms};
 use crate::affect_sources::{
-    Claim, SourceOrder, Sources, claims, named_sources, numbers_holding, ordered, writer_reads,
+    Claim, SourceOrder, Sources, claims, numbers_holding, ordered, writer_reads,
 };
 use crate::affects_by_handed::AffectsByHanded;
 use crate::argument_reads::argument_reads;
@@ -171,11 +171,15 @@ fn own_record<'d>(
     let definition = form.definition;
     let frame = Frame::own(form);
     let constraints = closures.table_constraints(frame, &definition.members, None);
-    let through: Vec<Sources> = constraints
-        .iter()
-        .map(|read| closures.through_solves(form, read))
+    let through = closures.constraints_of(form);
+    let below: Vec<Below<'d>> = closures
+        .below_instances(form)
+        .into_iter()
+        .map(|instance| Below {
+            constraints: closures.constraints_below(form, &instance),
+            instance,
+        })
         .collect();
-    let below = closures.below_instances(form);
     let mut order = closures.own_sources_of(form).clone();
     order.extend(
         forms
@@ -191,7 +195,7 @@ fn own_record<'d>(
             .iter()
             .map(|source| {
                 let constraints = if closures.is_input(definition, source) {
-                    &through
+                    through
                 } else {
                     &constraints
                 };
@@ -204,6 +208,7 @@ fn own_record<'d>(
             .collect(),
         below_ties: below
             .iter()
+            .map(|below| &below.instance)
             .filter_map(|instance| {
                 let classes = classes_record(closures, instance.target?);
                 (!classes.is_empty()).then(|| BelowTies {
@@ -214,6 +219,7 @@ fn own_record<'d>(
             .collect(),
         below_given: below
             .iter()
+            .map(|below| &below.instance)
             .filter(|instance| !instance.given_to_solves.is_empty())
             .map(|instance| BelowGiven {
                 steps: instance.steps.clone(),
@@ -230,14 +236,14 @@ fn own_record<'d>(
         ),
         braces_terms: below
             .iter()
-            .flat_map(|instance| &instance.braces_terms)
+            .flat_map(|below| &below.instance.braces_terms)
             .map(|sources| ordered(sources, &order))
             .collect(),
         guards: guards_record(closures, frame, &definition.members, [], &order),
         braces_guards: braces_guards_record(closures, form, &order),
         arguments: argument_reads(direct, form, &order),
         places: places(closures, frame, &definition.members, &order, &claims),
-        instances_below: below.iter().fold(Vec::new(), |mut listed, instance| {
+        instances_below: below.iter().fold(Vec::new(), |mut listed, Below { instance, .. }| {
             if !listed.contains(&instance.steps) {
                 listed.push(instance.steps.clone());
             }
@@ -264,7 +270,7 @@ fn braces_record<'d>(
     let term_frame = LetFrame::braces(target.definition, table, writer);
     let constraints = closures.table_constraints(frame, table, None);
     let terms = closures.table_terms(frame, term_frame, table, None);
-    let mut sources = named_sources(target.definition);
+    let mut sources = closures.own_sources_of(target).clone();
     sources.extend(
         forms
             .handed_of(target.definition)
@@ -538,15 +544,15 @@ fn numbered(
 
 /// What `source` can affect, of the constraints `constraints` and the
 /// instances below `below`.
-fn reach_of(source: &Source, constraints: &[Sources], below: &[BelowInstance]) -> Reach {
+fn reach_of(source: &Source, constraints: &[Sources], below: &[Below<'_>]) -> Reach {
     Reach {
         constraints: numbers_holding(constraints, source),
         below: below
             .iter()
-            .filter_map(|instance| {
-                let reached = reached_at(source, instance)?;
+            .filter_map(|below| {
+                let reached = reached_at(source, below)?;
                 Some(BelowReach {
-                    steps: instance.steps.clone(),
+                    steps: below.instance.steps.clone(),
                     reached,
                 })
             })
@@ -554,15 +560,25 @@ fn reach_of(source: &Source, constraints: &[Sources], below: &[BelowInstance]) -
     }
 }
 
-/// How `source` reaches `instance`; `None` where it does not.
-fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
+/// An instance one level below, with what can affect each of its own
+/// constraints in its owner's terms.
+struct Below<'d> {
+    instance: BelowInstance<'d>,
+    constraints: Vec<Sources>,
+}
+
+/// How `source` reaches the instance `below`; `None` where it does not.
+fn reached_at(source: &Source, below: &Below<'_>) -> Option<Reached> {
+    let Below {
+        instance,
+        constraints,
+    } = below;
     if instance.whole.contains(source) {
         return Some(Reached::Whole);
     }
     let mut inputs = Names::default();
     let mut handed: Vec<HandedPath> = Vec::new();
-    let mut constraints = BTreeSet::new();
-    for (input, sources, reach) in &instance.inputs {
+    for (input, sources) in &instance.inputs {
         if sources.contains(source) {
             match input {
                 Source::Member(parameter) => {
@@ -571,7 +587,6 @@ fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
                 Source::Handed(path) => handed.push(path.clone()),
                 Source::Auto(_) | Source::Writer(_) => continue,
             }
-            constraints.extend(reach.iter().copied());
         }
     }
     handed.sort();
@@ -592,7 +607,7 @@ fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
             inputs,
             handed,
             writer,
-            constraints: constraints.into_iter().collect(),
+            constraints: numbers_holding(constraints, source),
             braces_constraints,
         })
     })
