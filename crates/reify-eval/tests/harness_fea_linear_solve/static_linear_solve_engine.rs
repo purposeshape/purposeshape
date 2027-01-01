@@ -13,8 +13,8 @@ use reify_eval::cache::NodeId;
 use reify_eval::warm_pool::WarmPoolEvent;
 use reify_eval::{Engine, EvalResult, SolverProgressSink, SolverProgressUpdate};
 use reify_ir::Value;
-use reify_solver_elastic::linear_solve::{AmgParams, SolvePolicy};
 use reify_solver_elastic::linear_solve::fault_injection::{FaultProbe, ReservationSite};
+use reify_solver_elastic::linear_solve::{AmgParams, SolvePolicy};
 use reify_test_support::{check_faithful, make_simple_engine};
 
 const IMPORTS: &str = "\

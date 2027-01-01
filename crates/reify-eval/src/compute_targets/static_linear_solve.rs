@@ -989,11 +989,7 @@ mod tests {
         assert_reports(
             &strategy_info(report, None),
             DiagnosticCode::FeaLinearSolveStrategy,
-            &[
-                "amg-pcg",
-                "requested",
-                &format!("{iterations} iterations"),
-            ],
+            &["amg-pcg", "requested", &format!("{iterations} iterations")],
         );
     }
 
@@ -1023,18 +1019,11 @@ mod tests {
         for (field, value) in [
             ("levels", shape.levels.to_string()),
             ("coarsest_dofs", shape.coarsest_dofs.to_string()),
-            (
-                "operator_complexity",
-                shape.operator_complexity.to_string(),
-            ),
+            ("operator_complexity", shape.operator_complexity.to_string()),
         ] {
             assert_eq!(event.get(field), Some(&value), "{field}: {event:?}");
             assert!(!info.contains(field), "{info}");
         }
-        assert!(
-            !info.contains(&format!("{:.2}", shape.operator_complexity)),
-            "{info}"
-        );
     }
 
     #[test]

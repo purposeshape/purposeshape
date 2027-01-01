@@ -21,13 +21,14 @@ use fea_harness::bits;
 #[path = "common/linear_solve_fixtures.rs"]
 mod linear_solve_fixtures;
 use linear_solve_fixtures::{
-    BT4_A, BT4_B, BT4_N, LIMITS, cantilever, clamped_block, coarsening_to, indefinite_block,
-    nodal_system, prepare, prepared, recorded, scattered_rhs, solve, system, unit_pair,
+    BT4_A, BT4_B, BT4_N, LIMITS, Problem, cantilever, clamped_block, coarsening_to,
+    indefinite_block, nodal_system, prepare, prepared, recorded, scattered_rhs, solve, system,
+    unit_pair,
 };
 
 /// The unit cube of `cells³` cells, clamped on x = 0, and its tip load.
 fn cube(cells: usize) -> (Arc<SpdSystem>, Vec<f64>) {
-    let (k, f, nodes) = clamped_block([1.0; 3], [cells; 3]);
+    let Problem { k, f, nodes } = clamped_block([1.0; 3], [cells; 3]);
     (nodal_system(k, nodes), f)
 }
 

@@ -14172,8 +14172,9 @@ mod tests {
     }
 
     /// The uniform adaptive lane's refined grid needs more CG iterations than
-    /// its seed (measured 718 vs 1,506 on this cantilever), so a cap between
-    /// the two passes the seed solve and fails the refined one.
+    /// its seed (measured 1 at 2,562 DOFs, where the multigrid preconditioner
+    /// is exact, vs 46 at 14,157), so a cap between the two passes the seed
+    /// solve and fails the refined one.
     #[test]
     fn the_uniform_adaptive_lane_fails_on_a_cg_cap_its_refined_solve_exhausts() {
         const DIMS: [f64; 3] = [1.0, 0.1, 0.1];

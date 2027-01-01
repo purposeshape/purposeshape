@@ -30,13 +30,17 @@ pub const LIMITS: SolveLimits = SolveLimits {
     max_iter: 10_000,
 };
 
-/// A steel block of `dims` metres and `cells` Kuhn-split hexes after boundary
-/// conditions: its x = 0 face clamped, −1000 N in z spread equally over the
-/// nodes of the opposite one. Returns `K`, `f` and the node coordinates.
-pub fn clamped_block(
-    [length, width, height]: [f64; 3],
-    [nx, ny, nz]: [usize; 3],
-) -> (SparseRowMat<usize, f64>, Vec<f64>, Vec<[f64; 3]>) {
+/// An elastic problem after boundary conditions: `K·u = f` on `nodes`.
+#[derive(Clone)]
+pub struct Problem {
+    pub k: SparseRowMat<usize, f64>,
+    pub f: Vec<f64>,
+    pub nodes: Vec<[f64; 3]>,
+}
+
+/// A steel block of `dims` metres and `cells` Kuhn-split hexes, its x = 0 face
+/// clamped, −1000 N in z spread equally over the nodes of the opposite one.
+pub fn clamped_block([length, width, height]: [f64; 3], [nx, ny, nz]: [usize; 3]) -> Problem {
     let steel = IsotropicElastic {
         youngs_modulus: 205e9,
         poisson_ratio: 0.29,
@@ -53,25 +57,25 @@ pub fn clamped_block(
         f[3 * n + 2] -= 1000.0 / tip.len() as f64;
     }
     apply_dirichlet_row_elimination(&mut k, &mut f, &clamp);
-    (k, f, nodes)
+    Problem { k, f, nodes }
 }
 
 /// F1: the engine's smoke cantilever, 1.0×0.1×0.1 m on a 60×1×6 grid.
 /// 2,562 DOF.
-pub fn build_cantilever() -> (SparseRowMat<usize, f64>, Vec<f64>, Vec<[f64; 3]>) {
+pub fn build_cantilever() -> Problem {
     clamped_block([1.0, 0.1, 0.1], [60, 1, 6])
 }
 
 pub fn cantilever() -> (Arc<SpdSystem>, Vec<f64>) {
-    static F1: OnceLock<(SparseRowMat<usize, f64>, Vec<f64>, Vec<[f64; 3]>)> = OnceLock::new();
-    let (k, f, nodes) = F1.get_or_init(build_cantilever);
-    let system = nodal_system(k.clone(), nodes.clone());
+    static F1: OnceLock<Problem> = OnceLock::new();
+    let Problem { k, f, nodes } = F1.get_or_init(build_cantilever).clone();
+    let system = nodal_system(k, nodes);
     assert_eq!(
         system.n_dofs(),
         2562,
         "F1 is the 2,562-DOF smoke cantilever"
     );
-    (system, f.clone())
+    (system, f)
 }
 
 /// F2 (BT4): the identity with the indefinite block `[[1,2],[2,1]]` at

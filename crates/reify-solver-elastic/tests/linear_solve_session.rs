@@ -45,7 +45,7 @@ use fea_harness::bits;
 #[path = "common/linear_solve_fixtures.rs"]
 mod linear_solve_fixtures;
 use linear_solve_fixtures::{
-    BT4_A, BT4_B, BT4_N, LIMITS, build_cantilever, calls, cantilever, coarsening_to,
+    BT4_A, BT4_B, BT4_N, LIMITS, Problem, build_cantilever, calls, cantilever, coarsening_to,
     indefinite_block, nodal_system, prepare, prepared, quiet, recorded, scalar_dofs, scattered_rhs,
     solve, system, unit_pair,
 };
@@ -580,7 +580,7 @@ fn triplets(k: &SparseRowMat<usize, f64>) -> Vec<Triplet<usize, usize, f64>> {
 #[test]
 fn equal_matrices_built_apart_have_equal_content_hashes() {
     let cantilever = || {
-        let (k, _, nodes) = build_cantilever();
+        let Problem { k, nodes, .. } = build_cantilever();
         nodal_system(k, nodes)
     };
     assert_eq!(cantilever().content_hash(), cantilever().content_hash());
@@ -669,7 +669,7 @@ fn has_factor_turns_true_with_the_first_direct_solve_that_factors() {
 
 #[test]
 fn held_bytes_is_the_matrix_plus_a_direct_tiers_predicted_factor() {
-    let (k, f, nodes) = build_cantilever();
+    let Problem { k, f, nodes } = build_cantilever();
     let nnz = k.compute_nnz() as u64;
     let system = nodal_system(k, nodes);
 
@@ -774,10 +774,10 @@ fn a_session_that_factored_keeps_its_factor_and_any_other_keeps_none() {
 #[test]
 fn an_equal_system_is_solved_on_the_cached_factor() {
     let cantilever = || {
-        let (k, _, nodes) = build_cantilever();
+        let Problem { k, nodes, .. } = build_cantilever();
         nodal_system(k, nodes)
     };
-    let (first, f) = (cantilever(), build_cantilever().1);
+    let (first, f) = (cantilever(), build_cantilever().f);
     let g = scattered_rhs(f.len());
     for choice in [LinearSolverChoice::Direct, LinearSolverChoice::Auto] {
         let fresh = fresh_bits(&first, choice, &g);
