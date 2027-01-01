@@ -65,10 +65,7 @@ CORPUS_TEXT = (
     "corpus-entry provenance/rule/note/today text and runner messages; the corpus runner opens only files "
     "under its own tests/corpus tree"
 )
-SURVEY_TEXT = (
-    "disposition and render text; the survey artifact's path is compared as a path and written only by an "
-    "#[ignore]d generator"
-)
+SURVEY_TEXT = "text of a disposition, of the rendered survey or of a failure message; the named doc is never opened"
 
 
 def _entries(reason: str, *pairs: tuple[str, str]) -> dict[tuple[str, str], str]:
@@ -77,7 +74,12 @@ def _entries(reason: str, *pairs: tuple[str, str]) -> dict[tuple[str, str], str]
 
 NOT_A_LIVE_READ: dict[tuple[str, str], str] = {
     **_entries(CORPUS_TEXT, ("crates/reify-eval-instances/tests/*", "docs/*")),
-    **_entries(SURVEY_TEXT, ("crates/reify-compiler/tests/harness_ctor_conformance_survey/*", "docs/*")),
+    **_entries(
+        SURVEY_TEXT,
+        ("crates/reify-compiler/tests/harness_ctor_conformance_survey/disposition.rs", "docs/*"),
+        ("crates/reify-compiler/tests/harness_ctor_conformance_survey/render.rs", "docs/*"),
+        ("crates/reify-compiler/tests/harness_ctor_conformance_survey/generator.rs", "docs/prds/merge-gate-compile-cost.md"),
+    ),
     **_entries(
         CITATION,
         ("crates/*/Cargo.toml", "docs/*"),
