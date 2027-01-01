@@ -272,10 +272,13 @@ pub(crate) enum Wide {
     /// affect. So the instance is given M inputs, none of which the chain's
     /// group is given.
     Given,
+    /// That, each parameter tied to the chain's first unknown by a constraint
+    /// of the braces `Top` writes, so that every one is given to its group.
+    Tied,
 }
 
 impl Wide {
-    pub(crate) const ALL: [Wide; 9] = [
+    pub(crate) const ALL: [Wide; 10] = [
         Wide::Chain,
         Wide::Subs,
         Wide::OneSub,
@@ -285,13 +288,14 @@ impl Wide {
         Wide::DenseGuardedSub,
         Wide::DenseTerms,
         Wide::Given,
+        Wide::Tied,
     ];
 
     /// The problem of `Asm` in the shape with `m` unknowns in its chain.
     pub(crate) fn problem(self, m: usize) -> Problem {
         let definitions = compiled(&self.source(m));
         match self {
-            Wide::Given => written_problem(&definitions, "Asm", "Top", "c"),
+            Wide::Given | Wide::Tied => written_problem(&definitions, "Asm", "Top", "c"),
             _ => problem_in(&definitions, "Asm", None, None),
         }
     }
@@ -332,8 +336,17 @@ impl Wide {
                     + &each(&|i| format!("  constraint a{i} > 0 - 5\n"))
                     + &format!("  let t = {}\n  minimize {}\n", sum("a"), terms("t"))
             }
+            Wide::Tied => {
+                each(&|i| format!("  param a{i} : Int = 0\n"))
+                    + &chain("n", "").replace("  let n", "  pub let n")
+                    + &dense()
+            }
         };
         let holder = match self {
+            Wide::Tied => format!(
+                "structure def Top {{ sub c : Asm {{\n{}}} }}\n",
+                each(&|i| format!("  a{i} = 1\n  constraint n0 > a{i}\n"))
+            ),
             Wide::Given => {
                 let given: Vec<String> = (0..m).map(|i| format!("a{i}: 1")).collect();
                 format!(

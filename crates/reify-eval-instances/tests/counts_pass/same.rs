@@ -172,6 +172,20 @@ fn asm(name: &str, text: String) -> Design {
     Design::new(name, "Asm", text).unknown("u", "Asm.u", &VALUES)
 }
 
+/// A `Beam` whose own unknown `k` a line ties to what it is given, written
+/// in its body as `own` or in its braces as `braces`.
+fn placed(name: &str, own: &str, braces: &str) -> Design {
+    asm(
+        name,
+        format!(
+            "structure def Beam {{ param len : Length   param k : Length = auto   \
+             constraint k <= 30mm   {own}   minimize k }}\n\
+             structure def Asm {{ let u : Length = {{u}}   sub a : Beam {{ len = u   {braces} }} }}"
+        ),
+    )
+    .inner("Asm.a.k", &VALUES)
+}
+
 pub fn pairs() -> Vec<Pair> {
     vec![
         Pair {
@@ -302,6 +316,12 @@ pub fn pairs() -> Vec<Pair> {
             left: replaced_below("replaced", "{ t = self.p }"),
             right: replaced_below("not written", ""),
             map: Vec::new(),
+        },
+        Pair {
+            name: "a line of a sub's own and the same line in its braces",
+            left: placed("its own", "constraint k >= len", ""),
+            right: placed("in its braces", "", "constraint k >= len"),
+            map: vec![("Asm.a/constraint[1]", "Asm.a/braces/constraint[0]")],
         },
     ]
 }

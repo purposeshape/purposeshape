@@ -98,5 +98,23 @@ pub fn designs() -> Vec<Design> {
         )
         .unknown("n", "Asm.n", &[Int(3), Int(6)])
         .inner("Asm.a.k", &[Mm(0.0), Mm(20.0), Mm(40.0), Mm(60.0)]),
+        Design::new(
+            "a term in a sub's braces on the sub's own unknown, which another line of them ties to an argument",
+            "Asm",
+            "structure def Leaf { param t : Length = 1mm   param w : Length = auto }\n\
+             structure def Asm { let n : Int = {n}   \
+             sub a : Leaf { t = n * 10mm   constraint w >= 0mm   constraint w <= t   maximize w } }",
+        )
+        .unknown("n", "Asm.n", &[Int(3), Int(6)])
+        .inner("Asm.a.w", &[Mm(20.0), Mm(30.0), Mm(40.0), Mm(50.0), Mm(60.0), Mm(70.0)]),
+        Design::new(
+            "a term of a sub's own on its unknown, which a term in its braces ties to a name of the writer",
+            "Asm",
+            "structure def Leaf { param w : Length = auto   constraint w >= 0mm   constraint w <= 70mm   maximize w }\n\
+             structure def Asm { let n : Int = {n}   \
+             sub a : Leaf { minimize abs(w - self.n * 10mm) } }",
+        )
+        .unknown("n", "Asm.n", &[Int(3), Int(6)])
+        .inner("Asm.a.w", &[Mm(20.0), Mm(30.0), Mm(40.0), Mm(50.0), Mm(60.0), Mm(70.0)]),
     ]
 }
