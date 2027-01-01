@@ -54,8 +54,8 @@ use reify_eval_instances::trial_walk::{
     TermSeen, VerdictSeen, Walked,
 };
 use reify_eval_instances::{
-    BlockedAt, Decision, InnerReason, MeasureTree, PlaceName, Reason, TermValue, Trial, TrialVerdict,
-    UnknownName,
+    BlockedAt, Decision, InnerReason, MeasureTree, PlaceName, Reason, TermValue, Trial,
+    TrialVerdict, UnknownName,
 };
 
 use crate::answers::ShowsNothing;
@@ -94,9 +94,11 @@ pub(crate) enum Judgement {
         inner: Option<InnerReason>,
     },
     ShowsNothing(ShowsNothing),
-    /// The solve is blocked by what failed, `by`, by typed steps below its
-    /// instance, and `constraints` names, by the same steps, the counting
-    /// constraints whose failure started there, in the order first read.
+    /// The solve is blocked by what failed, `by`, which says whether its
+    /// typed steps are below the solve's instance or below the instance
+    /// that wrote it; and `constraints` names, by typed steps below the
+    /// solve's instance, the counting constraints whose failure started
+    /// there, in the order first read.
     Blocked {
         by: BlockedAt,
         constraints: Vec<Vec<PathStep>>,
@@ -292,12 +294,10 @@ impl Judged {
         {
             self.turn_down(constraint);
         } else {
-            let start = BlockedAt::Below(
-                failed
-                    .starts()
-                    .first()
-                    .map_or_else(Vec::new, PlaceName::typed),
-            );
+            let start = failed
+                .starts()
+                .first()
+                .map_or_else(|| BlockedAt::Below(Vec::new()), BlockedAt::of);
             let by = self.blocked.get_or_insert_with(|| start.clone());
             if *by == start
                 && let Some(verdict) = constraint

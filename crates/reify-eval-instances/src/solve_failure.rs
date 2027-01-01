@@ -11,7 +11,7 @@
 use reify_core::PathStep;
 use reify_eval_core::{Failure, Hash128, Step};
 
-use crate::constraint_name::typed;
+use crate::constraint_name::{Located, PlaceName, typed};
 use crate::content::content_of;
 use crate::step_map::{self, WriterOf};
 
@@ -48,6 +48,18 @@ pub enum BlockedAt {
 }
 
 impl BlockedAt {
+    /// What blocks a solve whose failure, followed from its instance,
+    /// starts at `place`: at the writer where the place is outside the
+    /// instance; below it where it is, or where what the node at `place`
+    /// read could not be located, which names that node.
+    // G-allow: reify-eval-solve's acceptance names by it what blocks a solve under a trial
+    pub fn of(place: &PlaceName) -> BlockedAt {
+        match place.located() {
+            Located::Below | Located::Unresolved => BlockedAt::Below(place.typed()),
+            Located::Outside => BlockedAt::AtWriter(place.typed()),
+        }
+    }
+
     /// Its typed steps, below the instance its kind says.
     // G-allow: the solve crate's and the corpus runner's readers of a blocked answer
     pub fn steps(&self) -> &[PathStep] {
@@ -242,6 +254,7 @@ mod tests {
     use reify_eval_source::MemberKind;
 
     use super::{BlockedAt, SolveFailure, UnbuiltSolve};
+    use crate::constraint_name::{Located, PlaceName};
     use crate::failure::InstanceFailure;
     use crate::step_map;
     use crate::test_support::member_step;
@@ -373,6 +386,21 @@ mod tests {
                 ],
             }
         );
+    }
+
+    /// A failure that starts outside the solve's instance blocks it at its
+    /// writer; one that starts below it, or at a node below it a read of
+    /// which could not be located, blocks it there.
+    #[test]
+    fn what_blocks_a_solve_is_at_the_writer_where_the_failure_starts_outside_it() {
+        let at = |located| {
+            let steps = vec![member_step("bad"), member_step("w")];
+            BlockedAt::of(&PlaceName::new(steps, located))
+        };
+        let typed = || vec![name("bad"), name("w")];
+        assert_eq!(at(Located::Below), BlockedAt::Below(typed()));
+        assert_eq!(at(Located::Unresolved), BlockedAt::Below(typed()));
+        assert_eq!(at(Located::Outside), BlockedAt::AtWriter(typed()));
     }
 
     /// An inner solve blocked at what its braces read of their writer,
