@@ -131,8 +131,11 @@ fn counter_mass_balance() -> Bool {
      parametric sweeps.
 
 5. **Interference query**:
-   - `interferes(snapshot) -> List<(BodyId, BodyId)>` returns body pairs whose
-     OCCT BREP intersection is non-empty, modulo a configurable tolerance.
+   - `interferes(snapshot) -> List<(BodyId, BodyId)>` returns body pairs that
+     overlap or touch. Touching means a BREP distance at or below the kernel's
+     fixed contact floor (`CONTACT_FLOOR_M` in
+     `crates/reify-kernel-occt/cpp/shape_queries.cpp`); a wider band is written
+     as `min_clearance(...) > tol`.
      Excluded by default: pairs on the same chain segment (a body and its
      immediate joint frame parent — they share an edge by construction).
    - `interferes_with(snapshot, BodyId, BodyId) -> Bool` is the targeted

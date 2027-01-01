@@ -68,6 +68,12 @@ pub enum GeometryQuery {
     ConservativeBoundingBox(GeometryHandleId),
     /// Compute minimum distance between two shapes.
     ///
+    /// Shapes that overlap, or one of which contains the other, answer exactly
+    /// `0.0`, whatever their orientation: consumers classify interference by
+    /// `d <= 0.0` with no tolerance, so a kernel must not pass on solver residue.
+    /// OCCT also answers `0.0` for any gap at or below its contact floor
+    /// (`CONTACT_FLOOR_M` in `reify-kernel-occt/cpp/shape_queries.cpp`).
+    ///
     /// Dual-use: backs both the geometry-level `min_clearance` / `Distance`
     /// queries and the kinematic-constraint helpers `interferes` /
     /// `interferes_with` / `min_clearance` (PRD task 8 / task 2531). The

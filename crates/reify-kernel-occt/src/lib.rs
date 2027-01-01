@@ -406,9 +406,8 @@ impl OcctKernel {
     /// returning `Ok(true)` iff the minimum BREP distance is ≤ 0.0.  This is
     /// significantly cheaper than a full `BRepAlgoAPI_Common` boolean because it
     /// computes only distance (not intersection geometry) and can early-exit.
-    /// Face-touching pairs (distance == 0) count as intersecting.
-    /// No tolerance filtering at the FFI level; task 2531 layers
-    /// any tolerance/exclusion semantics on top.
+    /// That distance is the one `min_clearance` returns, so face-touching
+    /// pairs (distance == 0) count as intersecting.
     ///
     /// Returns `Err(QueryError::InvalidHandle(id))` if either handle is unknown.
     /// Returns `Err(QueryError::Kernel(_))` if the OCCT call fails.
@@ -442,7 +441,9 @@ impl OcctKernel {
 
     /// Minimum BREP distance between two shapes via BRepExtrema_DistShapeShape.
     ///
-    /// Returns `Ok(distance)` — 0.0 for overlapping shapes.
+    /// Returns `Ok(distance)`, exactly 0.0 for shapes in contact: overlapping,
+    /// touching, one inside the other, or within the contact floor
+    /// (`CONTACT_FLOOR_M` in `cpp/shape_queries.cpp`) of each other.
     ///
     /// Returns `Err(QueryError::InvalidHandle(id))` if either handle is unknown.
     /// Returns `Err(QueryError::Kernel(_))` if the OCCT call fails.
@@ -461,7 +462,8 @@ impl OcctKernel {
     /// into the cheaper-by-topology side (PRD §6.2 + §9.2, task 3841).
     ///
     /// Rigid-invariance property: `distance_with_transform(a, b, t)` equals
-    /// `min_clearance(translate_rotate(a, t), b)` within floating-point tolerance.
+    /// `min_clearance(translate_rotate(a, t), b)` within floating-point tolerance,
+    /// and is exactly 0.0 for the same shapes in contact.
     ///
     /// Returns `Err(QueryError::InvalidHandle(id))` if either handle is unknown.
     /// Returns `Err(QueryError::Kernel(_))` if the OCCT call fails.

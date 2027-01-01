@@ -617,14 +617,11 @@ RevolveSynthesisPostSortResult revolve_synthesis_post_sort_for_test(
 /// ordering in other translation units that include only this header.
 struct Transform3Props;
 
-/// Probe whether `a` and `b` are intersecting (non-positive minimum distance).
+/// Probe whether `a` and `b` are intersecting: true iff `query_distance` of the
+/// pair is 0.0, so face-touching pairs are reported as intersecting.
 ///
-/// Uses BRepExtrema_DistShapeShape: returns true iff dist.Value() <= 0.0.
-/// This is the same OCCT primitive as `min_clearance` and `query_distance`,
-/// significantly cheaper than a full BRepAlgoAPI_Common boolean because it
+/// Significantly cheaper than a full BRepAlgoAPI_Common boolean because it
 /// computes only distance (not intersection geometry) and can early-exit.
-/// Face-touching pairs (distance == 0) are reported as intersecting.
-/// Tolerance filtering belongs at task 2531's stdlib layer.
 bool shapes_intersect(const OcctShape& a, const OcctShape& b);
 
 /// Probe whether `a` and `b` interfere after pre-composing `t_rel` into the
@@ -632,7 +629,7 @@ bool shapes_intersect(const OcctShape& a, const OcctShape& b);
 ///
 /// Returns true iff `dist_with_pre_compose(a, b, t_rel) <= 0.0`.
 /// Face-touching pairs (distance == 0) count as interfering — same semantics as
-/// `shapes_intersect`. Tolerance filtering belongs at the stdlib layer.
+/// `shapes_intersect`.
 bool interferes_with_transform(
     const OcctShape& a,
     const OcctShape& b,
@@ -1064,6 +1061,11 @@ BBox query_bbox(const OcctShape& shape);
 /// never a user-visible measurement.
 BBox query_bbox_conservative(const OcctShape& shape);
 
+/// Minimum BREP distance between two shapes via BRepExtrema_DistShapeShape:
+/// exactly 0.0 when they are in contact (overlapping, touching, one inside the
+/// other, or within `CONTACT_FLOOR_M` of each other; the floor and its reason are
+/// at that constant in shape_queries.cpp), otherwise the gap. `min_clearance`,
+/// `distance_with_transform` and the two boolean probes share this contract.
 double query_distance(const OcctShape& shape1, const OcctShape& shape2);
 
 /// Minimum BREP distance between `a` and `b` via BRepExtrema_DistShapeShape.
