@@ -244,8 +244,9 @@ fn a_blocked_solve_names_the_constraints_of_its_braces_that_read_what_failed() {
     }
 }
 
-/// The constraint such a solve names is blocked where the solve is; every
-/// other constraint that reads the blocked unknown is blocked at the unknown
+/// The constraint such a solve names is blocked where the solve is, at the
+/// cell its line reads, whatever that cell is blocked by; every other
+/// constraint that reads the blocked unknown is blocked at the unknown
 /// (esc-11843-1).
 #[test]
 fn the_constraint_a_blocked_solve_names_is_blocked_where_the_solve_is() {
@@ -266,6 +267,11 @@ fn the_constraint_a_blocked_solve_names_is_blocked_where_the_solve_is() {
             ],
         );
     }
+    assert_blocked_at(
+        &format!("structure def Top {{ {BAD}  let q = self.bad.w }}"),
+        &["Top.bad.w"],
+        &[("Top.q", "Top.bad.w")],
+    );
 }
 
 /// Of two groups of one sub, each names only the constraints that count for
