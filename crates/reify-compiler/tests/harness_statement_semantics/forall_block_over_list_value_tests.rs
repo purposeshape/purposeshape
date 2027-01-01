@@ -250,3 +250,82 @@ fn block_over_a_let_bound_set_keeps_the_set_report() {
         module.diagnostics
     );
 }
+
+/// A `Root` holding `members` after a sub collection `vents`, whose block
+/// `forall v in <collection>` bears on each vent's `w`.
+fn root_with_vents(members: &[&str], collection: &str) -> String {
+    let block = format!("forall v in {collection} : constraint v.w > 5mm");
+    let members = [members, &[block.as_str()]].concat();
+    format!(
+        "structure def Vent {{ param w : Length = 2mm }}\n{}",
+        root(&members)
+    )
+}
+
+/// The two ways to write the structure's own collection `vents`: `self.x`
+/// equals a bare `x` (spec §8.6), so a block is elaborated alike over either.
+const OWN_VENTS: [&str; 2] = ["vents", "self.vents"];
+
+#[test]
+fn block_over_a_sub_collection_written_through_self_is_elaborated_per_element() {
+    let subs: [(&str, &[&str]); 2] = [
+        (
+            "a list sub",
+            &["sub vents : List<Vent>", "constraint vents.count == 2"],
+        ),
+        (
+            "a keyed sub",
+            &["sub vents : Keyed<Vent> { \"a\" => { w = 1mm } \"b\" => { w = 2mm } }"],
+        ),
+    ];
+    for (sub, members) in subs {
+        for collection in OWN_VENTS {
+            let form = format!("{sub}, written `{collection}`");
+            let check = faithful(&root_with_vents(members, collection));
+            let module = check.entry();
+            let errors = reify_test_support::errors_only(module);
+            assert!(
+                errors.is_empty(),
+                "{form}: must compile with no Error, got {errors:?}"
+            );
+            assert_eq!(
+                forall_labels(module, "Root"),
+                ["forall@v[0]", "forall@v[1]"],
+                "{form}: one constraint per element"
+            );
+        }
+    }
+}
+
+#[test]
+fn block_over_a_deferred_count_sub_written_through_self_is_captured() {
+    for collection in OWN_VENTS {
+        let members = [
+            "param n : Int",
+            "sub vents : List<Vent>",
+            "constraint vents.count == n",
+        ];
+        let check = faithful(&root_with_vents(&members, collection));
+        let module = check.entry();
+        assert!(
+            list_value_reports(module).is_empty(),
+            "`{collection}`: a list sub must not get the list-value report: {:?}",
+            module.diagnostics
+        );
+        let root = module
+            .templates
+            .iter()
+            .find(|t| t.name == "Root")
+            .expect("template Root not found");
+        let captured: Vec<_> = root
+            .forall_templates
+            .iter()
+            .map(|t| t.collection_sub_name.as_str())
+            .collect();
+        assert_eq!(
+            captured,
+            ["vents"],
+            "`{collection}`: the block is captured for when the count is known"
+        );
+    }
+}
