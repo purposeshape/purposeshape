@@ -4950,6 +4950,7 @@ fn knobs_are_nondefault(params: &AdaptiveParams) -> bool {
 mod tests {
     use super::*;
     use crate::compute_targets::elastic_result::elastic_result_from_value;
+    use crate::compute_targets::stdlib_inputs::PointForceSpec;
     use reify_ir::StructureTypeId;
     use reify_solver_elastic::{
         AnisotropicMaterial, BudgetReason, DORFLER_THETA, MIN_TET_SHAPE_QUALITY, MaterialField,
@@ -5848,6 +5849,204 @@ mod tests {
                 magnitude(n) > 0.1 * largest,
                 "root node {n} must move without a face clamp: |u| = {:e} (max {largest:e})",
                 magnitude(n)
+            );
+        }
+    }
+
+    // ── task 8253 (coordinate-target-fea β): a point force on every mesh ─────
+
+    const POINT_FORCE_BOX: [f64; 3] = [0.04, 0.02, 0.01];
+
+    /// The root-clamped cantilever under `force` alone, over `radius` of `at`.
+    fn point_forced(at: [f64; 3], force: [f64; 3], radius: f64) -> SolveBoundary {
+        SolveBoundary {
+            point_forces: vec![PointForceSpec {
+                target: point_target(at, radius),
+                force,
+            }],
+            ..SolveBoundary::default()
+        }
+    }
+
+    /// BT13: on each of two successive refinements the patch weights sum to
+    /// 1, the assembled nodal forces sum to the force vector, and the
+    /// weighted centroid stays within `radius + h` of `at` (`h` the mesh's
+    /// longest tet edge).
+    #[test]
+    fn a_point_force_keeps_its_resultant_and_line_of_action_under_refinement() {
+        let [l, w, h] = POINT_FORCE_BOX;
+        let (at, radius) = ([0.023, 0.011, 0.0047], 0.003);
+        let force = [3.0, -5.0, -75.0];
+        let boundary = point_forced(at, force, radius);
+        for counts in [(24, 12, 6), (48, 24, 12)] {
+            let mesh = synthetic_cantilever_mesh(l, w, h, counts);
+            let (coords, tets) = (&mesh.coords, &mesh.tet_connectivity);
+
+            let patch = node_patch::patch_nodes(&boundary.point_forces[0].target, coords);
+            assert!(patch.len() > 1, "{counts:?}: the patch holds several nodes");
+            let weights = node_patch::patch_weights(coords, tets, &patch);
+            let total: f64 = weights.iter().map(|(_, weight)| weight).sum();
+            assert!((total - 1.0).abs() < 1e-12, "{counts:?}: Σw = {total}");
+
+            let mut f = vec![0.0; 3 * coords.len()];
+            boundary.assemble_point_forces(&mut f, coords, tets);
+            for (axis, component) in force.iter().enumerate() {
+                let sum: f64 = f.iter().skip(axis).step_by(3).sum();
+                assert!(
+                    (sum - component).abs() <= 1e-12 * component.abs(),
+                    "{counts:?}: the axis-{axis} resultant is {sum}, expected {component}"
+                );
+            }
+
+            let centroid: [f64; 3] = std::array::from_fn(|k| {
+                weights
+                    .iter()
+                    .map(|&(node, weight)| weight * coords[node][k])
+                    .sum()
+            });
+            let offset = node_patch::distance2(&centroid, &at).sqrt();
+            let longest_edge = node_patch::max_tet_edge_length(coords, tets);
+            assert!(
+                offset <= radius + longest_edge,
+                "{counts:?}: the centroid {centroid:?} is {offset} m from {at:?}"
+            );
+        }
+    }
+
+    /// I1: a node index dies with its mesh, so one boundary resolves its
+    /// target on each mesh it solves. On the synthetic box (its C8 grid, the
+    /// coordinate kind being the PointForce) and on a provided mesh numbered
+    /// otherwise, the node at `at` is the one pushed furthest along −Y.
+    #[test]
+    fn one_boundary_loads_the_node_at_its_target_on_every_mesh_it_solves() {
+        let [l, w, h] = POINT_FORCE_BOX;
+        let at = [l, w / 2.0, h / 2.0];
+        let boundary = point_forced(at, [0.0, -1000.0, 0.0], 0.0);
+        let provided = volume_mesh_to_solver_mesh(&make_box_tet_volume_mesh([l, w, h], [8, 4, 2]))
+            .expect("a P1 mesh converts");
+        let tips = [None, Some(provided)].map(|provided_mesh| {
+            let synthetic = provided_mesh.is_none();
+            let (fea, _) = solve_cantilever_fea(
+                &MaterialModel::Isotropic(IsotropicElastic {
+                    youngs_modulus: 200e9,
+                    poisson_ratio: 0.3,
+                }),
+                l,
+                w,
+                h,
+                provided_mesh,
+                &boundary,
+                None,
+                None,
+                LinearSolveOptions::declared(),
+                None,
+                &SolveEdge::detached(),
+            )
+            .expect("both boxes pass the degenerate-tet gate");
+            if synthetic {
+                assert_eq!((fea.nx, fea.ny, fea.nz), (24, 12, 6), "the C8 grid");
+            }
+            let tip = node_patch::nearest_node(&fea.coords, at);
+            assert!(
+                node_patch::distance2(&fea.coords[tip], &at).sqrt() < 1e-6,
+                "premise: a node sits at the target, got {:?}",
+                fea.coords[tip]
+            );
+            let uy = |node: usize| fea.u[3 * node + 1];
+            let furthest = (0..fea.coords.len())
+                .min_by(|&a, &b| uy(a).total_cmp(&uy(b)))
+                .expect("a mesh has nodes");
+            assert_eq!(furthest, tip, "synthetic {synthetic}: the loaded node");
+            assert!(uy(tip) < 0.0, "synthetic {synthetic}: uy = {:e}", uy(tip));
+            tip
+        });
+        assert_ne!(tips[0], tips[1], "premise: the two meshes number it apart");
+    }
+
+    /// A PointForce alone loads the box, a heterogeneous box and a realized
+    /// body: each solve Completes, moves along the force and says nothing
+    /// about missing loads (I6).
+    #[test]
+    fn a_point_force_alone_loads_every_tet_path() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_force;
+        let (l, w, h) = (0.8, 0.1, 0.1);
+        let loads = |at| Value::List(vec![point_force(at, [0.0, -600.0, -800.0], 0.0)]);
+        let on_box = |material| {
+            vec![
+                material,
+                shell9_make_len(l),
+                shell9_make_len(w),
+                shell9_make_len(h),
+                loads([l, w / 2.0, h / 2.0]),
+                shell9_make_supports(),
+                shell9_make_options("Off"),
+            ]
+        };
+        let printed = het_as_printed_field(
+            [0.0, 0.0, 0.0],
+            [l, w, h],
+            [1.0, 0.0, 0.0],
+            1.0,
+            0.04,
+            1.0,
+            0.08,
+            200e9,
+            40e9,
+        );
+        let body = vec![
+            shell9_make_isotropic_material(200e9, 0.3),
+            Value::GeometryHandle {
+                realization_ref: reify_core::RealizationNodeId::new("TestBody", 0),
+                upstream_values_hash: [0u8; 32],
+                kernel_handle: None,
+            },
+            loads([2.0, 0.25, 0.25]),
+            shell9_make_supports(),
+            shell9_make_options("Off"),
+        ];
+        let realized = [vm_read_handle(make_box_tet_volume_mesh(
+            [2.0, 0.5, 0.5],
+            [4, 2, 2],
+        ))];
+        let scenes: [(&str, Vec<Value>, &[RealizationReadHandle]); 3] = [
+            (
+                "homogeneous box",
+                on_box(shell9_make_isotropic_material(200e9, 0.3)),
+                &[],
+            ),
+            ("heterogeneous box", on_box(printed), &[]),
+            ("realized body", body, &realized),
+        ];
+        for (scene, value_inputs, realization_inputs) in scenes {
+            let outcome = solve_elastic_static_trampoline(
+                &value_inputs,
+                realization_inputs,
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            );
+            let ComputeOutcome::Completed { diagnostics, .. } = &outcome else {
+                panic!("{scene}: expected Completed, got {outcome:?}");
+            };
+            assert!(
+                diagnostics
+                    .iter()
+                    .all(|d| d.code != Some(DiagnosticCode::FeaNoLoads)),
+                "{scene}: a PointForce is a load: {diagnostics:?}"
+            );
+            let fields = shell9_result_fields(outcome);
+            let displacement = shell9_field_data(
+                fields
+                    .get("displacement")
+                    .expect("ElasticResult carries a displacement field"),
+            );
+            let along_force = displacement
+                .chunks_exact(3)
+                .map(|u| -0.6 * u[1] - 0.8 * u[2])
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                along_force > 0.0,
+                "{scene}: the body must move along the force, got {along_force:e}"
             );
         }
     }

@@ -101,3 +101,70 @@ impl SolveBoundary {
         is_zero(self.tip_force) && self.pressures.is_empty() && is_zero(self.body_force(density))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compute_targets::stdlib_inputs::PointMassSpec;
+
+    fn target() -> PointTarget {
+        PointTarget {
+            at: [0.1, 0.01, 0.005],
+            radius: 0.0,
+            span: None,
+        }
+    }
+
+    fn forced(force: [f64; 3]) -> SolveBoundary {
+        SolveBoundary {
+            point_forces: vec![PointForceSpec {
+                target: target(),
+                force,
+            }],
+            ..SolveBoundary::default()
+        }
+    }
+
+    fn massed(gravity: [f64; 3]) -> SolveBoundary {
+        SolveBoundary {
+            point_masses: vec![PointMassSpec {
+                target: target(),
+                mass: 2.0,
+            }],
+            gravity,
+            ..SolveBoundary::default()
+        }
+    }
+
+    /// I6: a point force is a load unless it is zero, and a point mass is one
+    /// only where gravity gives it weight, with or without a uniform density.
+    #[test]
+    fn a_point_force_and_a_weighed_point_mass_are_loads() {
+        let down = [0.0, 0.0, -9.81];
+        for density in [None, Some(7850.0)] {
+            assert!(SolveBoundary::default().applies_no_load(density));
+            assert!(!forced([0.0, 0.0, -75.0]).applies_no_load(density));
+            assert!(forced([0.0; 3]).applies_no_load(density));
+            assert!(!massed(down).applies_no_load(density));
+            assert!(massed([0.0; 3]).applies_no_load(density));
+        }
+    }
+
+    /// Any coordinate kind alone selects the C8 grid: y resolved at the x
+    /// spacing, where the legacy cantilever keeps one element.
+    #[test]
+    fn every_coordinate_kind_alone_selects_the_coordinate_grid() {
+        let dims = [0.04, 0.02, 0.01];
+        let supported = SolveBoundary {
+            point_supports: vec![target()],
+            ..SolveBoundary::default()
+        };
+        for boundary in [supported, forced([0.0, 0.0, -75.0]), massed([0.0; 3])] {
+            assert!(boundary.has_coordinate_kind(), "{boundary:?}");
+            assert_eq!(boundary.synthetic_grid(dims).counts, (24, 12, 6));
+        }
+        let legacy = SolveBoundary::default();
+        assert!(!legacy.has_coordinate_kind());
+        assert_eq!(legacy.synthetic_grid(dims).counts, (24, 1, 6));
+    }
+}

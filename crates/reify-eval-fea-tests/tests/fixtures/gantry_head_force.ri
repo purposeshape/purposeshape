@@ -1,0 +1,54 @@
+// PointForce static fixture (coordinate-target-fea β, BT3): a gantry rail as a
+// cantilever, one head force at mid-span and one at the free end.
+//
+// A solid 1000 × 50 × 50 mm steel box stands in for the gantry tube: the dims
+// overload solves a prismatic box only, and a tube needs a coordinate kind on
+// the body overload's realized mesh (#8258).
+//
+// Euler-Bernoulli, root clamped, tip-side load F at a from the root: the free
+// end deflects F a² (3L − a) / 6EI, so the peak deflections at a = L/2 and
+// a = L are in the ratio
+//   a1² (3L − a1) / (a2² (3L − a2)) = 0.25 · 2.5 / 2 = 0.3125,
+// whatever E, I and F are. The P1 tets are some 12 % too stiff in bending,
+// which cancels in the ratio.
+//
+// The synthetic grid is 120 × 6 × 6 (C8; cubes of 8.333 mm, 17,787 DOFs).
+// `radius` > 0: a force on a single node indents it without bound as the mesh
+// is refined, and that local part does not scale with the beam's bending.
+//
+// Both solves set `deterministic: true`, so no answer depends on an earlier
+// evaluation's warm state, and `ShellForce.Off`, since only the tet path
+// places a force at a coordinate.
+
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure GantryHeadForce {
+    param length : Length = 1000mm
+    param width  : Length = 50mm
+    param height : Length = 50mm
+
+    let beam     = box(length, width, height)
+    let material = Steel_AISI_1045()
+    let root     = FixedSupport(target: face(beam, "root"))
+    let weight   = vec3(0N, 0N, -75N)
+    let options  = ElasticOptions(deterministic: true, shell_force: ShellForce.Off)
+
+    let head_mid = PointForce(
+        at: point3(length / 2, width / 2, height / 2), force: weight, radius: 10mm
+    )
+    let head_end = PointForce(
+        at: point3(length, width / 2, height / 2), force: weight, radius: 10mm
+    )
+
+    let mid = solve_elastic_static(material, length, width, height, [head_mid], [root], options)
+    let end = solve_elastic_static(material, length, width, height, [head_end], [root], options)
+
+    let deflection_mid = max(mid.displacement)
+    let deflection_end = max(end.displacement)
+    let ratio          = deflection_mid / deflection_end
+    let mid_converged  = mid.converged
+    let end_converged  = end.converged
+}
