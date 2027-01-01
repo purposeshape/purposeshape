@@ -1274,6 +1274,11 @@ scripts/setup-dev.sh                          tests/infra/test_main_gate_worktre
 scripts/setup-dev.sh                          tests/infra/test_canon_interactive.sh
 scripts/install-canon-trampoline.sh           tests/infra/test_canon_interactive.sh
 
+# Task 9248: the gui vitest runner's invocation contract is pinned by a .py suite
+# behind a thin .sh wrapper.
+scripts/gui-vitest-run.sh    tests/infra/test_gui_vitest_run.sh
+tests/infra/test_gui_vitest_run.py    tests/infra/test_gui_vitest_run.sh
+
 # Task 7044 (Gap 3): task 7630's GUI vitest worker->host RPC-hardening runner.
 # scripts/gui-vitest-run.sh routes to the full --scope all gate through the
 # Python planner's --print-gates (its gui node-lane emitters declare it; S18 κ
