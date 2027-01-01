@@ -26,13 +26,14 @@
 //!     for each key in `keyed_members` declaration order.
 //!
 //! Anything else (non-iterable, undef count, multi-hop indirection) emits
-//! zero decls at compile time. A set-typed collection also emits zero decls,
-//! plus one `ForallBlockOverSetNeedsNewEngine` error: this engine does not
-//! elaborate a block over a set yet. A collection sub whose count is not yet
-//! known is `Deferred`: its per-element body is captured as a
-//! `CompiledForallTemplate` on `TopologyTemplate.forall_templates`, and
-//! `Engine::edit_param`'s collection-count phase (reify-eval
-//! `engine_edit.rs`) re-elaborates it whenever the count becomes known.
+//! zero decls at compile time. A range this engine does not elaborate yet (an
+//! `UnevaluatedRange`: a set, or a list value such as a `let`, a `param` or a
+//! call's result) also emits zero decls, plus one error naming the block. A
+//! collection sub whose count is not yet known is `Deferred`: its per-element
+//! body is captured as a `CompiledForallTemplate` on
+//! `TopologyTemplate.forall_templates`, and `Engine::edit_param`'s
+//! collection-count phase (reify-eval `engine_edit.rs`) re-elaborates it
+//! whenever the count becomes known.
 //!
 //! Captured for runtime re-elaboration: `Constraint` bodies without a
 //! where-clause, and `Connect` bodies whose endpoints parse as a `PortPath`
@@ -71,8 +72,9 @@
 //! through `ForallDiagnosticSink`, which reports each distinct diagnostic once
 //! per declaration and only ever filters — so the zero-diagnostic guarantees
 //! above are unaffected. The window covers those loops and nothing else: the
-//! non-iterable-collection error, the over-set error and the deferred-path info
-//! diagnostics are emitted before it opens, each already exactly once.
+//! non-iterable-collection error, the unevaluated-range error and the
+//! deferred-path info diagnostics are emitted before it opens, each already
+//! exactly once.
 
 use std::collections::HashMap;
 
@@ -108,26 +110,75 @@ fn not_re_elaborated_info(construct: &str, emits: &str) -> Diagnostic {
     ))
 }
 
-/// The error for a `forall` block over a set, which this engine does not
+/// What a `forall` block ranges over when this engine does not elaborate it
+/// per element yet.
+#[derive(Clone, Copy)]
+pub(crate) enum UnevaluatedRange {
+    /// A set.
+    Set,
+    /// A list neither written in the block nor a list `sub` of the structure:
+    /// a `let`, a `param`, a call's result.
+    ListValue,
+}
+
+/// How a report codes and names an [`UnevaluatedRange`].
+struct RangeWording {
+    code: DiagnosticCode,
+    /// The range, where the report says what the block ranges over.
+    range: &'static str,
+    /// The range, where the report says what the engine does not evaluate.
+    unevaluated: &'static str,
+    /// The collection's place in the expression form the report offers.
+    placeholder: &'static str,
+}
+
+impl UnevaluatedRange {
+    fn wording(self) -> RangeWording {
+        match self {
+            Self::Set => RangeWording {
+                code: DiagnosticCode::ForallBlockOverSetNeedsNewEngine,
+                range: "a set",
+                unevaluated: "a set",
+                placeholder: "<set>",
+            },
+            Self::ListValue => RangeWording {
+                code: DiagnosticCode::ForallBlockOverListValueNeedsNewEngine,
+                range: "a list that is neither written in the block nor a list `sub` of the \
+                        structure",
+                unevaluated: "such a list",
+                placeholder: "<list>",
+            },
+        }
+    }
+}
+
+/// The error for a `forall` block over a `range` this engine does not
 /// elaborate per element yet. `consequence` says what the block loses;
 /// `meanwhile`, when given, names a form this engine does evaluate.
-fn over_set_not_evaluated(
+fn block_not_evaluated(
+    range: UnevaluatedRange,
     variable: &str,
     entity_name: &str,
     span: reify_core::SourceSpan,
     consequence: &str,
     meanwhile: Option<String>,
 ) -> Diagnostic {
+    let RangeWording {
+        code,
+        range,
+        unevaluated,
+        ..
+    } = range.wording();
     let base = format!(
-        "`forall {variable}` in `{entity_name}` ranges over a set, and this engine does not \
-         evaluate a `forall` block over a set yet, so {consequence}"
+        "`forall {variable}` in `{entity_name}` ranges over {range}, and this engine does not \
+         evaluate a `forall` block over {unevaluated} yet, so {consequence}"
     );
     let message = match meanwhile {
         Some(form) => format!("{base}; write it as {form}, which this engine does evaluate"),
         None => base,
     };
     Diagnostic::error(message)
-        .with_code(DiagnosticCode::ForallBlockOverSetNeedsNewEngine)
+        .with_code(code)
         .with_label(DiagnosticLabel::new(
             span,
             "not evaluated by this engine yet",
@@ -142,17 +193,18 @@ fn over_set_not_evaluated(
 ///   * `Deferred { count_cell, sub_name }` — count is not yet known (PRD
 ///     criterion 7 second-half); capture a runtime template and emit zero
 ///     compile-time decls.
-///   * `OverSet` — a set-typed collection: emit zero decls and report the block.
+///   * `NotElaborated(range)` — a range this engine does not elaborate yet:
+///     emit zero decls and report the block.
 ///   * `Skip` — non-iterable / type error (diagnostic already emitted, or
-///     anti-cascade), or a list whose count is not known: emit zero decls.
+///     anti-cascade), or a collection sub with no count: emit zero decls.
 pub(crate) enum ResolveForallOutcome {
     Resolved(Vec<reify_ast::Expr>),
     Deferred {
         count_cell: ValueCellId,
         sub_name: String,
     },
-    /// A set-typed collection, which this engine does not elaborate per element.
-    OverSet,
+    /// A range this engine does not elaborate per element.
+    NotElaborated(UnevaluatedRange),
     Skip,
 }
 
@@ -175,14 +227,12 @@ pub(crate) enum ResolveForallOutcome {
 ///   * The collection is an `Ident` for a collection sub whose count cell
 ///     is missing or non-literal (PRD criterion 7's silent-skip half — defers
 ///     re-elaboration to future SchemaNode work).
-///   * The collection is some other expression that type-checks to
-///     `Type::List(_)` (a List value whose count isn't statically known —
-///     same defer case).
 ///   * The collection's compiled type is `Type::Error` (anti-cascade — the
 ///     upstream error has already been emitted by `compile_expr`).
 ///
-/// Returns `OverSet` (the caller reports the block) when the collection's
-/// compiled type is `Type::Set(_)`.
+/// Returns `NotElaborated` (the caller reports the block) when the collection
+/// is any other expression whose compiled type is `Type::Set(_)` or
+/// `Type::List(_)`.
 ///
 /// Emits a diagnostic and returns `None` when:
 ///   * The collection's compiled type is anything else (Int, Bool, Scalar,
@@ -307,9 +357,8 @@ fn resolve_forall_elements(
                 );
             }
             // Ident doesn't refer to a collection sub — fall through to the
-            // type-check path below so a List<T>-typed param defers silently,
-            // a set is reported, and a non-collection ident emits a
-            // non-iterable diagnostic.
+            // type-check path below so a list value or a set is reported, and
+            // a non-collection ident emits a non-iterable diagnostic.
             classify_unresolved_collection(collection, scope, diagnostics)
         }
         _ => classify_unresolved_collection(collection, scope, diagnostics),
@@ -320,10 +369,8 @@ fn resolve_forall_elements(
 ///
 /// Called from `resolve_forall_elements` for the Ident-but-not-collection-sub
 /// and the catch-all branches:
-///   * `Set<_>` — `OverSet`, pushing nothing; the caller reports the block.
-///   * `List<_>` whose count isn't statically known — `Skip`, silently;
-///     re-elaboration on count change is future SchemaNode work (PRD
-///     criterion 7).
+///   * `Set<_>` and `List<_>` — `NotElaborated`, pushing nothing; the caller
+///     reports the block.
 ///   * `Type::Error` — `Skip` with no new diagnostic (anti-cascade: the
 ///     upstream error already surfaces the root cause).
 ///   * anything else — `Skip` after a `cannot iterate over non-collection
@@ -337,8 +384,8 @@ fn classify_unresolved_collection(
     match &compiled.result_type {
         // Upstream error already emitted; do not pile on.
         Type::Error => ResolveForallOutcome::Skip,
-        Type::Set(_) => ResolveForallOutcome::OverSet,
-        Type::List(_) => ResolveForallOutcome::Skip,
+        Type::Set(_) => ResolveForallOutcome::NotElaborated(UnevaluatedRange::Set),
+        Type::List(_) => ResolveForallOutcome::NotElaborated(UnevaluatedRange::ListValue),
         ty => {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -486,8 +533,8 @@ pub(crate) fn elaborate_forall_constraint(
 
     // Resolve the collection expression. The shared helper now distinguishes
     // four shapes: Resolved (iterate elements), Deferred (capture runtime
-    // template), OverSet (report the block), and Skip (non-iterable / silent
-    // skip).
+    // template), NotElaborated (report the block), and Skip (non-iterable /
+    // silent skip).
     let outcome = resolve_forall_elements(
         &decl.collection,
         sub_components,
@@ -571,9 +618,12 @@ pub(crate) fn elaborate_forall_constraint(
             }
             return;
         }
-        ResolveForallOutcome::OverSet => {
+        ResolveForallOutcome::NotElaborated(range) => {
             let variable = &decl.variable;
-            let expression_form = format!("`constraint forall {variable} in <set>: <condition>`");
+            let expression_form = format!(
+                "`constraint forall {variable} in {}: <condition>`",
+                range.wording().placeholder
+            );
             // The expression form does not evaluate an instantiation (it reads
             // `Def(...)` as an unresolved function, so indeterminate), so for an
             // instantiation body the hint names the def whose conditions to
@@ -586,7 +636,8 @@ pub(crate) fn elaborate_forall_constraint(
                     ci.name
                 ),
             };
-            diagnostics.push(over_set_not_evaluated(
+            diagnostics.push(block_not_evaluated(
+                range,
                 variable,
                 entity_name,
                 decl.span,
@@ -767,8 +818,8 @@ pub(crate) fn elaborate_forall_connect(
 
     // Resolve the collection expression via the shared helper. See
     // `resolve_forall_elements` for the four-case semantics: Resolved,
-    // Deferred (task 2629 — capture runtime template), OverSet (report the
-    // block), and Skip.
+    // Deferred (task 2629 — capture runtime template), NotElaborated (report
+    // the block), and Skip.
     let outcome = resolve_forall_elements(
         &decl.collection,
         sub_components,
@@ -808,8 +859,9 @@ pub(crate) fn elaborate_forall_connect(
             }
             return;
         }
-        ResolveForallOutcome::OverSet => {
-            diagnostics.push(over_set_not_evaluated(
+        ResolveForallOutcome::NotElaborated(range) => {
+            diagnostics.push(block_not_evaluated(
+                range,
                 &decl.variable,
                 entity_name,
                 decl.span,
