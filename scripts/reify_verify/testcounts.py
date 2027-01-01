@@ -25,10 +25,10 @@ run_all step's event file only when the run keeps no journal, since a
 journal gives each step a fresh one), clears the shared JUnit report before a
 nextest pass, records each counted step's reading, and attest writes the
 summed counts, or, when any count is unknown, nothing and one line naming the
-step and why. The tests a pass left out count as unknown only when it left
-some out: with every program built, its report is the whole selection, whatever
-became of the session's. Nothing it does raises or changes a status: a counted step it
-has no reader for is an Unknown too.
+step and why. Missing session counts make a pass unknown only when it left a
+program out: with every program built, its report is the whole selection.
+Nothing the tally does raises or changes a status: a counted step it has no
+reader for is an Unknown too.
 
 Why each counts as it does: docs/notes/verify-pipeline-design.md, "Test-count
 attestation".
