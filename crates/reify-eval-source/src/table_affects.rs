@@ -107,6 +107,15 @@ impl TableAffects {
             .map(|held| &held.reach)
     }
 
+    /// What `source` reaches directly one level below, nothing where the
+    /// table does not hold it.
+    pub fn directly_of(&self, source: &Source) -> &[BelowDirectly] {
+        self.sources
+            .iter()
+            .find(|held| &held.source == source)
+            .map_or(&[], |held| held.directly.as_slice())
+    }
+
     /// The sources that can affect the guard numbered `index`.
     pub fn guard(&self, index: u64) -> Option<&[Source]> {
         self.guards
@@ -383,7 +392,37 @@ pub struct UnknownsRead {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourceAffects {
     pub source: Source,
+    /// What it can affect, by any route.
     pub reach: Reach,
+    /// Each instance one level below the table's instance that it reaches
+    /// directly, each once, in table order: what its value comes into
+    /// without passing through another unknown some solve decides
+    /// (specification 1, "Reads directly"; [`crate::reached_directly`],
+    /// introduced by #13160). A definition's table only.
+    pub directly: Vec<BelowDirectly>,
+}
+
+/// An instance one level below, and how a source reaches it directly.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BelowDirectly {
+    /// The typed steps below the table's instance, as
+    /// [`BelowReach::steps`] names it.
+    pub steps: Vec<PathStep>,
+    pub reached: ReachedDirectly,
+}
+
+/// How a source reaches an instance below directly.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ReachedDirectly {
+    /// It decides whether the instance exists, or what it is given in a way
+    /// the pass cannot tell.
+    Whole,
+    /// Its value comes in by these, never none, each named as a source of
+    /// that instance's tables and in the order of [`Source`]: a parameter
+    /// it is given ([`Source::Member`]), a path handed into it
+    /// ([`Source::Handed`]), or a name of the table's instance that the
+    /// braces written for it read ([`Source::Writer`]).
+    Inputs(Vec<Source>),
 }
 
 /// Where a value can come into the table's instance that the source does
