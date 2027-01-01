@@ -51,6 +51,7 @@ mod port_scenarios;
 mod problem_scenarios;
 mod rank_scenarios;
 mod ranks_check;
+mod reads_directly_scenarios;
 mod ready;
 mod reference_scenarios;
 mod relation_check;
