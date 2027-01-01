@@ -13,7 +13,7 @@ resolve_scope drops git's stderr.
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from fnmatch import fnmatchcase
@@ -33,10 +33,6 @@ GUI_EVENT_CHANNELS = "docs/gui-event-channels.md"
 # SPEC_COUPLED_PATHS (imported above, defined once beside the seeds) are inert
 # docs that compiled tests read, so an edit runs Rust and the gui.
 # docs/prds/verify-scope-contract.md §3, "Spec-coupled paths".
-RENAME_SOURCE = re.compile(
-    r"tests/prd-gate/fixtures/.*\.ri|docs/gui-event-channels\.md"
-    r"|docs/reify-language-spec\.(?:md|tombstones)"
-)
 TASK_DIR = ".task/"
 FIXTURES_DIR = "tests/prd-gate/fixtures/"
 FIXTURE_GLOB = "tests/prd-gate/fixtures/*.ri"
@@ -169,6 +165,11 @@ class ScopeDecision:
                 f"branch delta ({self!r})"
             )
 
+    @property
+    def touched_paths(self) -> tuple[str, ...]:
+        """Every path the diff adds, edits or removes: a rename is a removal plus an addition."""
+        return (*self.changed_paths, *self.rename_sources)
+
     @classmethod
     def wide(cls, resolved: ResolvedScope, widened: Widening | None) -> "ScopeDecision":
         """Every check family on, no paths: a requested scope all, or a request `widened` to it."""
@@ -218,7 +219,8 @@ class ScopeDecision:
 
 @dataclass(frozen=True)
 class ChangedSet:
-    """The primary diff's paths (minus .task/) and the rename sources the classifier reads."""
+    """The primary diff's paths, a rename's destination among them, and every rename's source; neither
+    holds a .task/ path."""
 
     files: tuple[str, ...]
     rename_sources: tuple[str, ...]
@@ -256,11 +258,14 @@ def gather_changed(
     )
     if renames.returncode != 0:
         return _fail_wide(mode, "rename-source diff", renames)
-    files = tuple(path for path in primary.lines if not path.startswith(TASK_DIR))
-    sources = tuple(
-        source for source in map(_second_field, renames.lines) if RENAME_SOURCE.fullmatch(source)
+    return ChangedSet(
+        files=_outside_task_dir(primary.lines),
+        rename_sources=_outside_task_dir(map(_second_field, renames.lines)),
     )
-    return ChangedSet(files, sources)
+
+
+def _outside_task_dir(paths: Iterable[str]) -> tuple[str, ...]:
+    return tuple(path for path in paths if not path.startswith(TASK_DIR))
 
 
 def _fail_wide(mode: Scope, what: str, found: CallResult) -> GatherFailure:
