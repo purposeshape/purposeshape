@@ -25,6 +25,8 @@
 //!     replacement is `IndexAccess { object: Ident(name), index: StringLiteral(key) }`
 //!     for each key in `keyed_members` declaration order.
 //!
+//! A sub may be written `self.<name>` as well as `<name>` (spec §8.6).
+//!
 //! Anything else (non-iterable, undef count, multi-hop indirection) emits
 //! zero decls at compile time. A range this engine does not elaborate yet (an
 //! `UnevaluatedRange`: a set, or a list value such as a `let`, a `param` or a
@@ -223,6 +225,9 @@ pub(crate) enum ResolveForallOutcome {
 ///     `keyed_members` declaration order. Always `Resolved` at compile time
 ///     because keyed member sets are author-assigned and static.
 ///
+/// A sub's name may be written `self.<name>` in every case here; the elements
+/// name it bare.
+///
 /// Returns `None` (caller emits zero decls) when:
 ///   * The collection is an `Ident` for a collection sub whose count cell
 ///     is missing or non-literal (PRD criterion 7's silent-skip half — defers
@@ -249,126 +254,139 @@ fn resolve_forall_elements(
     scope: &CompilationScope,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> ResolveForallOutcome {
-    use reify_ast::{Expr, ExprKind};
+    if let reify_ast::ExprKind::ListLiteral(items) = &collection.kind {
+        return ResolveForallOutcome::Resolved(items.clone());
+    }
+    own_member_name(collection)
+        .and_then(|name| {
+            sub_collection_elements(name, collection.span, sub_components, value_cells)
+        })
+        // No sub of the structure is named, so the range's type decides: a list
+        // value or a set is reported, and a non-collection emits a
+        // non-iterable diagnostic.
+        .unwrap_or_else(|| classify_unresolved_collection(collection, scope, diagnostics))
+}
+
+/// The member of the enclosing structure that `collection` names, written
+/// `<name>` or `self.<name>` (spec §8.6), or `None` for any other expression.
+fn own_member_name(collection: &reify_ast::Expr) -> Option<&str> {
+    use reify_ast::ExprKind;
 
     match &collection.kind {
-        ExprKind::ListLiteral(items) => ResolveForallOutcome::Resolved(items.clone()),
-        ExprKind::Ident(name) => {
-            // Try to resolve as a collection sub first.
-            if let Some(sub) = sub_components
-                .iter()
-                .find(|s| s.name == *name && s.is_collection)
-            {
-                let count_opt = sub
-                    .count_cell
-                    .as_ref()
-                    .and_then(|count_id| resolve_count_cell_literal(value_cells, count_id));
-                if let Some(count) = count_opt {
-                    let coll_span = collection.span;
-                    // PRD criterion 6 — count-cell-zero path: when `count == 0`,
-                    // `(0..0).map(...).collect()` produces an empty Vec — the
-                    // caller iterates zero times and emits no decls.
-                    return ResolveForallOutcome::Resolved(
-                        (0..count)
-                            .map(|i| Expr {
-                                kind: ExprKind::IndexAccess {
-                                    object: Box::new(Expr {
-                                        kind: ExprKind::Ident(name.clone()),
-                                        span: coll_span,
-                                    }),
-                                    index: Box::new(Expr {
-                                        kind: ExprKind::NumberLiteral {
-                                            value: i as f64,
-                                            is_real: false,
-                                        },
-                                        span: coll_span,
-                                    }),
-                                },
-                                span: coll_span,
-                            })
-                            .collect(),
-                    );
-                }
-                // PRD criterion 7 second-half: count cell exists but is not
-                // statically resolvable. Defer to runtime; capture a template
-                // and emit zero compile-time decls.
-                if let Some(count_cell) = sub.count_cell.as_ref() {
-                    return ResolveForallOutcome::Deferred {
-                        count_cell: count_cell.clone(),
-                        sub_name: name.clone(),
-                    };
-                }
-                // Collection sub without a count cell at all — silent skip.
-                return ResolveForallOutcome::Skip;
-            }
-            // Keyed sub branch: detect by non-empty `keyed_members` (not
-            // `is_collection`, which is false for Keyed<T> subs). Placed before
-            // `classify_unresolved_collection` so keyed subs never emit a
-            // spurious "cannot iterate over non-collection type" diagnostic.
-            //
-            // Keyed member sets are author-assigned and static (PRD §6 — no
-            // runtime re-keying), so this is always `Resolved` at compile
-            // time; no Deferred/CompiledForallTemplate path is needed.
-            //
-            // Per-element AST mirrors the positional branch's
-            // `IndexAccess { Ident(name), NumberLiteral(i) }` — swapping
-            // `NumberLiteral(i)` for `StringLiteral(key.0)`. The bound-var
-            // substitution `v → vents["intake"]` then passes through γ's
-            // keyed-access lowering (expr.rs) transparently.
-            //
-            // Detection convention mirrors `entity.rs` ~lines 1679/1706 where
-            // keyed subs are similarly identified by `!keyed_members.is_empty()`.
-            //
-            // Edge-case note — empty keyed subs: a `Keyed<T>` sub with zero
-            // member declarations has `keyed_members.is_empty() == true`, so
-            // this branch does NOT match, and control falls through to
-            // `classify_unresolved_collection` which emits a "cannot iterate"
-            // diagnostic. This is asymmetric with the positional count==0 path
-            // (which resolves to an empty Vec and emits zero decls). The parser
-            // currently rejects empty keyed member blocks syntactically
-            // (`Keyed<T> { }` with no `"key" => { ... }` entries is a parse
-            // error), making this edge-case structurally unreachable. If that
-            // invariant is ever relaxed, switch to type-based detection (e.g.
-            // inspect the sub's declared type for a `Keyed<_>` shape) so that
-            // `forall v in empty_keyed: ...` resolves to zero constraints
-            // rather than a non-iterable diagnostic.
-            if let Some(sub) = sub_components
-                .iter()
-                .find(|s| s.name == *name && !s.keyed_members.is_empty())
-            {
-                let coll_span = collection.span;
-                return ResolveForallOutcome::Resolved(
-                    sub.keyed_members
-                        .iter()
-                        .map(|key| Expr {
-                            kind: ExprKind::IndexAccess {
-                                object: Box::new(Expr {
-                                    kind: ExprKind::Ident(name.clone()),
-                                    span: coll_span,
-                                }),
-                                index: Box::new(Expr {
-                                    kind: ExprKind::StringLiteral(key.0.clone()),
-                                    span: coll_span,
-                                }),
-                            },
-                            span: coll_span,
-                        })
-                        .collect(),
-                );
-            }
-            // Ident doesn't refer to a collection sub — fall through to the
-            // type-check path below so a list value or a set is reported, and
-            // a non-collection ident emits a non-iterable diagnostic.
-            classify_unresolved_collection(collection, scope, diagnostics)
+        ExprKind::Ident(name) => Some(name),
+        ExprKind::MemberAccess { object, member } => {
+            let of_self = matches!(&object.kind, ExprKind::Ident(root) if root == "self");
+            of_self.then_some(member.as_str())
         }
-        _ => classify_unresolved_collection(collection, scope, diagnostics),
+        _ => None,
     }
+}
+
+/// Resolve a `forall` over the structure's collection or keyed sub `name`, or
+/// `None` when it has no such sub. Every element is
+/// `IndexAccess { Ident(name), <index or key> }`, spanned at `coll_span`.
+fn sub_collection_elements(
+    name: &str,
+    coll_span: reify_core::SourceSpan,
+    sub_components: &[SubComponentDecl],
+    value_cells: &[ValueCellDecl],
+) -> Option<ResolveForallOutcome> {
+    use reify_ast::{Expr, ExprKind};
+
+    let element = |index: ExprKind| Expr {
+        kind: ExprKind::IndexAccess {
+            object: Box::new(Expr {
+                kind: ExprKind::Ident(name.to_string()),
+                span: coll_span,
+            }),
+            index: Box::new(Expr {
+                kind: index,
+                span: coll_span,
+            }),
+        },
+        span: coll_span,
+    };
+
+    if let Some(sub) = sub_components
+        .iter()
+        .find(|s| s.name == name && s.is_collection)
+    {
+        // A collection sub without a count cell at all — silent skip.
+        let Some(count_cell) = sub.count_cell.as_ref() else {
+            return Some(ResolveForallOutcome::Skip);
+        };
+        return Some(match resolve_count_cell_literal(value_cells, count_cell) {
+            // PRD criterion 6 — count-cell-zero path: when `count == 0`,
+            // `(0..0).map(...).collect()` produces an empty Vec — the caller
+            // iterates zero times and emits no decls.
+            Some(count) => ResolveForallOutcome::Resolved(
+                (0..count)
+                    .map(|i| {
+                        element(ExprKind::NumberLiteral {
+                            value: i as f64,
+                            is_real: false,
+                        })
+                    })
+                    .collect(),
+            ),
+            // PRD criterion 7 second-half: count cell exists but is not
+            // statically resolvable. Defer to runtime; capture a template and
+            // emit zero compile-time decls.
+            None => ResolveForallOutcome::Deferred {
+                count_cell: count_cell.clone(),
+                sub_name: name.to_string(),
+            },
+        });
+    }
+
+    // Keyed sub branch: detect by non-empty `keyed_members` (not
+    // `is_collection`, which is false for Keyed<T> subs). Placed before
+    // `classify_unresolved_collection` so keyed subs never emit a
+    // spurious "cannot iterate over non-collection type" diagnostic.
+    //
+    // Keyed member sets are author-assigned and static (PRD §6 — no
+    // runtime re-keying), so this is always `Resolved` at compile
+    // time; no Deferred/CompiledForallTemplate path is needed.
+    //
+    // Per-element AST mirrors the positional branch's
+    // `IndexAccess { Ident(name), NumberLiteral(i) }` — swapping
+    // `NumberLiteral(i)` for `StringLiteral(key.0)`. The bound-var
+    // substitution `v → vents["intake"]` then passes through γ's
+    // keyed-access lowering (expr.rs) transparently.
+    //
+    // Detection convention mirrors `entity.rs` ~lines 1679/1706 where
+    // keyed subs are similarly identified by `!keyed_members.is_empty()`.
+    //
+    // Edge-case note — empty keyed subs: a `Keyed<T>` sub with zero
+    // member declarations has `keyed_members.is_empty() == true`, so
+    // this branch does NOT match, and control falls through to
+    // `classify_unresolved_collection` which emits a "cannot iterate"
+    // diagnostic. This is asymmetric with the positional count==0 path
+    // (which resolves to an empty Vec and emits zero decls). The parser
+    // currently rejects empty keyed member blocks syntactically
+    // (`Keyed<T> { }` with no `"key" => { ... }` entries is a parse
+    // error), making this edge-case structurally unreachable. If that
+    // invariant is ever relaxed, switch to type-based detection (e.g.
+    // inspect the sub's declared type for a `Keyed<_>` shape) so that
+    // `forall v in empty_keyed: ...` resolves to zero constraints
+    // rather than a non-iterable diagnostic.
+    sub_components
+        .iter()
+        .find(|s| s.name == name && !s.keyed_members.is_empty())
+        .map(|sub| {
+            ResolveForallOutcome::Resolved(
+                sub.keyed_members
+                    .iter()
+                    .map(|key| element(ExprKind::StringLiteral(key.0.clone())))
+                    .collect(),
+            )
+        })
 }
 
 /// Classify a non-statically-resolvable collection expression by its type.
 ///
-/// Called from `resolve_forall_elements` for the Ident-but-not-collection-sub
-/// and the catch-all branches:
+/// Called from `resolve_forall_elements` for a collection that is neither a
+/// list literal nor a sub of the structure:
 ///   * `Set<_>` and `List<_>` — `NotElaborated`, pushing nothing; the caller
 ///     reports the block.
 ///   * `Type::Error` — `Skip` with no new diagnostic (anti-cascade: the
