@@ -1176,17 +1176,160 @@ fn infer_mul_div_result_scalar_div_vector_is_none() {
     );
 }
 
+/// A `Matrix<M,N,Q>` scales its quantity and keeps its shape, on either side
+/// of `*` and as the numerator of `/` only.
 #[test]
-fn infer_mul_div_result_matrix_operand_is_none_both_orders() {
-    let m = Type::matrix(2, 2, Type::length());
+fn infer_mul_div_result_matrix_scales_by_a_scalar() {
+    let lengths = Type::matrix(2, 3, Type::length());
+    let scalar = |dimension| Type::Scalar { dimension };
+    let time = scalar(DimensionVector::TIME);
+    let velocity = scalar(DimensionVector::LENGTH.div(&DimensionVector::TIME));
+
+    let accepted = [
+        (BinOp::Mul, &lengths, &Type::Int, Type::length()),
+        (BinOp::Mul, &Type::Int, &lengths, Type::length()),
+        (
+            BinOp::Mul,
+            &lengths,
+            &Type::length(),
+            scalar(DimensionVector::AREA),
+        ),
+        (BinOp::Div, &lengths, &time, velocity),
+    ];
+    for (op, left, right, quantity) in accepted {
+        assert_eq!(
+            infer_mul_div_result(op, left, right),
+            Ok(Type::matrix(2, 3, quantity)),
+            "{op:?}({left}, {right})"
+        );
+    }
     assert_eq!(
-        infer_mul_div_result(BinOp::Mul, &m, &Type::Int),
+        infer_mul_div_result(BinOp::Div, &Type::Int, &lengths),
         Err(MulDivRefusal::OperandKinds)
     );
-    assert_eq!(
-        infer_mul_div_result(BinOp::Mul, &Type::Int, &m),
-        Err(MulDivRefusal::OperandKinds)
-    );
+}
+
+fn vector(n: usize, quantity: Type) -> Type {
+    Type::Vector {
+        n,
+        quantity: Box::new(quantity),
+    }
+}
+
+/// A matrix product has the rows of its left operand and the columns of its
+/// right one, and multiplies quantities. Two `Tensor`s give a `Tensor`; a
+/// `Matrix` operand gives a `Matrix`. An extent of 0 is one the compiler could
+/// not see: it never refuses, and it is 0 in the result.
+#[test]
+fn infer_mul_div_result_matrix_products_have_exact_types() {
+    let real = Type::dimensionless_scalar;
+    let area = || Type::Scalar {
+        dimension: DimensionVector::AREA,
+    };
+    let tensor = |n, q| Type::tensor(2, n, q);
+    let matrix = Type::matrix;
+    let rows = [
+        // Matrix × vector
+        (tensor(2, real()), vector(2, real()), vector(2, real())),
+        (matrix(2, 3, real()), vector(3, real()), vector(2, real())),
+        (
+            matrix(2, 3, real()),
+            Type::tensor(1, 3, real()),
+            vector(2, real()),
+        ),
+        (
+            matrix(2, 3, Type::length()),
+            vector(3, Type::length()),
+            vector(2, area()),
+        ),
+        // Matrix × matrix
+        (tensor(3, real()), tensor(3, real()), tensor(3, real())),
+        (
+            matrix(2, 3, real()),
+            matrix(3, 4, real()),
+            matrix(2, 4, real()),
+        ),
+        (
+            tensor(3, real()),
+            matrix(3, 2, real()),
+            matrix(3, 2, real()),
+        ),
+        (
+            matrix(2, 3, real()),
+            matrix(3, 2, real()),
+            matrix(2, 2, real()),
+        ),
+        (
+            tensor(3, Type::length()),
+            tensor(3, Type::length()),
+            tensor(3, area()),
+        ),
+        // Unseen extents
+        (tensor(0, real()), vector(3, real()), vector(0, real())),
+        (matrix(2, 3, real()), vector(0, real()), vector(2, real())),
+        (matrix(2, 3, real()), tensor(0, real()), tensor(0, real())),
+        (tensor(0, real()), tensor(3, real()), tensor(0, real())),
+    ];
+    for (left, right, product) in rows {
+        assert_eq!(
+            infer_mul_div_result(BinOp::Mul, &left, &right),
+            Ok(product),
+            "{left} * {right}"
+        );
+    }
+}
+
+/// Inner extents that are both known and differ are refused with the counts.
+#[test]
+fn infer_mul_div_result_refuses_disagreeing_inner_dimensions() {
+    let real = Type::dimensionless_scalar;
+    let rows = [
+        (Type::tensor(2, 2, real()), Type::vec3(real()), 2, 3),
+        (Type::matrix(2, 3, real()), Type::matrix(2, 3, real()), 3, 2),
+    ];
+    for (left, right, left_cols, right_rows) in rows {
+        let refusal = MulDivRefusal::InnerDimensions {
+            left_cols,
+            right_rows,
+        };
+        let inferred = infer_mul_div_result(BinOp::Mul, &left, &right);
+        assert_eq!(inferred, Err(refusal), "{left} * {right}");
+        assert_eq!(
+            mul_div_result_or_placeholder(inferred, &left, &right),
+            Type::Error,
+            "{left} * {right}"
+        );
+    }
+}
+
+/// Only a rank-2 left operand multiplies a vector or a matrix, and no matrix
+/// product has a quotient.
+#[test]
+fn infer_mul_div_result_refuses_pairings_that_are_not_matrix_products() {
+    let real = Type::dimensionless_scalar;
+    let square = || Type::tensor(2, 3, real());
+    let refused = [
+        (BinOp::Mul, Type::vec3(real()), square()),
+        (BinOp::Mul, Type::vec3(real()), Type::matrix(3, 3, real())),
+        (BinOp::Mul, square(), Type::point3(real())),
+        (BinOp::Mul, square(), Type::Direction),
+        (BinOp::Mul, Type::tensor(1, 3, real()), Type::vec3(real())),
+        (BinOp::Mul, Type::tensor(3, 3, real()), Type::vec3(real())),
+        (BinOp::Div, square(), Type::vec3(real())),
+        (BinOp::Div, square(), square()),
+        (
+            BinOp::Div,
+            Type::matrix(2, 3, real()),
+            Type::matrix(3, 2, real()),
+        ),
+    ];
+    for (op, left, right) in refused {
+        assert_eq!(
+            infer_mul_div_result(op, &left, &right),
+            Err(MulDivRefusal::OperandKinds),
+            "{op:?}({left}, {right})"
+        );
+    }
 }
 
 #[test]
@@ -1290,6 +1433,21 @@ fn infer_mul_div_result_vector_of_scalar_param_times_length_is_compound() {
         infer_mul_div_result(BinOp::Mul, &v, &Type::length()),
         Err(MulDivRefusal::CompoundDimensionParam)
     );
+}
+
+/// A matrix product over `Scalar<Q>` cells needs Q² cells.
+#[test]
+fn infer_mul_div_result_matrix_products_of_scalar_param_are_compound() {
+    let q = || Type::ScalarParam("Q".to_string());
+    let square = || Type::tensor(2, 3, q());
+    for right in [Type::vec3(q()), square()] {
+        assert_eq!(
+            infer_mul_div_result(BinOp::Mul, &square(), &right),
+            Err(MulDivRefusal::CompoundDimensionParam),
+            "{} * {right}",
+            square()
+        );
+    }
 }
 
 /// `ScalarParam(Q) * Int` preserves `Q` (Int carries no dimension) — pins
@@ -1665,7 +1823,13 @@ fn infer_mul_div_result_refuses_an_overflowing_combined_dimension() {
         (BinOp::Div, ca.clone(), cb_neg),
         (BinOp::Mul, ca.clone(), b.clone()),
         (BinOp::Mul, b.clone(), ca),
-        (BinOp::Mul, Type::vec3(a), b),
+        (BinOp::Mul, Type::vec3(a.clone()), b.clone()),
+        (
+            BinOp::Mul,
+            Type::tensor(2, 3, a.clone()),
+            Type::vec3(b.clone()),
+        ),
+        (BinOp::Mul, Type::tensor(2, 3, a), Type::tensor(2, 3, b)),
     ];
     for (op, left, right) in rows {
         assert_eq!(

@@ -69,6 +69,14 @@ structure def MathBoundary {
     let zc      = conjugate(complex(3.0m, 4.0m))
     let zmag    = complex_magnitude(complex(3.0m, 4.0m))
     let zph     = phase(complex(1.0m, 1.0m))
+
+    let square   = matrix([[1.0, 2.0], [3.0, 4.0]])
+    let wide     = matrix([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    let sq_vec   = square * vec2(1.0, 1.0)
+    let sq_sq    = square * square
+    let mm_vec   = matrix([[1.0mm, 2.0mm], [3.0mm, 4.0mm]]) * vec2(1.0mm, 1.0mm)
+    let wide_vec = wide * vec3(1.0, 1.0, 1.0)
+    let tall_vec = transpose(wide) * vec2(1.0, 1.0)
 }
 "#;
 
@@ -340,22 +348,15 @@ fn inverse_two_way_is_inverse_length_tensor() {
     }
 }
 
-/// `outer(vec([1m,2m]), vec([3m,4m,5m]))` ⟺ `Tensor<rank 2, n 3, Scalar<Area>>` /
+/// `outer(vec([1m,2m]), vec([3m,4m,5m]))` ⟺ `Matrix<2, 3, Scalar<Area>>` /
 /// eval `Value::Tensor` (2 rows × 3 cols) whose cells carry `Area` (= the L·L
-/// outer product [[3,4,5],[6,8,10]] m²). The forward `n` is the column count =
-/// second-arg N (3). `outer`/`transpose`/`trace` were forward-only before this
-/// amendment — they produce a Tensor/Scalar, exactly the D6/D7 kind+dimension
-/// runtime hazard the two-way suite exists to lock down.
+/// outer product [[3,4,5],[6,8,10]] m²).
 #[test]
-fn outer_two_way_is_tensor_area() {
+fn outer_two_way_is_2x3_matrix_of_area() {
     let (ty, val) = two_way("outp");
     assert_eq!(
         ty,
-        Type::Tensor {
-            rank: 2,
-            n: 3,
-            quantity: Box::new(sca(DimensionVector::AREA))
-        },
+        Type::matrix(2, 3, sca(DimensionVector::AREA)),
         "outer forward type"
     );
     match val {
@@ -433,6 +434,69 @@ fn trace_two_way_is_length_scalar() {
             );
         }
         other => panic!("trace eval should be Value::Scalar, got {other:?}"),
+    }
+}
+
+// ── Matrix products ───────────────────────────────────────────────────────────
+
+/// Asserts that `cells` are the numbers `expected`, each of dimension `dim`.
+fn assert_cells(cells: &[Value], dim: DimensionVector, expected: &[f64], label: &str) {
+    assert_eq!(cells.len(), expected.len(), "{label} eval count: {cells:?}");
+    for (cell, want) in cells.iter().zip(expected) {
+        assert_eq!(value_dim(cell), dim, "{label} eval dimension: {cell:?}");
+        let got = cell.as_f64().expect("a numeric cell");
+        assert!(
+            (got - want).abs() < EPS,
+            "{label} eval value {got}, want {want}"
+        );
+    }
+}
+
+/// `matrix * vector` ⟺ a `Vector` with one component per ROW of the matrix, whose
+/// quantity is the product of the operands' quantities. The non-square rows pin
+/// that the forward arity is the row count the eval value has.
+#[test]
+fn matrix_times_vector_two_way_is_a_vector_per_row() {
+    let (real, area) = (DimensionVector::DIMENSIONLESS, DimensionVector::AREA);
+    let rows = [
+        ("sq_vec", Type::vec2(sca(real)), real, vec![3.0, 7.0]),
+        ("mm_vec", Type::vec2(sca(area)), area, vec![3e-6, 7e-6]),
+        ("wide_vec", Type::vec2(sca(real)), real, vec![6.0, 15.0]),
+        ("tall_vec", Type::vec3(sca(real)), real, vec![5.0, 7.0, 9.0]),
+    ];
+    for (cell, forward, dim, components) in rows {
+        let (ty, val) = two_way(cell);
+        assert_eq!(ty, forward, "{cell} forward type");
+        match val {
+            Value::Vector(items) => assert_cells(&items, dim, &components, cell),
+            other => panic!("{cell} eval should be Value::Vector, got {other:?}"),
+        }
+    }
+}
+
+/// `square * square` ⟺ `Tensor<2, 2, Real>` / eval [[7,10],[15,22]].
+#[test]
+fn matrix_times_matrix_two_way_is_a_square_tensor() {
+    let (ty, val) = two_way("sq_sq");
+    assert_eq!(
+        ty,
+        Type::tensor(2, 2, Type::dimensionless_scalar()),
+        "square * square forward type"
+    );
+    let Value::Tensor(rows) = val else {
+        panic!("square * square eval should be Value::Tensor, got {val:?}");
+    };
+    assert_eq!(rows.len(), 2, "square * square eval row count");
+    for (row, expected) in rows.iter().zip([[7.0, 10.0], [15.0, 22.0]]) {
+        let Value::Tensor(cells) = row else {
+            panic!("square * square eval row should be Value::Tensor, got {row:?}");
+        };
+        assert_cells(
+            cells,
+            DimensionVector::DIMENSIONLESS,
+            &expected,
+            "square * square",
+        );
     }
 }
 

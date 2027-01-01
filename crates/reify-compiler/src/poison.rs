@@ -194,6 +194,28 @@ pub(crate) fn poison_arith_operand_kind(
     )
 }
 
+/// Emit the `ArithOperandKind` diagnostic for a matrix product whose inner extents
+/// disagree, via [`make_poison_type`], poisoning to `Type::Error`. It states both
+/// counts because the operand kinds are fine and `Tensor2x3`, a rank and an N, does
+/// not read as rows and columns.
+pub(crate) fn poison_matrix_product_shape(
+    diagnostics: &mut Vec<Diagnostic>,
+    (left_ty, left_cols): (&Type, usize),
+    (right_ty, right_rows): (&Type, usize),
+    span: reify_core::SourceSpan,
+) -> Type {
+    let (left, right) = Type::pair_names(left_ty, right_ty);
+    make_poison_type(
+        diagnostics,
+        Diagnostic::error(format!(
+            "matrix product `{left}` * `{right}`: the left operand has {left_cols} columns \
+             but the right operand has {right_rows} rows",
+        ))
+        .with_code(DiagnosticCode::ArithOperandKind)
+        .with_label(DiagnosticLabel::new(span, "inner dimensions differ")),
+    )
+}
+
 /// Emit the `DimensionExponentOverflow` diagnostic for a `*`/`/` whose
 /// combined dimension has an exponent that does not fit `Rational`, labeled on
 /// the operator node, via [`make_poison_type`], poisoning to `Type::Error`.

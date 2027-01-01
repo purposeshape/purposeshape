@@ -6,6 +6,7 @@
 use reify_core::{DimensionVector, Type};
 use reify_ir::EnumDef;
 
+use crate::rank2_shape::Rank2Shape;
 use crate::type_compat::{base_enum_name, enum_types_compatible, type_compatible};
 
 /// What [`conformance_accepts`] decides for one leaf param/arg type pair.
@@ -128,7 +129,10 @@ fn is_wrapper_pair(param: &Type, arg: &Type) -> bool {
 
 fn vector_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
     match (param, arg) {
-        (Type::Vector { n: param_n, .. }, Type::Vector { n: arg_n, .. }) if param_n == arg_n => {
+        // An arg arity of 0 is one the compiler could not see, so it cannot disagree.
+        (Type::Vector { n: param_n, .. }, Type::Vector { n: arg_n, .. })
+            if param_n == arg_n || *arg_n == 0 =>
+        {
             quantity_verdict(param, arg)
         }
         // Spec §4.9 VectorN row: a rank-1 tensor is legal whatever its element count.
@@ -167,53 +171,13 @@ fn matrix_tensor_verdict<'t>(param: &'t Type, arg: &'t Type) -> ArgVerdict<'t> {
     }
 }
 
-/// The rows and columns of a rank-2 shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Rank2Shape {
-    rows: usize,
-    cols: usize,
-}
-
-/// A param's rank-2 shape: `Matrix<M, N>` is M×N and `Tensor<2, N>` is N×N.
-fn param_rank2_shape(param: &Type) -> Option<Rank2Shape> {
-    match *param {
-        Type::Matrix { m, n, .. } => Some(Rank2Shape { rows: m, cols: n }),
-        Type::Tensor { rank: 2, n, .. } => Some(Rank2Shape { rows: n, cols: n }),
-        _ => None,
-    }
-}
-
-/// What an arg's type guarantees about its rank-2 extent.
-#[derive(Debug, Clone, Copy)]
-enum ArgRank2Extent {
-    /// A `Matrix<M, N>` arg: M rows and N columns, in that order.
-    Ordered(Rank2Shape),
-    /// A rank-2 `Tensor`'s `n`: one of the value's two dimensions, orientation unknown
-    /// (math_signatures.rs, the `"matrix"` arm's D5 and the `"transpose"` arm).
-    OneDimension(usize),
-}
-
-/// An arg's rank-2 extent; `None` for a non-rank-2 arg and for a rank-2 `Tensor` with
-/// `n == 0`, the unknown-shape degrade.
-fn arg_rank2_extent(arg: &Type) -> Option<ArgRank2Extent> {
-    match *arg {
-        Type::Matrix { m, n, .. } => Some(ArgRank2Extent::Ordered(Rank2Shape { rows: m, cols: n })),
-        Type::Tensor { rank: 2, n: 0, .. } => None,
-        Type::Tensor { rank: 2, n, .. } => Some(ArgRank2Extent::OneDimension(n)),
-        _ => None,
-    }
-}
-
-/// Whether a rank-2 param/arg pair disagrees in an extent the arg's type guarantees.
-/// Any other pair (a vector, a rank-1 tensor) is not judged here.
+/// Whether both types state a rank-2 shape and the two differ. A pair with an unknown
+/// shape, a vector or a rank-1 tensor is not judged here.
 fn rank2_shapes_conflict(param: &Type, arg: &Type) -> bool {
-    let (Some(param), Some(arg)) = (param_rank2_shape(param), arg_rank2_extent(arg)) else {
-        return false;
-    };
-    match arg {
-        ArgRank2Extent::Ordered(arg) => arg != param,
-        ArgRank2Extent::OneDimension(n) => n != param.rows && n != param.cols,
-    }
+    matches!(
+        (Rank2Shape::of(param), Rank2Shape::of(arg)),
+        (Some(param), Some(arg)) if param != arg
+    )
 }
 
 /// Spec §4.9 Field rows: a field or one-param lambda arg is legal when its domain is legal at
@@ -661,6 +625,10 @@ mod tests {
     #[test]
     fn vector_checks_arity_and_quantity_slot() {
         let (length, mass, real, int) = (length(), mass(), real(), Type::Int);
+        let vector_of_unknown_arity = |quantity: &Type| Type::Vector {
+            n: 0,
+            quantity: Box::new(quantity.clone()),
+        };
         let reject = ArgVerdict::Reject(ParamFamily::Vector);
         assert_rows(&[
             (
@@ -674,6 +642,21 @@ mod tests {
                 Type::vec3(length.clone()),
                 Type::vec2(length.clone()),
                 reject,
+            ),
+            (
+                "unknown arity (n = 0)",
+                Type::vec3(length.clone()),
+                vector_of_unknown_arity(&length),
+                ArgVerdict::Accept,
+            ),
+            (
+                "unknown arity, other quantity",
+                Type::vec3(length.clone()),
+                vector_of_unknown_arity(&mass),
+                ArgVerdict::QuantityConflict {
+                    param_q: &length,
+                    arg_q: &mass,
+                },
             ),
             (
                 "rank-1 tensor of any n",
@@ -895,48 +878,32 @@ mod tests {
             ("3x3 matrix <- 2x2 matrix", m(3, 3), m(2, 2), reject),
             ("3x3 matrix <- 3x2 matrix", m(3, 3), m(3, 2), reject),
             (
-                "3x3 matrix <- rank-2 tensor whose one dimension, 2, is neither 3 nor 3",
+                "3x3 matrix <- rank-2 tensor over 2 dimensions, which is 2x2",
                 m(3, 3),
                 t2(2),
                 reject,
             ),
             (
-                "3x2 matrix <- rank-2 tensor whose one recorded dimension is 3: transpose keeps \
-                 n as the row count, so n may name either dimension",
-                m(3, 2),
+                "3x3 matrix <- rank-2 tensor over 3 dimensions, which is 3x3",
+                m(3, 3),
                 t2(3),
                 ArgVerdict::Accept,
             ),
-            (
-                "3x2 matrix <- rank-2 tensor whose one dimension, 4, is neither 3 nor 2",
-                m(3, 2),
-                t2(4),
-                reject,
-            ),
+            ("3x2 matrix <- 3x3 tensor", m(3, 2), t2(3), reject),
+            ("2x3 matrix <- 3x3 tensor", m(2, 3), t2(3), reject),
+            ("3x2 matrix <- 4x4 tensor", m(3, 2), t2(4), reject),
             (
                 "3x3 tensor <- 2x3 matrix: rows 2 != 3",
                 t2(3),
                 m(2, 3),
                 reject,
             ),
-            (
-                "3x3 tensor <- rank-2 tensor whose one dimension, 2, is neither 3 nor 3",
-                t2(3),
-                t2(2),
-                reject,
-            ),
+            ("3x3 tensor <- 2x2 tensor", t2(3), t2(2), reject),
             (
                 "arity is checked before quantity",
                 m(3, 3),
                 Type::tensor(2, 2, mass.clone()),
                 reject,
-            ),
-            (
-                "2x3 matrix <- matrix(…) of 3 cols: a matrix(…) value records only its column \
-                 count (math_signatures.rs D5)",
-                m(2, 3),
-                t2(3),
-                ArgVerdict::Accept,
             ),
             (
                 "3x3 matrix <- rank-2 tensor of unknown shape (n = 0)",

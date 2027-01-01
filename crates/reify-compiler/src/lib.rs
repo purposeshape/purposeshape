@@ -85,6 +85,7 @@ mod port_path;
 pub mod prelude_context;
 pub mod program;
 pub mod program_scope;
+mod rank2_shape;
 mod re_exports;
 pub(crate) mod recursion_guard;
 mod rejected_param_defaults;
