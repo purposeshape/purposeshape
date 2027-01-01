@@ -169,12 +169,23 @@ symmetric common case `tᵢ⁺ = tᵢ⁻ = tᵢ`). The **gap** (the measured clo
 
 > `gap_nominal = Σ sᵢ · dᵢ`
 
+The statistical methods (§3.2, §3.3) describe each tolerance by its half-band and its middle:
+
+> `tᵢ = (tᵢ⁺ + tᵢ⁻) / 2`
+> `gap_mean = gap_nominal + Σ sᵢ · (tᵢ⁺ − tᵢ⁻) / 2`
+
+`gap_mean` is the gap with every contributor at mid-tolerance. It equals `gap_nominal` when
+every tolerance is symmetric.
+
 ### 3.1 Worst-case (arithmetic) — `stackup_worst_case`
 Every contributor simultaneously at its worst extreme in the gap-opening (and gap-closing)
 direction:
 
-> `worst_case_max = gap_nominal + Σ |sᵢ| · tᵢ⁺`
-> `worst_case_min = gap_nominal − Σ |sᵢ| · tᵢ⁻`
+> `worst_case_max = gap_nominal + Σ_{sᵢ=+1} tᵢ⁺ + Σ_{sᵢ=−1} tᵢ⁻`
+> `worst_case_min = gap_nominal − Σ_{sᵢ=+1} tᵢ⁻ − Σ_{sᵢ=−1} tᵢ⁺`
+
+A subtracted contributor (`sᵢ = −1`) opens the gap when it is small, so its minus tolerance
+counts toward the maximum.
 
 **Premise (true, no configuration caveat).** Pure arithmetic sum of absolute tolerance
 contributions — exact, no statistical assumption. Hand-calculable; the G2 fixture asserts it
@@ -182,13 +193,14 @@ to machine precision. *(G6 branch 2: closed-form; the identity is the triangle-i
 extreme of the linear gap function — always achievable by construction.)*
 
 ### 3.2 Statistical RSS (root-sum-square) — `stackup_rss`
-Treat each contributor's deviation as an independent random variable. For a **symmetric**
-tolerance interpreted at `±3σ` (the standard convention; configurable via a `sigma_level`
-arg defaulting to 3), `σᵢ = tᵢ / sigma_level`. Because the gap is a **linear** combination
-`gap = Σ sᵢ dᵢ` and the deviations are independent, variances add:
+Treat each contributor's deviation as an independent random variable centred on mid-tolerance,
+so that its half-band `tᵢ` is the `±3σ` band (the standard convention; configurable via a
+`sigma_level` arg defaulting to 3): `σᵢ = tᵢ / sigma_level`. Because the gap is a **linear**
+combination `gap = Σ sᵢ dᵢ` and the deviations are independent, means and variances add:
 
 > `σ_gap = √( Σ sᵢ² · σᵢ² ) = √( Σ σᵢ² )`  (since sᵢ² = 1)
 > `rss_band = sigma_level · σ_gap`   (the ±band at the same sigma level)
+> `rss_min = gap_mean − rss_band`,  `rss_max = gap_mean + rss_band`
 
 **Premise (true; G6 branch 2 — name the configuration that earns exactness).** RSS variance
 addition `σ²_gap = Σ σᵢ²` is **exact for a linear gap function with independent contributors**
@@ -202,10 +214,14 @@ fixture asserts `σ_gap = √(Σσᵢ²)` to machine precision — a basis that 
 
 ### 3.3 Monte-Carlo — `monte_carlo_stackup`
 Sample each contributor's deviation from its declared distribution (`Distribution::{Normal,
-Uniform, Triangular}`, default `Normal` with `σ = t/sigma_level`), sum the signed
+Uniform, Triangular}`, default `Normal` with `σᵢ = tᵢ/sigma_level`), sum the signed
 contributions per draw, and report empirical statistics over `samples` draws: mean, σ,
 min/max, percentiles (p₀.₁₃, p₉₉.₈₇ ≈ ±3σ band by default), and **yield fraction** (the
 fraction of draws whose gap lies within a supplied `[spec_min, spec_max]`).
+
+Every draw starts at `gap_mean` and adds deviations in `[−tᵢ, +tᵢ]` (Normal: unbounded, with
+`σᵢ` above). A Uniform or Triangular contributor therefore spans exactly its own limits,
+`[−tᵢ⁻, +tᵢ⁺]` about its nominal.
 
 **Premise (G6 branch 3 — determinism; this is the load-bearing one).** Monte-Carlo needs an
 RNG and sampling. The premise to validate was: *"does Reify have a determinism constraint?
@@ -237,7 +253,7 @@ risks platform-variant streams). The contract:
    contributor-index ascending, then draw-index ascending — fixed and documented.
 
 **Achievability basis (G6 branch 1 — the MC↔RSS convergence numeric bound).** The MC mean
-must approach `gap_nominal` and MC σ must approach the RSS `σ_gap` as `samples → ∞` (for
+must approach `gap_mean` and MC σ must approach the RSS `σ_gap` as `samples → ∞` (for
 Normal contributors). The fixture asserts convergence at a *defensible, derived* tolerance,
 **not a guessed one**: the standard error of the sample σ is `σ_gap / √(2·samples)`, so at
 `samples = 100_000` the expected relative error on σ is ≈ `1/√(200_000)` ≈ **0.22%**. The
@@ -300,14 +316,21 @@ All Length-valued outputs carry `Scalar<LENGTH>` dimension; `mc_yield_fraction`,
 are dimensionless Real; `samples`/`seed` are Int. `reify eval` prints each cell; a Map prints
 its entries.
 
+`nominal_gap` is always `gap_nominal = Σ sᵢ · dᵢ`, also for asymmetric tolerances. `gap_mean`
+has no key of its own: it is the midpoint of `rss_min` and `rss_max`, and `mc_mean` estimates it.
+
 ### 4.3 Invariants (asserted by boundary tests)
-- **INV-1 (worst-case ⊇ rss ⊇ mc band, same sigma_level).** `worst_case_band ≥ rss_band` and,
-  for Normal contributors, `mc_band ≈ rss_band` within MC SE. Worst-case is always the widest.
+- **INV-1 (the RSS range lies inside the worst case, same sigma_level).**
+  `[rss_min, rss_max] ⊆ [worst_case_min, worst_case_max]`, hence `worst_case_band ≥ rss_band`.
+  For a single contributor the two ranges are equal, so there rounding can put an end outside
+  by one unit in the last place. Every Monte-Carlo sample of a chain of Uniform and Triangular
+  contributors also lies inside the worst case. For Normal contributors `mc_band ≈ rss_band`
+  within MC SE, and individual samples may fall outside the worst case.
 - **INV-2 (RSS exactness).** `rss_sigma = √(Σ (tᵢ/sigma_level)²)` to 1e-12 relative.
 - **INV-3 (MC determinism).** identical `(chain, samples, seed)` ⇒ bit-identical Map on
   repeated eval and across platforms.
-- **INV-4 (sign handling).** flipping all `sign`s negates `nominal_gap` but leaves all *bands*
-  (worst_case_band, rss_sigma, mc_sigma) invariant.
+- **INV-4 (sign handling).** flipping all `sign`s negates `nominal_gap` and `gap_mean` but
+  leaves all *bands* (worst_case_band, rss_sigma, mc_sigma) invariant.
 - **INV-5 (degenerate chain).** empty chain ⇒ `E_StackupEmptyChain`; zero-tolerance chain ⇒
   σ = 0, band = 0, MC σ = 0 exactly.
 - **INV-6 (dimensional consistency).** all `nominal`/`tol` must be `Length`; a non-Length
