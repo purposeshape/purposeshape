@@ -90,6 +90,10 @@
 #       parses it as the next entry and reads the rest of the lane off by one.
 #       Pinned on a source name whose second character is `D`, so the misparse
 #       produces a false exit-3 sentinel rather than harmless noise.
+#   L — --record: a sighting is appended to the store's main-gate log, naming
+#       the lane, its branch and HEAD, and each vanished path. Nothing short of
+#       the exit-3 sentinel is recorded, the bare form never records, and a run
+#       that cannot record says so without losing the sentinel.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; classified
 # `pool` by its `# run-all-bucket:` line (hermetic: temp-dir git repos only,
@@ -1174,6 +1178,101 @@ assert "K8: ...and the source field never becomes a deletion of its own" \
     _lacks 'deleted: mesh.rs' "$ERR_OUT"
 assert "K9: ...so the lane's own evidence still raises the sentinel (exit 3)" \
     test "$RC" -eq 3
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block L — --record: THE DURABLE SIGHTING
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block L: --record ---"
+
+# _records <lane> — every record line in the lane's store log, without the
+# `main-gate <timestamp>: ` prefix main_gate_log puts on it. Empty when the
+# store has no log. The trailing `: ` matters: _mktmpd's own prefix carries
+# `source-integrity`, so a shorter token would match a lane path.
+_records() {
+    local log
+    log="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)/reify-main-gate.log"
+    [ -e "$log" ] || return 0
+    sed -n 's/^main-gate [^ ]*: \(source-integrity: .*\)$/\1/p' "$log"
+}
+
+L_LANE="$(cd "$(_mktmpd L)" && pwd -P)/lane"
+_mk_repo "$L_LANE" a.txt src/lib.rs 'with space.txt'
+rm "$L_LANE/src/lib.rs" "$L_LANE/with space.txt"
+
+run_detector --lane "$L_LANE"
+assert "L1a: CONTROL — the bare form still raises the sentinel (exit 3)" \
+    test "$RC" -eq 3
+assert "L1b: ...and records nothing: the record is opt-in" \
+    test -z "$(_records "$L_LANE")"
+
+run_detector --lane "$L_LANE" --record
+assert "L2a: --record leaves the sentinel alone (exit 3)" test "$RC" -eq 3
+assert "L2b: ...and stdout is the same one line the bare form prints" \
+    test "$OUT" = "$(_summary 2 0 "$L_LANE")"
+assert "L2c: the store log gains exactly one summary line, then one line per path" \
+    test "$(_records "$L_LANE")" = "\
+source-integrity: deleted=2 phantom=0 lane=$L_LANE branch=main head=$(git -C "$L_LANE" rev-parse HEAD)
+source-integrity: deleted: src/lib.rs lane=$L_LANE
+source-integrity: deleted: with space.txt lane=$L_LANE"
+assert "L2d: recording restores nothing (src/lib.rs)" test ! -e "$L_LANE/src/lib.rs"
+assert "L2e: ...nor the spaced path" test ! -e "$L_LANE/with space.txt"
+
+run_detector --lane "$A_LANE" --record
+assert "L3a: a clean lane with --record exits 0" test "$RC" -eq 0
+assert "L3b: ...and records nothing" test -z "$(_records "$A_LANE")"
+
+# The record shares the sentinel's predicate (A3), so nothing a foreign view
+# reports may reach a log as this lane's evidence -- not the lane's own store,
+# and not the store the inherited view names.
+run_detector_poisoned "$C_POISON/.git" "$C_POISON" --lane "$C_LANE" --record
+assert "L4a: a phantom-only run with --record exits 0" test "$RC" -eq 0
+assert "L4b: ...records nothing in the lane's store" test -z "$(_records "$C_LANE")"
+assert "L4c: ...and nothing in the foreign store" test -z "$(_records "$C_POISON")"
+
+# laneA is where Block J4 left it: src/kernel.rs is really gone, and laneB's
+# index adds two paths laneA never tracked.
+run_detector_index_only "$J_SIB_INDEX" --lane "$J_SHARED/laneA" --record
+assert "L5a: a sibling's index with --record exits 0" test "$RC" -eq 0
+assert "L5b: ...marked view=foreign" \
+    test "$OUT" = "$(_summary 3 0 "$J_SHARED/laneA" foreign)"
+assert "L5c: ...and records nothing in the store both lanes share" \
+    test -z "$(_records "$J_SHARED/laneA")"
+
+# A FREE lane is a linked worktree on a detached HEAD, so its record has no
+# branch to name and must land in the store's common dir, not the lane's gitdir.
+_git_q -C "$J_SHARED/laneA" checkout -q --detach
+L_FREE="$(cd "$J_SHARED/laneA" && pwd -P)"
+run_detector --lane "$J_SHARED/laneA" --record
+assert "L6a: a detached linked worktree still raises the sentinel (exit 3)" \
+    test "$RC" -eq 3
+assert "L6b: ...and records branch=detached in the SHARED store's log" \
+    test "$(_records "$J_SHARED/host")" = "\
+source-integrity: deleted=1 phantom=0 lane=$L_FREE branch=detached head=$(git -C "$L_FREE" rev-parse HEAD)
+source-integrity: deleted: src/kernel.rs lane=$L_FREE"
+
+L_UNBORN="$(cd "$(_mktmpd Lunborn)" && pwd -P)/lane"
+_git_q init -q -b main "$L_UNBORN"
+printf 'x\n' > "$L_UNBORN/only.txt"
+_git_q -C "$L_UNBORN" add only.txt
+rm "$L_UNBORN/only.txt"
+run_detector --lane "$L_UNBORN" --record
+assert "L7a: a lane with no commit yet still raises the sentinel (exit 3)" \
+    test "$RC" -eq 3
+assert "L7b: ...and records head=unborn" \
+    _has "branch=main head=unborn" "$(_records "$L_UNBORN")"
+
+# The detector copied away from hooks/ cannot reach the log's one writer. That
+# loses the record, never the sentinel, and the loss is said out loud.
+L_ALONE="$(_mktmpd Lalone)/scripts/warm-lane-source-integrity.sh"
+mkdir -p "$(dirname "$L_ALONE")"
+cp "$SCRIPT" "$L_ALONE"
+SCRIPT="$L_ALONE" run_detector --lane "$B_LANE" --record
+assert "L8a: an unreachable log writer does not cost the sentinel (exit 3)" \
+    test "$RC" -eq 3
+assert "L8b: ...or the stdout line" test "$OUT" = "$(_summary 1 0 "$B_LANE")"
+assert "L8c: ...stderr says the sighting was NOT recorded" _has 'NOT recorded' "$ERR_OUT"
+assert "L8d: ...and nothing was" test -z "$(_records "$B_LANE")"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Label uniqueness
