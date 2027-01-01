@@ -186,11 +186,11 @@ mod tests {
         let mat = dimensionless_steel_like();
         let direct = tet::element_stiffness_p1(&UNIT_TET_P1_NODES, &mat);
         let dispatched = element_stiffness(ElementOrder::P1, &UNIT_TET_P1_NODES[..], &mat);
-        assert_eq!(dispatched.n_dofs, 12);
-        assert_eq!(dispatched.data.len(), 144);
+        assert_eq!(dispatched.n_dofs(), 12);
+        assert_eq!(dispatched.as_row_major().len(), 144);
         // Bit-for-bit match: same inputs through the same generic helper
         // means the floating-point operations are identical.
-        assert_eq!(dispatched.data, direct.data);
+        assert_eq!(dispatched.as_row_major(), direct.as_row_major());
     }
 
     #[test]
@@ -199,9 +199,9 @@ mod tests {
         let phys = scaled_p2_phys_nodes(1.0);
         let direct = tet::element_stiffness_p2(&phys, &mat);
         let dispatched = element_stiffness(ElementOrder::P2, &phys[..], &mat);
-        assert_eq!(dispatched.n_dofs, 30);
-        assert_eq!(dispatched.data.len(), 900);
-        assert_eq!(dispatched.data, direct.data);
+        assert_eq!(dispatched.n_dofs(), 30);
+        assert_eq!(dispatched.as_row_major().len(), 900);
+        assert_eq!(dispatched.as_row_major(), direct.as_row_major());
     }
 
     #[test]
@@ -222,21 +222,54 @@ mod tests {
     #[test]
     fn zeros_constructs_n_by_n_dense_with_n_squared_storage() {
         let k = ElementStiffness::zeros(12);
-        assert_eq!(k.n_dofs, 12);
-        assert_eq!(k.data.len(), 144);
-        for v in &k.data {
+        assert_eq!(k.n_dofs(), 12);
+        assert_eq!(k.as_row_major().len(), 144);
+        for v in k.as_row_major() {
             assert_eq!(*v, 0.0);
         }
     }
 
+    /// Compared by bits, so the `-0.0` entry must survive the move as `-0.0`.
+    #[test]
+    fn from_row_major_keeps_the_given_entries_bit_for_bit_and_in_order() {
+        let entries = vec![1.5, -0.0, 0.0, -7.25, 1e-300, 1e300, 0.1, -2.0, 3.0];
+        let k = ElementStiffness::from_row_major(3, entries.clone());
+        assert_eq!(k.n_dofs(), 3);
+        let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(k.as_row_major()), bits(&entries));
+    }
+
+    /// BT5: 12 DOFs need 144 entries; no entries at all is refused.
+    #[test]
+    #[should_panic(
+        expected = "ElementStiffness::from_row_major: n_dofs = 12 requires 144 entries (n_dofs²), got 0"
+    )]
+    fn from_row_major_refuses_an_empty_buffer() {
+        let _ = ElementStiffness::from_row_major(12, vec![]);
+    }
+
+    /// BT5: one entry short of `n_dofs²`.
+    #[test]
+    #[should_panic(
+        expected = "ElementStiffness::from_row_major: n_dofs = 12 requires 144 entries (n_dofs²), got 143"
+    )]
+    fn from_row_major_refuses_one_entry_too_few() {
+        let _ = ElementStiffness::from_row_major(12, vec![0.0; 143]);
+    }
+
+    /// BT5: one entry past `n_dofs²`.
+    #[test]
+    #[should_panic(
+        expected = "ElementStiffness::from_row_major: n_dofs = 12 requires 144 entries (n_dofs²), got 145"
+    )]
+    fn from_row_major_refuses_one_entry_too_many() {
+        let _ = ElementStiffness::from_row_major(12, vec![0.0; 145]);
+    }
+
     #[test]
     fn get_reads_row_major_entries() {
-        // Build a 4×4 with distinct entries and verify get() reads
-        // them in row-major order: data[i*n + j].
-        let mut k = ElementStiffness::zeros(4);
-        for idx in 0..16 {
-            k.data[idx] = idx as f64;
-        }
+        // A 4×4 with distinct entries: get(i, j) is entry i*n + j.
+        let k = ElementStiffness::from_row_major(4, (0..16).map(f64::from).collect());
         for i in 0..4 {
             for j in 0..4 {
                 assert_eq!(k.get(i, j), (i * 4 + j) as f64);
@@ -245,13 +278,30 @@ mod tests {
     }
 
     #[test]
-    fn round_trip_via_direct_data_access_p1_size() {
+    fn set_replaces_one_entry_and_add_accumulates_onto_it() {
+        let mut k = ElementStiffness::zeros(3);
+        k.set(1, 2, 5.0);
+        k.set(1, 2, 2.0);
+        assert_eq!(k.get(1, 2), 2.0, "the second set replaces the first");
+        k.add(1, 2, 0.5);
+        k.add(1, 2, 0.25);
+        assert_eq!(k.get(1, 2), 2.75, "each add accumulates");
+        for i in 0..3 {
+            for j in 0..3 {
+                if (i, j) != (1, 2) {
+                    assert_eq!(k.get(i, j), 0.0, "({i},{j}) was not written");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn set_then_get_round_trips_p1_size() {
         // n_dofs = 12 (P1: 4 nodes × 3 axes).
         let mut k = ElementStiffness::zeros(12);
         for i in 0..12 {
             for j in 0..12 {
-                let v = (i * 13 + j) as f64;
-                k.data[i * 12 + j] = v;
+                k.set(i, j, (i * 13 + j) as f64);
             }
         }
         for i in 0..12 {
@@ -263,14 +313,13 @@ mod tests {
     }
 
     #[test]
-    fn round_trip_via_direct_data_access_p2_size() {
+    fn set_then_get_round_trips_p2_size() {
         // n_dofs = 30 (P2: 10 nodes × 3 axes).
         let mut k = ElementStiffness::zeros(30);
-        assert_eq!(k.data.len(), 900);
+        assert_eq!(k.as_row_major().len(), 900);
         for i in 0..30 {
             for j in 0..30 {
-                let v = (i * 31 + j) as f64;
-                k.data[i * 30 + j] = v;
+                k.set(i, j, (i * 31 + j) as f64);
             }
         }
         for i in 0..30 {
