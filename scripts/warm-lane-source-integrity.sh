@@ -59,17 +59,22 @@
 #
 # CALLERS:
 #   scripts/seed-warm-lane.sh --fresh-checkout   LANE cadence: --record, with
-#     the git env scrubbed, fail-open. Two production paths reach it:
-#       · every seeded pool acquire. A task lane is seeded just after
+#     the git env scrubbed, fail-open. Production paths that run such a seed:
+#       · a seeded pool acquire. A task lane is seeded just after
 #         dark-factory's `checkout -f` and clean, or after a fresh
 #         `worktree add`; a merge-spec `_spec-` lane just after its
 #         `reset --hard` and clean.
-#       · every warm-lane-gc.sh Pass-1 reset of a FREE lane. Its tree is still
-#         the one its last session left, since release detaches without -f.
+#       · dark-factory's seeds of a worktree it has just added outside the
+#         pool, such as an interactive `_iact-` one.
+#       · a warm-lane-gc.sh Pass-1 RESEED of a FREE lane. Its tree is still the
+#         one its last session left, since release detaches without -f.
 #     NOT seen by that call:
+#       · a FREE lane that a gc pass does not reseed: a --disk-pressure reset
+#         deletes target/ and runs no seed, and the skip-unchanged gate leaves
+#         the lane alone.
 #       · what a lane's previous session lost, once another task acquires the
 #         lane. That acquire's `checkout -f` restores the file before the seed
-#         runs, so only a gc reset in between observes it.
+#         runs, so only a gc reseed in between observes it.
 #       · the same-task reuse path, which runs no seed and whose WIP commit
 #         would stage a vanished file as a deletion. A call there is
 #         dark_factory:7087's.
@@ -119,11 +124,13 @@
 #            shell (this is why the porcelain is read in -z form).
 #   --record — on an exit-3 run, and only then, also append the sighting to the
 #            store's main-gate log (hooks/main-gate-lib.sh main_gate_logfile),
-#            because the lane's next reset erases the evidence on disk:
+#            because the next acquire's `checkout -f` erases the evidence on disk:
 #              source-integrity: deleted=N phantom=M lane=<abs lane> branch=<short branch|detached> head=<sha|unborn>
-#              source-integrity: deleted: <path> lane=<abs lane>     (one per path)
+#              source-integrity: deleted: <path> lane=<abs lane>     (one per path, 50 at most)
+#              source-integrity: deleted: ... and K more lane=<abs lane>     (only past those 50)
 #            It changes neither stdout nor the exit code. When the log's writer
-#            cannot be loaded, stderr says the sighting was NOT recorded.
+#            cannot be loaded, or any of these lines did not reach the log,
+#            stderr says the sighting was NOT recorded.
 #
 # Exit codes:
 #   0  — Nothing attributable to THIS lane. Three distinguishable cases, and
@@ -202,7 +209,8 @@ Usage: $(basename "$0") [--lane DIR] [--record]
                  counts are not evidence about it.
     stderr       Diagnostics, one tagged line per offending path.
     main-gate log
-                 With --record, one summary line and one line per deleted path.
+                 With --record, one summary line and one line per deleted
+                 path, for at most 50 paths.
 
   Exit codes:
     0   — Nothing attributable to this lane: a clean lane, the phantom-only
@@ -339,9 +347,9 @@ trap 'rm -rf "$_TMP"' EXIT
 _STATUS_Z="$_TMP/status.z"
 _GIT_ERR="$_TMP/git.err"
 # --no-optional-locks carries A1, so keep it: a bare `git status` rewrites
-# .git/index and takes .git/index.lock, which against the deployed target -- a
-# LIVE lane -- can fail that agent's own concurrent `git add`/`git commit`. It
-# suppresses the write and changes no reported entry. Pinned by G4-G6.
+# .git/index and takes .git/index.lock, which against a LIVE lane (an operator's
+# bare run) can fail that agent's own concurrent `git add`/`git commit`. The
+# flag suppresses the write and changes no reported entry. Pinned by G4-G6.
 # -uno stays off on purpose: it would make Block E's untracked fixture vacuous.
 if ! git --no-optional-locks -C "$LANE" status --porcelain -z \
         > "$_STATUS_Z" 2> "$_GIT_ERR"; then
@@ -484,24 +492,41 @@ while IFS= read -r -d '' _entry; do
 done < "$_STATUS_Z"
 
 # ── record ────────────────────────────────────────────────────────────────────
+# Paths a record names. Each costs the seed two forks under the lane lock and
+# the shared log a line; the summary line counts them all.
+_RECORD_PATHS_MAX=50
+
 # _record_sighting — append this run's sighting to the store's main-gate log.
 # The cwd is $LANE so main_gate_log resolves THAT store's common dir.
 _record_sighting() {
-    local lib="$_SCRIPT_DIR/../hooks/main-gate-lib.sh" branch head
+    local lib="$_SCRIPT_DIR/../hooks/main-gate-lib.sh" branch head record
     if [ ! -r "$lib" ]; then
         warn "sighting NOT recorded: hooks/main-gate-lib.sh is absent"
         return 0
     fi
     branch="$(git -C "$LANE" symbolic-ref -q --short HEAD)" || branch="detached"
     head="$(git -C "$LANE" rev-parse -q --verify HEAD)" || head="unborn"
+    record=("source-integrity: deleted=$_n_deleted phantom=$_n_phantom lane=$LANE branch=$branch head=$head")
+    for _p in "${DELETED[@]:0:_RECORD_PATHS_MAX}"; do
+        record+=("source-integrity: deleted: $_p lane=$LANE")
+    done
+    if [ "$_n_deleted" -gt "$_RECORD_PATHS_MAX" ]; then
+        record+=("source-integrity: deleted: ... and $((_n_deleted - _RECORD_PATHS_MAX)) more lane=$LANE")
+    fi
     (
         # shellcheck source=hooks/main-gate-lib.sh
         cd "$LANE" && . "$lib" || exit 1
-        main_gate_log "source-integrity: deleted=$_n_deleted phantom=$_n_phantom lane=$LANE branch=$branch head=$head"
-        for _p in "${DELETED[@]}"; do
-            main_gate_log "source-integrity: deleted: $_p lane=$LANE"
-        done
-    ) || warn "sighting NOT recorded: cannot enter $LANE or load hooks/main-gate-lib.sh"
+        log="$(main_gate_logfile)"
+        start="$(stat -Lc %s "$log" 2>/dev/null)" || start=0
+        for _line in "${record[@]}"; do main_gate_log "$_line"; done
+        # main_gate_log hides a failed append, so read the record back: from
+        # $start, because an older sighting of this lane can be identical, and
+        # only from a regular file, because a device may never reach EOF.
+        [ -f "$log" ] || exit 1
+        landed="$(tail -c "+$((start + 1))" "$log" | sed 's/^main-gate [^ ]*: //' \
+            | LC_ALL=C grep -acxFf <(printf '%s\n' "${record[@]}"))"
+        [ "$landed" -ge "${#record[@]}" ]
+    ) || warn "sighting NOT recorded, or only in part: see the store's main-gate log and any error above"
 }
 
 # ── report ────────────────────────────────────────────────────────────────────

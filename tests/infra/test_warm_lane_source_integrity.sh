@@ -90,9 +90,10 @@
 #       Pinned on a source name whose second character is `D`, so the misparse
 #       produces a false exit-3 sentinel rather than harmless noise.
 #   L — --record: a sighting is appended to the store's main-gate log, naming
-#       the lane, its branch and HEAD, and each vanished path. Nothing short of
-#       the exit-3 sentinel is recorded, the bare form never records, and a run
-#       that cannot record says so without losing the sentinel.
+#       the lane, its branch and HEAD, and each vanished path up to a cap.
+#       Nothing short of the exit-3 sentinel is recorded, the bare form never
+#       records, and a run whose record did not land in full, for want of the
+#       log's writer or of a working append, says so without losing the sentinel.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; classified
 # `pool` by its `# run-all-bucket:` line (hermetic: temp-dir git repos only,
@@ -1271,6 +1272,52 @@ assert "L8a: an unreachable log writer does not cost the sentinel (exit 3)" \
 assert "L8b: ...or the stdout line" test "$OUT" = "$(_summary 1 0 "$B_LANE")"
 assert "L8c: ...stderr says the sighting was NOT recorded" _has 'NOT recorded' "$ERR_OUT"
 assert "L8d: ...and nothing was" test -z "$(_records "$B_LANE")"
+
+# The log's writer is silent about an append that fails, so the detector has to
+# say it. A file-size limit fails a write after a good open, as a full disk
+# does. Here it leaves room for the summary line alone, in a log that already
+# holds the identical sighting L2 recorded.
+L_LOG="$L_LANE/.git/reify-main-gate.log"
+L_BEFORE="$(_records "$L_LANE")"
+L_ROOM="$(sed -n 1p "$L_LOG" | wc -c)"
+printf '%*s\n' "$((8 * 1024 - L_ROOM - $(wc -c < "$L_LOG") - 1))" '' >> "$L_LOG"
+L_FULL="$(_mktmpd Lfull)/run-with-a-full-log.sh"
+cat > "$L_FULL" <<EOF
+trap '' XFSZ
+ulimit -f 8
+exec bash '$SCRIPT' "\$@"
+EOF
+SCRIPT="$L_FULL" run_detector --lane "$L_LANE" --record
+assert "L9a: FIXTURE — the summary line landed and the path lines did not" \
+    test "$(_records "$L_LANE")" = "$L_BEFORE
+$(sed -n 1p <<<"$L_BEFORE")"
+assert "L9b: a failed append does not cost the sentinel (exit 3)" test "$RC" -eq 3
+assert "L9c: ...or the stdout line" test "$OUT" = "$(_summary 2 0 "$L_LANE")"
+assert "L9d: ...and stderr says the sighting was NOT recorded" \
+    _has 'NOT recorded' "$ERR_OUT"
+
+L_BULK="$(cd "$(_mktmpd Lbulk)" && pwd -P)/lane"
+_mk_repo "$L_BULK" keep.txt bulk/{01..52}.rs
+rm "$L_BULK"/bulk/*.rs
+run_detector --lane "$L_BULK" --record
+L_RECORDS="$(_records "$L_BULK")"
+assert "L10a: a bulk loss is recorded as the summary, 50 paths and one closing line" \
+    test "$(wc -l <<<"$L_RECORDS")" -eq 52
+assert "L10b: ...the summary carries the full count" \
+    _has "source-integrity: deleted=52 phantom=0 lane=$L_BULK " "$(sed -n 1p <<<"$L_RECORDS")"
+assert "L10c: ...the closing line says how many paths were left out" \
+    test "$(sed -n '51,$p' <<<"$L_RECORDS")" = "\
+source-integrity: deleted: bulk/50.rs lane=$L_BULK
+source-integrity: deleted: ... and 2 more lane=$L_BULK"
+assert "L10d: ...stderr still names every path" _has 'deleted: bulk/52.rs' "$ERR_OUT"
+assert "L10e: ...and does not call the capped record a lost one" \
+    _lacks 'NOT recorded' "$ERR_OUT"
+
+_git_q -C "$L_BULK" checkout -q -- bulk/51.rs bulk/52.rs
+run_detector --lane "$L_BULK" --record
+assert "L11: a loss of exactly 50 files names them all, with no closing line" \
+    test "$(_records "$L_BULK" | sed 1,52d | tail -n +2)" = \
+    "$(printf "source-integrity: deleted: bulk/%s.rs lane=$L_BULK\n" {01..50})"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Label uniqueness

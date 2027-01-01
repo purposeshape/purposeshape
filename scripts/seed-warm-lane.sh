@@ -1900,7 +1900,8 @@ if [ -n "$FRESH_CHECKOUT" ] && [ -x "$_SCRIPT_DIR/warm-lane-source-integrity.sh"
         0) ;;
         3)
             warn "tracked source file(s) are missing from this lane — do NOT restore them;"
-            warn "  see the 'source-integrity:' lines in the store's main-gate log"
+            warn "  see the 'source-integrity:' lines in the store's main-gate log,"
+            warn "  or only those above if they say NOT recorded"
             ;;
         *) warn "warm-lane-source-integrity.sh exited $_integrity_rc — seed continues" ;;
     esac
