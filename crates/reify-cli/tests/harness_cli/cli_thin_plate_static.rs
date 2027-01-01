@@ -28,9 +28,11 @@ fn thin_plate_on_three_points_converges_and_reports_its_strategy() {
             .any(|line| line == "ThinPlateThreePointStatic.converged = true"),
         "the solve must report converged = true.\nstderr:\n{stderr}"
     );
+
+    let (nx, ny, nz) = solved_grid(&stderr);
     assert!(
-        stderr.contains("coarsened in-plane to 53×34×6 elements"),
-        "the solve must run on the plate grid, resolved across the width.\nstderr:\n{stderr}"
+        ny > 1,
+        "the solve must run on the plate grid, resolved across the width: {nx}×{ny}×{nz}"
     );
 
     let infos: Vec<&str> = stderr
@@ -46,9 +48,29 @@ fn thin_plate_on_three_points_converges_and_reports_its_strategy() {
             .any(|strategy| info.starts_with(strategy)),
         "the Info must name the strategy: {info}"
     );
-    // 3 DOFs on each of the 54 × 35 × 7 nodes of the P1 plate grid.
+    // 3 DOFs on each node of the P1 grid.
+    let dofs = 3 * (nx + 1) * (ny + 1) * (nz + 1);
     assert!(
-        info.contains("; 39690 DOFs, "),
-        "the Info must name the DOFs: {info}"
+        info.contains(&format!("; {dofs} DOFs, ")),
+        "the Info must name the {dofs} DOFs of the {nx}×{ny}×{nz} grid: {info}"
     );
+}
+
+/// The `(nx, ny, nz)` elements of the grid the solve ran on, read from the
+/// Warning that the DOF ceiling coarsened it: the counts move with the
+/// ceiling, so no test here fixes them.
+fn solved_grid(stderr: &str) -> (u64, u64, u64) {
+    let grid = stderr
+        .split_once("coarsened in-plane to ")
+        .and_then(|(_, rest)| rest.split_once(" elements"))
+        .map(|(grid, _)| grid)
+        .unwrap_or_else(|| panic!("no coarsened-grid Warning.\nstderr:\n{stderr}"));
+    let counts: Vec<u64> = grid
+        .split('×')
+        .map(|n| n.parse().expect("an element count"))
+        .collect();
+    let [nx, ny, nz] = counts[..] else {
+        panic!("expected nx×ny×nz, got `{grid}`");
+    };
+    (nx, ny, nz)
 }
