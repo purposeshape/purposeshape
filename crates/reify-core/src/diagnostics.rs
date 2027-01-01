@@ -824,6 +824,8 @@ pub enum DiagnosticCode {
     PurposeApplicationNeedsNewEngine,
     /// Error: a forall block over a set is not elaborated by this engine.
     ForallBlockOverSetNeedsNewEngine,
+    /// Error: a forall block over a list value is not elaborated by this engine.
+    ForallBlockOverListValueNeedsNewEngine,
     /// Error: a minimize or maximize is written inside a purpose's body.
     ObjectiveInPurpose,
     /// Error: an auto is written inside a purpose's body.
