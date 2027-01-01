@@ -9,9 +9,6 @@ import {
 } from './vitest-project-partition';
 import { STARVATION_TIMEOUTS, verifyLanePool } from './vitest-verify-lane';
 
-// Fork cap and teardownTimeout under verify (FM2, task 4856): see vitest-verify-lane.ts.
-const verifyLane = verifyLanePool(process.env.DF_VERIFY_ROLE);
-
 // Test files that may share a reused fork worker's module graph; every other
 // test file gets a fresh module graph (task 7642, see
 // docs/notes/gui-vitest-shared-workers.md).
@@ -41,6 +38,7 @@ export default defineConfig({
   plugins: [solidPlugin()],
   test: {
     ...STARVATION_TIMEOUTS,
+    ...verifyLanePool(process.env.DF_VERIFY_ROLE),
     // ADDITIONAL to 'default', so human-readable output is unchanged. Registered
     // unconditionally rather than only under verify (vitest-verify-lane.ts): it
     // is inert unless the worker->host RPC starvation signature matches, and a
@@ -54,8 +52,6 @@ export default defineConfig({
       './vitest-test-counts-reporter.ts',
       './vitest-confirm-failed-reporter.ts',
     ],
-    // Raised under verify: see vitest-verify-lane.ts.
-    teardownTimeout: verifyLane.teardownTimeout,
     environment: 'jsdom',
     globals: true,
     // Global jsdom Range rectangle-measurement polyfills (task #5361 /
@@ -79,11 +75,8 @@ export default defineConfig({
     exclude: NON_GUI_TEST_DIRECTORIES.map((directory) => `${directory}/**`),
     // Fork workers are reused across test files (isolate: false); whether a
     // file also gets a fresh module graph is decided per project below (task
-    // 7642, see docs/notes/gui-vitest-shared-workers.md). The worker cap under
-    // verify comes from vitest-verify-lane.ts.
-    poolOptions: {
-      forks: { isolate: false, ...verifyLane.forks },
-    },
+    // 7642, see docs/notes/gui-vitest-shared-workers.md).
+    poolOptions: { forks: { isolate: false } },
     projects:
       SHARED_MODULE_TEST_FILES.length === 0
         ? [freshModulesProject]
