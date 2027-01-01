@@ -1330,14 +1330,13 @@ fn an_argument_no_line_reads_is_not_given_to_the_solve_that_decides_whether_its_
     }
 }
 
-/// What `Mid`, given `Top`'s `u` as `p`, makes with its own unknown `x`; and
-/// `Top`, which wants the most of a `u` of at most 8 mm.
+/// A `Mid` with an unknown `x` of its own and `mid`, and a `Top` with `top`
+/// that gives it `given`, which reads `Top`'s unknown `u`.
 fn with_an_undecided_inner(definitions: &str, mid: &str, given: &str, top: &str) -> String {
     format!(
         "structure def Goal {{ param t : Length = 1mm  maximize t }}\n{definitions}\n\
          structure def Mid {{ param p : Length = 1mm  param x : Length = auto  {mid} }}\n\
-         structure def Top {{ param u : Length = auto  constraint u <= 8mm  maximize u  \
-         sub m : Mid {{ {given} }}  {top} }}"
+         structure def Top {{ param u : Length = auto  sub m : Mid {{ {given} }}  {top} }}"
     )
 }
 
@@ -1357,6 +1356,27 @@ fn decision_of_u(written: &str) -> DecisionAnswer {
     }
 }
 
+/// `line`, with the value it reads for its `#`, at each place under the guard
+/// of `Mid`: written by `Mid`, in its body and a sub's braces, then by a
+/// definition, one and two instances down; with those definitions.
+fn at_each_place(line: &str) -> (String, [String; 6]) {
+    let (of_p, of_t) = (line.replace('#', "self.p"), line.replace('#', "t"));
+    let definitions = format!(
+        "structure def Least {{ param t : Length = 1mm  minimize t }}\n\
+         structure def Down {{ param t : Length = 1mm  {of_t} }}\n\
+         structure def Holds {{ param t : Length = 1mm  sub g : Down {{ t = self.t }} }}"
+    );
+    let lines = [
+        of_p.clone(),
+        format!("sub o : LeafD {{ {of_p} }}"),
+        format!("sub o : LeafD {{ t = self.p  {of_t} }}"),
+        format!("sub o : Keyed<LeafD> {{ \"k\" => {{ {of_p} }} }}"),
+        "sub o : Down { t = self.p }".to_owned(),
+        "sub o : Holds { t = self.p }".to_owned(),
+    ];
+    (definitions, lines.map(|line| format!("where self.x > 6mm {{ {line} }}")))
+}
+
 // Reproduces followup:13156:56453bbe1c142b6f (spec 2.1, 2.3 "No value fits").
 /// An inner unknown that is not unique leaves undetermined whether a sub is
 /// there. A sub that can hold no constraint turns no value of the outer
@@ -1364,36 +1384,29 @@ fn decision_of_u(written: &str) -> DecisionAnswer {
 /// wherever the objective is written, and where the sub holds no line at all.
 #[test]
 fn a_sub_that_can_hold_no_constraint_turns_no_value_down_where_its_presence_is_undecided() {
-    const WRAP: &str = "structure def Wrap { param t : Length = 1mm  sub g : Goal { t = self.t } }";
     const REC: &str = "structure def Rec { param n : Int = 0  param t : Length = 1mm  maximize t  \
                        where n > 0 { sub r : Rec { n = self.n - 1  t = self.t } } }";
     const OWN: &str = "maximize self.p where self.x > 3mm";
-    let guarded = [
-        // In the body of `Mid`.
-        "maximize self.p",
-        "sub o : LeafD { maximize self.p }",
-        "sub o : LeafD { t = self.p  maximize t }",
-        "sub o : Goal { t = self.p }",
-        "sub o : Keyed<LeafD> { \"k\" => { maximize self.p } }",
-        "sub o : Keyed<Goal> { \"k\" => { t = self.p } }",
-        "sub o : Wrap { t = self.p }",
-        "let d = Goal(t: self.p)",
-        "sub o : Rec { n = 2  t = self.p }",
-    ]
-    .map(|line| (format!("where self.x > 6mm {{ {line} }}"), "p = self.u", ""));
+    let (definitions, lines) = at_each_place("maximize #");
     let others = [
-        ("where self.x > 6mm { sub o : Wrap }".to_owned(), "o.g.t = self.u", ""),
-        (format!("{OWN}  sub o : LeafD where self.x > 6mm {{ t = self.p }}"), "p = self.u", ""),
-        (OWN.to_owned(), "p = self.u", "where self.m.x > 6mm { sub o : LeafD }"),
+        ("where self.x > 6mm { sub o : Keyed<Goal> { \"k\" => { t = self.p } } }", "p = self.u", ""),
+        ("where self.x > 6mm { let d = Goal(t: self.p) }", "p = self.u", ""),
+        ("where self.x > 6mm { sub o : Rec { n = 2  t = self.p } }", "p = self.u", ""),
+        ("where self.x > 6mm { sub o : Holds }", "o.g.t = self.u", ""),
+        // A sub with no line.
+        (&format!("{OWN}  sub o : LeafD where self.x > 6mm {{ t = self.p }}"), "p = self.u", ""),
+        (OWN, "p = self.u", "where self.m.x > 6mm { sub o : LeafD }"),
         (
-            OWN.to_owned(),
+            OWN,
             "p = self.u",
             "sub o : List<LeafD>  constraint o.count == (if self.m.x > 6mm then 1 else 2)",
         ),
     ];
-    for (mid, given, top) in guarded.iter().chain(&others) {
+    let each = lines.iter().map(|line| (line.as_str(), "p = self.u", ""));
+    for (mid, given, top) in each.chain(others) {
+        let top = format!("constraint u <= 8mm  maximize u  {top}");
         assert_answers(
-            &with_an_undecided_inner(&format!("{WRAP}\n{REC}"), mid, given, top),
+            &with_an_undecided_inner(&format!("{definitions}\n{REC}"), mid, given, &top),
             &[("Top.u", TRIED), ("Top.m.x", TRIED)],
             &[("Top.u", millimetres(8.0)), ("Top.m.x", HostAnswer::Value(Value::Undef))],
         );
@@ -1421,14 +1434,61 @@ fn a_sub_that_may_hold_a_constraint_turns_the_value_down_where_its_presence_is_u
         "sub o : List<Held>  constraint o.count == (if self.m.x > 6mm then 1 else 2)",
     )];
     for (mid, top) in guarded.iter().chain(&listed) {
-        let written = with_an_undecided_inner(HELD, mid, "p = self.u", top);
-        let decision = decision_of_u(&written);
-        assert!(
-            matches!(
-                decision,
-                DecisionAnswer::NotDecided(ReasonAnswer::NoValueFits { .. })
-            ),
-            "no value fits, not {decision:?}, in\n{written}"
+        let top = format!("constraint u <= 8mm  maximize u  {top}");
+        let written = with_an_undecided_inner(HELD, mid, "p = self.u", &top);
+        match decision_of_u(&written) {
+            DecisionAnswer::NotDecided(ReasonAnswer::NoValueFits { .. }) => {}
+            other => panic!("no value fits, not {other:?}, in\n{written}"),
+        }
+    }
+}
+
+/// The objective no trial could read is used all the same: it reads `u`
+/// directly, so `u` is not unique, and not left to the default, which would
+/// choose 7 mm.
+#[test]
+fn an_objective_in_a_sub_of_undecided_presence_keeps_its_unknown_from_the_default() {
+    let (definitions, lines) = at_each_place("maximize #");
+    let top = "constraint u >= 6mm  constraint u <= 8mm";
+    let shown = Box::new([mm(6.0), mm(7.0)]);
+    let not_unique = DecisionAnswer::NotDecided(ReasonAnswer::NotUnique { shown });
+    for mid in &lines {
+        let written = with_an_undecided_inner(&definitions, mid, "p = self.u", top);
+        assert_eq!(decision_of_u(&written), not_unique, "{written}");
+    }
+}
+
+/// The sub is there at `p` = 5 mm alone, where its objective is positive; at
+/// each other value no trial could read it, and there it would be negative. A
+/// term nobody read makes none of them best.
+#[test]
+fn an_objective_read_at_one_outer_value_alone_decides_for_it() {
+    let (definitions, lines) = at_each_place("minimize (5.5mm - #) * #");
+    for mid in &lines {
+        let mid = format!("constraint x >= 8.5mm where self.p <= 5.5mm  {mid}");
+        let top = "constraint u <= 8mm";
+        assert_answers(
+            &with_an_undecided_inner(&definitions, &mid, "p = self.u", top),
+            &[("Top.u", TRIED), ("Top.m.x", TRIED)],
+            &[("Top.u", millimetres(5.0))],
         );
+    }
+}
+
+/// Who wrote the line no trial could read counts for the ranks: `Mid`'s comes
+/// before the one of its `q`, so `c`'s, of the same rank as `Mid`'s, decides.
+/// Where a definition below `Mid` wrote it, no line comes before another.
+#[test]
+fn an_objective_in_a_sub_of_undecided_presence_ranks_by_who_wrote_it() {
+    let (definitions, lines) = at_each_place("maximize #");
+    let top = "constraint u >= 6mm  constraint u <= 8mm  sub c : Goal { t = self.u }";
+    for (at, mid) in lines.iter().enumerate() {
+        let mid = format!("sub q : Least {{ t = self.p }}  {mid}");
+        let written = with_an_undecided_inner(&definitions, &mid, "p = self.u", top);
+        match (at, decision_of_u(&written)) {
+            (0..4, DecisionAnswer::Decided { value, .. }) => assert_eq!(value, mm(8.0)),
+            (4.., DecisionAnswer::NotDecided(ReasonAnswer::ObjectivesConflict { .. })) => {}
+            (_, other) => panic!("{other:?} in\n{written}"),
+        }
     }
 }
