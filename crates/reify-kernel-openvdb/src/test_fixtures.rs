@@ -29,9 +29,9 @@ use reify_ir::{DenseSdfGrid, Mesh};
 /// Every mesh fixture in this module is built from this one box, whose
 /// triangles are the workspace's single box index block, the data file
 /// `crates/reify-ir/src/box_triangle_indices.rs`. So a box and a plate cannot
-/// disagree about face orientation — `meshToVolume` signs the interior from
-/// that orientation, and an inward-wound face inverts the sign of everything
-/// downstream. The block is outward only for the corner order below, which
+/// disagree about face orientation: the fixtures are outward-wound like every
+/// kernel's meshes. Voxelization itself does not read the winding. The block is
+/// outward only for the corner order below, which
 /// `tests/box_fixture_agreement.rs` pins against the canonical box.
 pub fn axis_aligned_box(min: [f32; 3], max: [f32; 3]) -> Mesh {
     let [x0, y0, z0] = min;
