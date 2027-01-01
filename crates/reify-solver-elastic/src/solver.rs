@@ -683,7 +683,7 @@ mod tests {
 
         let mat = dimensionless_steel_like();
         let k_e = element_stiffness_p1(&UNIT_TET_P1, &mat);
-        assert_eq!(k_e.n_dofs, 12);
+        assert_eq!(k_e.n_dofs(), 12);
 
         // 4 tets fanning around central node 0.
         let conns: [[usize; 4]; 4] = [[0, 1, 2, 3], [0, 4, 5, 6], [0, 7, 8, 9], [0, 10, 11, 12]];

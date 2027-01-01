@@ -140,21 +140,17 @@ mod tests {
         scaled_p2_phys_nodes(1.0)
     }
 
-    fn read(k: &ElementStiffness, i: usize, j: usize) -> f64 {
-        k.data[i * k.n_dofs + j]
-    }
-
     #[test]
     fn returns_30x30_matrix() {
         let k_g = geometric_element_stiffness_tet_p2(&unit_p2(), &InitialStress3::uniaxial_z(-1.0));
-        assert_eq!(k_g.n_dofs, 30);
-        assert_eq!(k_g.data.len(), 900);
+        assert_eq!(k_g.n_dofs(), 30);
+        assert_eq!(k_g.as_row_major().len(), 900);
     }
 
     #[test]
     fn zero_stress_yields_zero_matrix() {
         let k_g = geometric_element_stiffness_tet_p2(&unit_p2(), &InitialStress3::zero());
-        for &v in &k_g.data {
+        for &v in k_g.as_row_major() {
             assert_eq!(v, 0.0, "σ=0 ⇒ K_g ≡ 0 entrywise");
         }
     }
@@ -164,8 +160,8 @@ mod tests {
         let k_g = geometric_element_stiffness_tet_p2(&unit_p2(), &InitialStress3::uniaxial_z(-2.5));
         for i in 0..30 {
             for j in 0..30 {
-                let lhs = read(&k_g, i, j);
-                let rhs = read(&k_g, j, i);
+                let lhs = k_g.get(i, j);
+                let rhs = k_g.get(j, i);
                 let scale = lhs.abs().max(rhs.abs()).max(1.0);
                 assert!(
                     (lhs - rhs).abs() < 1e-12 * scale,
@@ -185,7 +181,7 @@ mod tests {
                         if alpha == beta {
                             continue;
                         }
-                        let v = read(&k_g, 3 * a + alpha, 3 * b + beta);
+                        let v = k_g.get(3 * a + alpha, 3 * b + beta);
                         assert_eq!(v, 0.0, "(a,b,α,β)=({a},{b},{alpha},{beta}) must be 0");
                     }
                 }
@@ -197,14 +193,16 @@ mod tests {
     fn linear_in_stress_magnitude() {
         let k1 = geometric_element_stiffness_tet_p2(&unit_p2(), &InitialStress3::uniaxial_z(-1.0));
         let k2 = geometric_element_stiffness_tet_p2(&unit_p2(), &InitialStress3::uniaxial_z(-2.0));
+        let k1 = k1.as_row_major();
+        let k2 = k2.as_row_major();
         for i in 0..900 {
-            let want = 2.0 * k1.data[i];
-            let got = k2.data[i];
-            let scale = want.abs().max(k1.data[i].abs()).max(1.0);
+            let want = 2.0 * k1[i];
+            let got = k2[i];
+            let scale = want.abs().max(k1[i].abs()).max(1.0);
             assert!(
                 (got - want).abs() < 1e-12 * scale,
                 "linearity at [{i}]: got {got}, expected 2·{} = {want}",
-                k1.data[i],
+                k1[i],
             );
         }
     }
@@ -220,7 +218,7 @@ mod tests {
             let mut ku = [0.0_f64; 30];
             for (i, ku_i) in ku.iter_mut().enumerate() {
                 for (j, &u_j) in u.iter().enumerate() {
-                    *ku_i += read(&k_g, i, j) * u_j;
+                    *ku_i += k_g.get(i, j) * u_j;
                 }
             }
             let linf = ku.iter().fold(0.0_f64, |acc, x| acc.max(x.abs()));
@@ -255,19 +253,19 @@ mod tests {
         let k_g = geometric_element_stiffness_tet_p2(&unit_p2(), &InitialStress3::uniaxial_z(-1.0));
         // Corner node 3 (at z=1): K_g[11,11] = -0.1 (4-pt Stroud integrates degree-2 exactly).
         assert!(
-            (read(&k_g, 11, 11) - (-0.1)).abs() < 1e-14,
+            (k_g.get(11, 11) - (-0.1)).abs() < 1e-14,
             "K_g[11,11] expected -0.1, got {}",
-            read(&k_g, 11, 11),
+            k_g.get(11, 11),
         );
         // Corner node 0 (at origin): same analytic value by symmetry.
         assert!(
-            (read(&k_g, 2, 2) - (-0.1)).abs() < 1e-14,
+            (k_g.get(2, 2) - (-0.1)).abs() < 1e-14,
             "K_g[2,2] expected -0.1, got {}",
-            read(&k_g, 2, 2),
+            k_g.get(2, 2),
         );
         // Corner nodes 1, 2 (no z-gradient): diagonal entries must be exactly 0.
-        assert_eq!(read(&k_g, 5, 5), 0.0, "K_g[5,5] (z-DOF of node 1) must be 0");
-        assert_eq!(read(&k_g, 8, 8), 0.0, "K_g[8,8] (z-DOF of node 2) must be 0");
+        assert_eq!(k_g.get(5, 5), 0.0, "K_g[5,5] (z-DOF of node 1) must be 0");
+        assert_eq!(k_g.get(8, 8), 0.0, "K_g[8,8] (z-DOF of node 2) must be 0");
     }
 
     #[cfg(debug_assertions)]

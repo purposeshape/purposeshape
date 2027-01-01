@@ -39,8 +39,8 @@ pub fn dimensionless_steel_like() -> IsotropicElastic {
 
 /// Compute K · u for a row-major `ElementStiffness`.
 pub(crate) fn matvec(k: &ElementStiffness, u: &[f64]) -> Vec<f64> {
-    assert_eq!(k.n_dofs, u.len());
-    let n = k.n_dofs;
+    assert_eq!(k.n_dofs(), u.len());
+    let n = k.n_dofs();
     let mut out = vec![0.0; n];
     for (i, out_i) in out.iter_mut().enumerate() {
         for (j, &u_j) in u.iter().enumerate() {

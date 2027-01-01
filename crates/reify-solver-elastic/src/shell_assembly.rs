@@ -1084,8 +1084,11 @@ mod tests {
     #[test]
     fn shell_element_stiffness_returns_18_by_18_for_unit_triangle() {
         let k = shell_element_stiffness(&UNIT_TRI, 0.05, &steel_like());
-        assert_eq!(k.n_dofs, Mitc3Plus::N_DOFS);
-        assert_eq!(k.data.len(), Mitc3Plus::N_DOFS * Mitc3Plus::N_DOFS);
+        assert_eq!(k.n_dofs(), Mitc3Plus::N_DOFS);
+        assert_eq!(
+            k.as_row_major().len(),
+            Mitc3Plus::N_DOFS * Mitc3Plus::N_DOFS
+        );
     }
 
     // --- Membrane patch test (step 7) ---
@@ -1160,7 +1163,11 @@ mod tests {
         // cancellation in the partition-of-unity sum scales with K_max, so an
         // absolute 1e-9 is too strict when E=200 GPa (K entries ~5e9).  Use
         // the same relative-scale pattern as the rotation null-space test.
-        let k_max = k.data.iter().copied().fold(0.0_f64, |a, x| a.max(x.abs()));
+        let k_max = k
+            .as_row_major()
+            .iter()
+            .copied()
+            .fold(0.0_f64, |a, x| a.max(x.abs()));
         let tol = 1e-9 * k_max.max(1.0);
         for axis in 0..3 {
             let mut u = [0.0_f64; Mitc3Plus::N_DOFS];
@@ -1212,7 +1219,11 @@ mod tests {
             let ku = matvec(&k, &u);
             let norm_ku = linf(&ku);
             // Tolerance relative to max absolute entry of K × |u| components
-            let ku_scale = k.data.iter().copied().fold(0.0_f64, |a, x| a.max(x.abs()));
+            let ku_scale = k
+                .as_row_major()
+                .iter()
+                .copied()
+                .fold(0.0_f64, |a, x| a.max(x.abs()));
             let tol = 1e-9 * ku_scale.max(1.0);
             assert!(
                 norm_ku < tol,
@@ -1240,12 +1251,12 @@ mod tests {
         // Shape: after static condensation of the 2 bubble DOFs the element
         // matrix is the standard 18×18 (324 entries), same size as bare MITC3.
         assert_eq!(
-            k.n_dofs,
+            k.n_dofs(),
             Mitc3Plus::N_DOFS,
             "MITC3+ must condense to N_DOFS = 18"
         );
         assert_eq!(
-            k.data.len(),
+            k.as_row_major().len(),
             Mitc3Plus::N_DOFS * Mitc3Plus::N_DOFS,
             "MITC3+ data length must be 18×18 = 324"
         );
@@ -1269,7 +1280,11 @@ mod tests {
         // condensation preserves these modes because rigid modes are strain-free
         // (K·u_rigid = 0 in every block, including K_BN). Mirrors the bare-MITC3
         // null-space tests above.
-        let k_max = k.data.iter().copied().fold(0.0_f64, |a, x| a.max(x.abs()));
+        let k_max = k
+            .as_row_major()
+            .iter()
+            .copied()
+            .fold(0.0_f64, |a, x| a.max(x.abs()));
         let tol = 1e-9 * k_max.max(1.0);
 
         // (a) Rigid translations along each global axis.
@@ -1545,15 +1560,15 @@ mod tests {
             let k_bare = shell_element_stiffness(nodes, t, &mat);
             let k_plus = shell_element_stiffness_mitc3_plus(nodes, t, &mat);
             let k_max = k_bare
-                .data
+                .as_row_major()
                 .iter()
                 .copied()
                 .fold(0.0_f64, |a, x| a.max(x.abs()));
             let tol = 1e-9 * k_max.max(1.0);
             let max_diff = k_bare
-                .data
+                .as_row_major()
                 .iter()
-                .zip(k_plus.data.iter())
+                .zip(k_plus.as_row_major().iter())
                 .fold(0.0_f64, |acc, (a, b)| acc.max((a - b).abs()));
             assert!(
                 max_diff > tol,
@@ -2033,12 +2048,12 @@ mod tests {
 
         // (i) Shape: 18×18 after static condensation of the 2 bubble DOFs.
         assert_eq!(
-            k.n_dofs,
+            k.n_dofs(),
             Mitc3Plus::N_DOFS,
             "degenerate element must condense to N_DOFS = 18"
         );
         assert_eq!(
-            k.data.len(),
+            k.as_row_major().len(),
             Mitc3Plus::N_DOFS * Mitc3Plus::N_DOFS,
             "degenerate data length must be 18×18 = 324"
         );
@@ -2061,7 +2076,11 @@ mod tests {
         // rigid-rotation mode u_i = ω×(x_i−c), θ_i = ω is strain-free for ANY
         // directors: u_h(ξ,η,ζ) ≡ ω×(X−c), so the velocity gradient is skew(ω)
         // (symmetric strain 0) and the exact covariant shear vanishes too.
-        let k_max = k.data.iter().copied().fold(0.0_f64, |a, x| a.max(x.abs()));
+        let k_max = k
+            .as_row_major()
+            .iter()
+            .copied()
+            .fold(0.0_f64, |a, x| a.max(x.abs()));
         let tol = 1e-9 * k_max.max(1.0);
 
         // (a) Rigid translations along each global axis.
@@ -2218,12 +2237,12 @@ mod tests {
 
         // (i) Shape: 18×18 after static condensation of the 2 bubble DOFs.
         assert_eq!(
-            k.n_dofs,
+            k.n_dofs(),
             Mitc3Plus::N_DOFS,
             "ANS degenerate element must condense to N_DOFS = 18"
         );
         assert_eq!(
-            k.data.len(),
+            k.as_row_major().len(),
             Mitc3Plus::N_DOFS * Mitc3Plus::N_DOFS,
             "ANS degenerate data length must be 18×18 = 324"
         );
@@ -2247,7 +2266,11 @@ mod tests {
         // any rigid mode (covariant membrane strain is the genuine strain); the
         // displacement bending remainder and transverse shear are unchanged from
         // the non-ANS substrate, so the 6-dim null space is preserved.
-        let k_max = k.data.iter().copied().fold(0.0_f64, |a, x| a.max(x.abs()));
+        let k_max = k
+            .as_row_major()
+            .iter()
+            .copied()
+            .fold(0.0_f64, |a, x| a.max(x.abs()));
         let tol = 1e-9 * k_max.max(1.0);
 
         for axis in 0..3 {
@@ -2340,7 +2363,7 @@ mod tests {
     fn element_eigenvalues(k: &ElementStiffness) -> Vec<f64> {
         use crate::eigensolve::{EigenSolverOptions, solve_eigen_dense};
         use faer::sparse::{SparseRowMat, Triplet};
-        let n = k.n_dofs;
+        let n = k.n_dofs();
         let mut k_trips: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(n * n);
         for i in 0..n {
             for j in 0..n {
@@ -2371,7 +2394,10 @@ mod tests {
     /// Max absolute entry of an element stiffness matrix (the matrix scale used
     /// for relative tolerances).
     fn element_k_max(k: &ElementStiffness) -> f64 {
-        k.data.iter().copied().fold(0.0_f64, |a, x| a.max(x.abs()))
+        k.as_row_major()
+            .iter()
+            .copied()
+            .fold(0.0_f64, |a, x| a.max(x.abs()))
     }
 
     /// Equilateral triangle in the xy-plane (unit edge), so a cyclic node

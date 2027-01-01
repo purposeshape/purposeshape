@@ -427,8 +427,13 @@ mod tests {
         {
             let legacy = element_stiffness_p1(&UNIT_TET_P1, &mat);
             let via_d = element_stiffness_generic_with_d_global(&TetP1, &UNIT_TET_P1[..], &d_mat);
-            assert_eq!(via_d.n_dofs, legacy.n_dofs, "TetP1 n_dofs mismatch");
-            for (i, (got, want)) in via_d.data.iter().zip(legacy.data.iter()).enumerate() {
+            assert_eq!(via_d.n_dofs(), legacy.n_dofs(), "TetP1 n_dofs mismatch");
+            for (i, (got, want)) in via_d
+                .as_row_major()
+                .iter()
+                .zip(legacy.as_row_major())
+                .enumerate()
+            {
                 assert_eq!(
                     got.to_bits(),
                     want.to_bits(),
@@ -441,8 +446,13 @@ mod tests {
             let phys = scaled_p2_phys_nodes(1.0);
             let legacy = element_stiffness_p2(&phys, &mat);
             let via_d = element_stiffness_generic_with_d_global(&TetP2, &phys[..], &d_mat);
-            assert_eq!(via_d.n_dofs, legacy.n_dofs, "TetP2 n_dofs mismatch");
-            for (i, (got, want)) in via_d.data.iter().zip(legacy.data.iter()).enumerate() {
+            assert_eq!(via_d.n_dofs(), legacy.n_dofs(), "TetP2 n_dofs mismatch");
+            for (i, (got, want)) in via_d
+                .as_row_major()
+                .iter()
+                .zip(legacy.as_row_major())
+                .enumerate()
+            {
                 assert_eq!(
                     got.to_bits(),
                     want.to_bits(),
@@ -455,8 +465,13 @@ mod tests {
             let phys = scaled_unit_hex_phys_nodes(1.0);
             let legacy = element_stiffness_hex_p1(&phys, &mat);
             let via_d = element_stiffness_generic_with_d_global(&HexP1, &phys[..], &d_mat);
-            assert_eq!(via_d.n_dofs, legacy.n_dofs, "HexP1 n_dofs mismatch");
-            for (i, (got, want)) in via_d.data.iter().zip(legacy.data.iter()).enumerate() {
+            assert_eq!(via_d.n_dofs(), legacy.n_dofs(), "HexP1 n_dofs mismatch");
+            for (i, (got, want)) in via_d
+                .as_row_major()
+                .iter()
+                .zip(legacy.as_row_major())
+                .enumerate()
+            {
                 assert_eq!(
                     got.to_bits(),
                     want.to_bits(),
@@ -469,8 +484,13 @@ mod tests {
             let phys = scaled_unit_wedge_phys_nodes(1.0);
             let legacy = element_stiffness_wedge_p1(&phys, &mat);
             let via_d = element_stiffness_generic_with_d_global(&WedgeP1, &phys[..], &d_mat);
-            assert_eq!(via_d.n_dofs, legacy.n_dofs, "WedgeP1 n_dofs mismatch");
-            for (i, (got, want)) in via_d.data.iter().zip(legacy.data.iter()).enumerate() {
+            assert_eq!(via_d.n_dofs(), legacy.n_dofs(), "WedgeP1 n_dofs mismatch");
+            for (i, (got, want)) in via_d
+                .as_row_major()
+                .iter()
+                .zip(legacy.as_row_major())
+                .enumerate()
+            {
                 assert_eq!(
                     got.to_bits(),
                     want.to_bits(),
@@ -483,8 +503,8 @@ mod tests {
     #[test]
     fn p1_returns_12_by_12_stiffness() {
         let k = element_stiffness_p1(&UNIT_TET_P1, &dimensionless_steel_like());
-        assert_eq!(k.n_dofs, 12);
-        assert_eq!(k.data.len(), 144);
+        assert_eq!(k.n_dofs(), 12);
+        assert_eq!(k.as_row_major().len(), 144);
     }
 
     /// Asymmetric `d_mat` must trip the symmetry `debug_assert!` — pins
@@ -652,8 +672,8 @@ mod tests {
     fn p2_returns_30_by_30_stiffness() {
         let phys = scaled_p2_phys_nodes(1.0);
         let k = element_stiffness_p2(&phys, &dimensionless_steel_like());
-        assert_eq!(k.n_dofs, 30);
-        assert_eq!(k.data.len(), 900);
+        assert_eq!(k.n_dofs(), 30);
+        assert_eq!(k.as_row_major().len(), 900);
     }
 
     #[test]

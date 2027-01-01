@@ -127,8 +127,8 @@ mod tests {
     fn kg_returns_6x6() {
         let nodes = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
         let kg = geometric_element_stiffness_bar_p1(&nodes, 10.0);
-        assert_eq!(kg.n_dofs, 6);
-        assert_eq!(kg.data.len(), 36);
+        assert_eq!(kg.n_dofs(), 6);
+        assert_eq!(kg.as_row_major().len(), 36);
     }
 
     // (b) zero force → all-zero matrix
@@ -136,7 +136,7 @@ mod tests {
     fn kg_zero_force_yields_zero_matrix() {
         let nodes = [[0.0, 0.0, 0.0], [2.0, 3.0, 1.0]];
         let kg = geometric_element_stiffness_bar_p1(&nodes, 0.0);
-        for (idx, &v) in kg.data.iter().enumerate() {
+        for (idx, &v) in kg.as_row_major().iter().enumerate() {
             assert_eq!(v, 0.0, "kg[{idx}] = {v} with N=0, expected 0");
         }
     }
@@ -231,8 +231,10 @@ mod tests {
         let nodes = [[0.0, 0.0, 0.0], [0.0, 5.0, 0.0]];
         let kg1 = geometric_element_stiffness_bar_p1(&nodes, 10.0);
         let kg2 = geometric_element_stiffness_bar_p1(&nodes, 20.0);
+        let kg1 = kg1.as_row_major();
+        let kg2 = kg2.as_row_major();
         for i in 0..36 {
-            assert_close(kg2.data[i], 2.0 * kg1.data[i], 1e-12, &format!("linear-N idx {i}"));
+            assert_close(kg2[i], 2.0 * kg1[i], 1e-12, &format!("linear-N idx {i}"));
         }
     }
 
@@ -274,8 +276,8 @@ mod tests {
         let nodes = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
         let section = BarSection { youngs_modulus: 1.0, area: 1.0 };
         let kt = bar_tangent_stiffness(&nodes, &section, 0.0);
-        assert_eq!(kt.n_dofs, 6);
-        assert_eq!(kt.data.len(), 36);
+        assert_eq!(kt.n_dofs(), 6);
+        assert_eq!(kt.as_row_major().len(), 36);
     }
 
     // (b) zero force → K_t equals K_e entrywise
@@ -285,8 +287,10 @@ mod tests {
         let section = BarSection { youngs_modulus: 200.0e9, area: 1e-4 };
         let ke = element_stiffness_bar_p1(&nodes, &section);
         let kt = bar_tangent_stiffness(&nodes, &section, 0.0);
+        let ke = ke.as_row_major();
+        let kt = kt.as_row_major();
         for i in 0..36 {
-            assert_close(kt.data[i], ke.data[i], 1e-12, &format!("kt==ke idx {i}"));
+            assert_close(kt[i], ke[i], 1e-12, &format!("kt==ke idx {i}"));
         }
     }
 
@@ -320,10 +324,13 @@ mod tests {
         let ke = element_stiffness_bar_p1(&nodes, &section);
         let kg = geometric_element_stiffness_bar_p1(&nodes, n);
         let kt = bar_tangent_stiffness(&nodes, &section, n);
+        let ke = ke.as_row_major();
+        let kg = kg.as_row_major();
+        let kt = kt.as_row_major();
         for i in 0..36 {
             assert_close(
-                kt.data[i],
-                ke.data[i] + kg.data[i],
+                kt[i],
+                ke[i] + kg[i],
                 1e-12,
                 &format!("kt==ke+kg idx {i}"),
             );
