@@ -77,17 +77,6 @@ export default defineConfig({
     // off leaves that as the only registration (task 7642).
     env: { STL_SKIP_AUTO_CLEANUP: 'true' },
     exclude: NON_GUI_TEST_DIRECTORIES.map((directory) => `${directory}/**`),
-    transformMode: {
-      web: [/\.[jt]sx?$/],
-    },
-    server: {
-      deps: {
-        // vite-plugin-solid externals solid-js so Node resolves it.
-        // Add 'development' + 'browser' conditions so Node picks dist/dev.js
-        // (where createEffect works) instead of dist/server.js (no-op).
-        conditions: ['development', 'browser'],
-      },
-    },
     // Fork workers are reused across test files (isolate: false); whether a
     // file also gets a fresh module graph is decided per project below (task
     // 7642, see docs/notes/gui-vitest-shared-workers.md). The worker cap under
