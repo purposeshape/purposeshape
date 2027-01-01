@@ -76,6 +76,7 @@ mod purpose_application;
 mod purpose_body;
 mod purpose_definition;
 mod purpose_parameters;
+mod reached_directly;
 mod reached_functions;
 mod recursion;
 mod reference_table;
