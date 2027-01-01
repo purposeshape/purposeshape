@@ -18,6 +18,7 @@ Consumers:
 | **E13**: release-skip firing rate | `release_pass.decision` |
 | **D6**: fund the `env!()` relocation sweep only if the tax is ≥ 1 time-averaged core | E2's numbers |
 | **8827**: local merge-weight A/B: phase walls per concurrency stratum and window | `phase-report` (`started_at`, `wall_secs`, `steps[].wall_secs`, `steps[].concurrency`, `steps[].nextest`) |
+| **12931** (skip-unchanged-tests γ), and an operator asking what the test-unit cache saves or would save | `steps[].test_units` |
 
 ## Where the ledger lives, and why reify owns it
 
@@ -149,6 +150,7 @@ One JSON object per line.
 | `sccache` | `{before, after}`, raw `sccache --show-stats --stats-format=json` objects. Present on cargo-bearing steps only. When the wrapper is not sccache, or the call fails, the value is `{available: false, reason}` instead. |
 | `concurrency` | `{before, after}`, one per sccache snapshot. Contents are described below. |
 | `nextest` | The JUnit split, on nextest steps only. |
+| `test_units` | What dark-factory's test-unit cache did with the step's tests, on a step that was handed its session (described below). |
 | `run_all` | `run_all.sh`'s run, phase and member timing, folded from the event records it copied to the step file. Present on any step whose process tree ran it (normally `infra_pool`). |
 
 **Phases.** The normative definition is `Phase` in
@@ -228,6 +230,36 @@ because the debug and release passes share the file. Fields:
 
 If no fresh report exists, the split is `{available: false, reason:
 no-junit | stale-junit | unparseable-junit}`.
+
+### `test_units` block
+
+Dark-factory may start a verify inside a session of its test-unit cache
+(`docs/prds/v0_6/skip-unchanged-tests.md`, task 12930). Each step that verify
+hands the session to then has this block. Today that is each Rust pass's run,
+the three `*_nextest` phases; leaves γ and δ of that PRD add theirs. **A step
+without the key had no session**, so an absent key never means zero.
+
+| Field | Meaning |
+|---|---|
+| `class` | `rust`, `infra` or `gui`. |
+| `replayed` | Tests that did not run because a recording of theirs still held. Those of every program the pass left out are among them. |
+| `would_replay` | Tests whose recording held but that ran all the same. In the cache's log mode that is every one of them. |
+| `ran` | The other tests: they had no recording, or it no longer held. |
+| `programs_left_out` | Test programs the pass did not build. |
+| `tests_left_out` | The part of `replayed` that belongs to those programs, so no runner reported it. |
+
+`replayed`, `would_replay` and `ran` add up to all of the step's tests. The
+step's `nextest.tests` is that sum less `tests_left_out`, as long as every
+test was started through the cache: when its client cannot be started the
+runner starts the test itself, and the session does not hear of it. Each test
+counts once, by its first attempt.
+
+The counts come from the session's own report, `report.json` in the session's
+directory, which verify reads once, right after it closes the session, and
+which its closing lines and the test-count attestation use too. When there is
+none to count, the block is `{available: false, reason}`: the close failed or
+took too long, its report is incomplete or unreadable or disagrees with what
+verify built, or a signal ended the run before the session was closed.
 
 ### `run_all` block
 
