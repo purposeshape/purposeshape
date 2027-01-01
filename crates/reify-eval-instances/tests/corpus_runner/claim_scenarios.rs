@@ -10,7 +10,7 @@
 
 use reify_core::InstancePath;
 use reify_eval_instances::{
-    AnswerFailure, HostAnswer, InstanceFailure, SolveFailure, Unbuilt, UnbuiltSolve,
+    AnswerFailure, BlockedAt, HostAnswer, InstanceFailure, SolveFailure, Unbuilt, UnbuiltSolve,
 };
 
 use crate::answer_check::listed_unknowns;
@@ -310,7 +310,7 @@ fn an_auto_guarded_by_what_its_sub_decides_from_it_is_a_cycle() {
     let value = |millimetres: f64| HostAnswer::Value(mm(millimetres));
     let guard = path("Top.m/braces/guard[0]").steps().to_vec();
     let blocked_by_guard = SolveFailure::Blocked {
-        by: guard,
+        by: BlockedAt::Below(guard),
         constraints: Vec::new(),
     };
     for (sub, read, t) in [

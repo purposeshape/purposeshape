@@ -54,7 +54,7 @@ use reify_eval_instances::trial_walk::{
     TermSeen, VerdictSeen, Walked,
 };
 use reify_eval_instances::{
-    Decision, InnerReason, MeasureTree, PlaceName, Reason, TermValue, Trial, TrialVerdict,
+    BlockedAt, Decision, InnerReason, MeasureTree, PlaceName, Reason, TermValue, Trial, TrialVerdict,
     UnknownName,
 };
 
@@ -98,7 +98,7 @@ pub(crate) enum Judgement {
     /// instance, and `constraints` names, by the same steps, the counting
     /// constraints whose failure started there, in the order first read.
     Blocked {
-        by: Vec<PathStep>,
+        by: BlockedAt,
         constraints: Vec<Vec<PathStep>>,
     },
     /// A read is on a ring of waits.
@@ -229,7 +229,7 @@ struct Judged {
     turned_down_unnamed: bool,
     inner: Option<InnerReason>,
     nothing: Option<ShowsNothing>,
-    blocked: Option<Vec<PathStep>>,
+    blocked: Option<BlockedAt>,
     /// The constraints whose failure started where `blocked` names, each
     /// once, in the order first read.
     blocking: Vec<Vec<PathStep>>,
@@ -292,10 +292,12 @@ impl Judged {
         {
             self.turn_down(constraint);
         } else {
-            let start = failed
-                .starts()
-                .first()
-                .map_or_else(Vec::new, PlaceName::typed);
+            let start = BlockedAt::Below(
+                failed
+                    .starts()
+                    .first()
+                    .map_or_else(Vec::new, PlaceName::typed),
+            );
             let by = self.blocked.get_or_insert_with(|| start.clone());
             if *by == start
                 && let Some(verdict) = constraint

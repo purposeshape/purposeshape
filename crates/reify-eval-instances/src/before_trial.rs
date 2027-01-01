@@ -6,9 +6,9 @@
 //! Each function gives facts, never what a body answers: a read that failed
 //! is a [`ReadFailed`], which the caller's own `core_seam` turns into its
 //! answer (rule 9 of the solve plan, rule 8 of the instance plan): the
-//! solve's failure "blocked" naming it ([`ReadFailed::blocked`]), where a
-//! typed step below the instance names it, and otherwise the core's
-//! blocked-by at its ref.
+//! solve's failure "blocked" naming it ([`ReadFailed::blocked`]) by its typed
+//! steps, below the instance or below the instance that wrote it; and for a
+//! problem, which no typed step names so, the core's blocked-by at its ref.
 //!
 //! How an instance is laid out stays this crate's (decision D2). A body
 //! holds its problem as an [`OwnProblem`], which only [`problem`] makes,
@@ -32,14 +32,14 @@ use reify_eval_source::WriterRead;
 use crate::affect::{BelowReach, Input, InputAffects, ProblemRelation, Reach, Reached};
 use crate::cause::Class;
 use crate::cause_follow::{self, FollowerSeam, Following};
-use crate::constraint_name::{ConstraintName, GuardName, Located, PlaceName, UnknownName};
+use crate::constraint_name::{ConstraintName, GuardName, Located, PlaceName, UnknownName, typed};
 use crate::core_seam::{self, Answered, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
 use crate::problem::{GuardAt, GuardedLink, PlacementAuto, Problem, ProblemUnknown, UnknownSort};
 use crate::relation_index::RelationIndex;
 use crate::relation_steps::{holds as listed_in, step};
-use crate::solve_failure::SolveFailure;
+use crate::solve_failure::{BlockedAt, SolveFailure};
 use crate::step_map;
 
 /// The binding of a solve's declaration that names its own instance.
@@ -60,9 +60,8 @@ pub const BINDINGS: [&str; 2] = [INSTANCE, WRITER];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadFailed {
     at: Ref,
-    /// The typed steps of what failed below the solve's instance; none
-    /// where no typed step names it.
-    below: Option<Vec<PathStep>>,
+    /// What failed, as the solve's own failure names it; none for a problem.
+    named: Option<BlockedAt>,
 }
 
 impl ReadFailed {
@@ -70,23 +69,25 @@ impl ReadFailed {
     pub(crate) fn below(steps: &[Step]) -> Self {
         Self {
             at: below_instance(steps),
-            below: Some(steps.iter().flat_map(step_map::typed).collect()),
+            named: Some(BlockedAt::Below(typed(steps))),
         }
     }
 
     /// The name at `steps` below the solve's writer failed.
     pub(crate) fn at_writer(steps: &[Step]) -> Self {
-        Self::untyped(
-            steps
+        Self {
+            at: steps
                 .iter()
                 .fold(Ref::binding(WRITER), |at, step| at.step(step.clone())),
-        )
+            named: Some(BlockedAt::AtWriter(typed(steps))),
+        }
     }
 
-    /// What failed at `at` has no typed step below the solve's instance:
-    /// the instance's own problem, or a name read at its writer.
+    /// The problem at `at` failed, the instance's own or its writer's: what
+    /// an instance tells a solve, and nothing a program writes, so it is
+    /// named by its ref alone.
     pub(crate) fn untyped(at: Ref) -> Self {
-        Self { at, below: None }
+        Self { at, named: None }
     }
 
     /// The ref of what failed.
@@ -96,13 +97,13 @@ impl ReadFailed {
     }
 
     /// The solve's failure "blocked", naming what failed by its typed steps
-    /// below the solve's instance (PRD 5.8, decision D10): a given
-    /// argument's cell, or a guard's. None where no typed step names it,
-    /// the instance's own problem or a name read at its writer; the body
-    /// then answers the core's blocked-by at [`ReadFailed::at`].
+    /// (PRD 5.8, decision D10): below the solve's instance, a given
+    /// argument's cell or a guard's; below the instance that wrote it, what
+    /// the braces read of that instance. None for a problem; the body then
+    /// answers the core's blocked-by at [`ReadFailed::at`].
     // G-allow: a solve's body answers "blocked" with it (reify-eval-solve)
     pub fn blocked(&self) -> Option<SolveFailure> {
-        self.below.clone().map(|by| SolveFailure::Blocked {
+        self.named.clone().map(|by| SolveFailure::Blocked {
             by,
             // Read before the first trial: no constraint's failure.
             constraints: Vec::new(),
@@ -444,9 +445,8 @@ pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
 pub(crate) struct GivenRead {
     pub(crate) input: Input,
     pub(crate) at: Ref,
-    /// The typed steps, below the solve's instance, that name what is read;
-    /// none where no typed step does.
-    below: Option<Vec<PathStep>>,
+    /// What is read, as a solve blocked by it names it.
+    named: BlockedAt,
 }
 
 impl GivenRead {
@@ -455,7 +455,7 @@ impl GivenRead {
     /// `/handed[p]`, and what the braces read of their writer at the very cell
     /// the line reads, below the writer: a member's, or the value of an
     /// instance a function takes (`/as-value`). The one place each kind of
-    /// input is mapped to where it is read.
+    /// input is mapped to where it is read, and to what names it.
     ///
     /// A plain value's cell is there whatever the subs on the path are
     /// ([`crate::handed_cells`]), so a guard on the path the solve's own
@@ -463,14 +463,14 @@ impl GivenRead {
     /// by the typed steps of the parameter the path ends at, since none
     /// names that cell.
     fn of(input: Input) -> Self {
-        let (at, below) = match &input {
+        let (at, named) = match &input {
             Input::Parameter(name) => (
                 below_instance([&step_map::member(name)]),
-                Some(vec![PathStep::Member(name.clone())]),
+                BlockedAt::Below(vec![PathStep::Member(name.clone())]),
             ),
             Input::Handed(path) => (
                 below_instance([&step_map::handed(path)]),
-                Some(
+                BlockedAt::Below(
                     path.through()
                         .iter()
                         .chain([path.parameter()])
@@ -479,16 +479,19 @@ impl GivenRead {
                         .collect(),
                 ),
             ),
-            Input::Writer(read) => (cell_at_writer(&read.cell_steps()), None),
+            Input::Writer(read) => {
+                let steps = read.cell_steps();
+                (cell_at_writer(&steps), BlockedAt::AtWriter(steps))
+            }
         };
-        Self { input, at, below }
+        Self { input, at, named }
     }
 
     /// What it answers where the read failed.
     fn failed(self) -> ReadFailed {
         ReadFailed {
             at: self.at,
-            below: self.below,
+            named: Some(self.named),
         }
     }
 }
@@ -716,7 +719,7 @@ mod tests {
     use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
     use crate::problem::{GuardedLink, UnknownSort};
     use crate::relation_steps::{assert_costs_what_is_listed, taken_by};
-    use crate::solve_failure::SolveFailure;
+    use crate::solve_failure::{BlockedAt, SolveFailure};
     use crate::step_map;
     use crate::test_support::{self, Wide, compiled, member_step, wide_group};
 
@@ -733,7 +736,9 @@ mod tests {
         assert_eq!(
             argument.blocked(),
             Some(SolveFailure::Blocked {
-                by: vec![PathStep::Member(PathName::new("load").expect("a name"))],
+                by: BlockedAt::Below(vec![PathStep::Member(
+                    PathName::new("load").expect("a name")
+                )]),
                 constraints: Vec::new(),
             })
         );
@@ -741,10 +746,10 @@ mod tests {
         assert_eq!(
             guard.blocked(),
             Some(SolveFailure::Blocked {
-                by: vec![
+                by: BlockedAt::Below(vec![
                     PathStep::Member(PathName::new("s").expect("a name")),
                     PathStep::Guard(1),
-                ],
+                ]),
                 constraints: Vec::new(),
             })
         );
@@ -765,22 +770,58 @@ mod tests {
         assert_eq!(
             failed.blocked(),
             Some(SolveFailure::Blocked {
-                by: vec![PathStep::Member(name("leaf")), PathStep::Member(name("t"))],
+                by: BlockedAt::Below(vec![
+                    PathStep::Member(name("leaf")),
+                    PathStep::Member(name("t"))
+                ]),
                 constraints: Vec::new(),
             })
         );
     }
 
-    /// The instance's own problem and a name read at the writer have no
-    /// typed step below the instance: the body answers the core's
-    /// blocked-by at the ref instead.
+    /// What a line of the braces reads of their writer is named below the
+    /// writer, by the steps of the very cell it is read at, so a solve
+    /// blocked by it says which instance the steps are below. A read of the
+    /// flat problem outside its owner is named so too.
     #[test]
-    fn a_failed_read_no_typed_step_names_gives_no_solve_failure() {
-        let writer = Ref::binding(WRITER).step(member_step("w"));
-        assert_eq!(ReadFailed::untyped(writer.clone()).blocked(), None);
-        assert_eq!(*ReadFailed::untyped(writer.clone()).at(), writer);
+    fn a_failed_read_of_the_writer_blocks_the_solve_naming_it_below_the_writer() {
+        let definitions = compiled(
+            "structure def Leaf { param t : Length = 1mm }\n\
+             structure def Plate { let x : Length = auto }\n\
+             structure def Asm { sub leaf : Leaf  sub p : Plate { constraint x >= self.leaf.t } \
+             }\n",
+        );
+        let own = written_problem(&definitions, "Plate", "Asm", "p");
+        let group = [unknown_named(&own, "x")];
+        let [read] = <[GivenRead; 1]>::try_from(given_reads(&own, own.inputs_given_to(&group)))
+            .unwrap_or_else(|_| panic!("`x` is given the one read of the writer"));
+        let at = Ref::binding(WRITER)
+            .step(member_step("leaf"))
+            .step(member_step("t"));
+        let blocked = SolveFailure::Blocked {
+            by: BlockedAt::AtWriter(vec![
+                PathStep::Member(name("leaf")),
+                PathStep::Member(name("t")),
+            ]),
+            constraints: Vec::new(),
+        };
+        for failed in [
+            read.failed(),
+            ReadFailed::at_writer(&[member_step("leaf"), member_step("t")]),
+        ] {
+            assert_eq!(*failed.at(), at);
+            assert_eq!(failed.blocked(), Some(blocked.clone()));
+        }
+    }
+
+    /// An instance's problem is nothing a program writes: the body answers
+    /// the core's blocked-by at its ref instead.
+    #[test]
+    fn a_failed_problem_gives_no_solve_failure() {
         let problem = Ref::binding(INSTANCE).step(step_map::problem());
-        assert_eq!(ReadFailed::untyped(problem).blocked(), None);
+        let failed = ReadFailed::untyped(problem.clone());
+        assert_eq!(failed.blocked(), None);
+        assert_eq!(*failed.at(), problem);
     }
 
     /// A body reads how its placement's `auto` is written from its own

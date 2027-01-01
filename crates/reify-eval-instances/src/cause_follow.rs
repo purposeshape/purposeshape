@@ -69,8 +69,8 @@ use crate::constraint_name::{Located, PlaceName};
 use crate::core_seam::Read;
 use crate::declarations::{self, CollectionAt, MadeList};
 use crate::problem::{ChildInstances, ConstraintShape, HandedRead, Problem};
-use crate::solve_failure::{SolveFailure, SolvesOwn};
-use crate::step_map;
+use crate::solve_failure::{BlockedAt, SolveFailure, SolvesOwn};
+use crate::step_map::{self, WriterOf, writer_of};
 use crate::verdict::{Verdict, VerdictState};
 
 /// A read the follower asks for: of what, at the node below the owner
@@ -838,35 +838,37 @@ impl FailureFollowing {
 /// Where the failure of the node at `from` starts when the node it read,
 /// at `read`, failed with `failure`, a solve's own "blocked" that names
 /// `from` among the constraints whose failure blocked it: where the
-/// solve's failure starts, its `by` below the solving instance
-/// ([`solving_instance`]). None for every other failure, and where the
-/// solve names no such constraint, so that reader starts at the node it
-/// read, as every reader of an unknown whose solve failed does. The one
-/// home of the rule, for both drivers of [`FailureFollowing`]
-/// (esc-11843-1): the ruled `blocked_by` rows of
+/// solve's failure starts, its `by`, both named from the solving instance
+/// ([`solving_instance`], [`SolveFailure::below`]); outside the owner where
+/// the owner's own solve is blocked at the owner's writer. None for every
+/// other failure, and where the solve names no such constraint, so that
+/// reader starts at the node it read, as every reader of an unknown whose
+/// solve failed does. The one home of the rule, for both drivers of
+/// [`FailureFollowing`] (esc-11843-1): the ruled `blocked_by` rows of
 /// `solve-left-out/counting-constraint-that-fails-blocks-the-solve` give a
 /// constraint that reads only the blocked unknown the unknown, and the
 /// constraint whose own failure blocked the solve where that failure
 /// starts.
 fn named_blocking(from: &[Step], read: &[Step], failure: &Failure) -> Option<PlaceName> {
-    let Some(SolvesOwn::Solve(SolveFailure::Blocked { by, constraints })) =
-        SolveFailure::own_of(failure)
-    else {
+    let Some(SolvesOwn::Solve(own)) = SolveFailure::own_of(failure) else {
         return None;
     };
-    let instance = solving_instance(read);
-    let below = |steps: &[reify_core::PathStep]| {
-        step_map::core_steps(steps)
-            .ok()
-            .map(|core| joined(&instance, &core))
+    let SolveFailure::Blocked { by, constraints } = own.below(&solving_instance(read)) else {
+        return None;
     };
     let named = constraints
         .iter()
-        .any(|constraint| below(constraint).is_some_and(|at| at == from));
+        .any(|constraint| step_map::core_steps(constraint).is_ok_and(|at| at == from));
     if !named {
         return None;
     }
-    below(&by).map(|at| PlaceName::new(at, Located::Below))
+    let located = match by {
+        BlockedAt::Below(_) => Located::Below,
+        BlockedAt::AtWriter(_) => Located::Outside,
+    };
+    step_map::core_steps(by.steps())
+        .ok()
+        .map(|at| PlaceName::new(at, located))
 }
 
 /// The instance whose solve answered a solve's own failure at the node at
@@ -1102,22 +1104,13 @@ pub(crate) fn writer_below(instance: &[Step]) -> Option<Vec<Step>> {
     }
 }
 
-/// The writer of the instance at `instance`: its declarer, a collection's
-/// element's the collection's declarer; outside the owner for the owner;
-/// none for a made or an opened instance.
+/// Where the writer of the instance at `instance` is ([`writer_of`]);
+/// unplaced for an instance none wrote.
 fn writer(instance: &[Step]) -> Base {
-    let Some((last, declarer)) = instance.split_last() else {
-        return Base::Outside;
-    };
-    if step_map::is_made_or_opened(last) {
-        return Base::Unplaced;
-    }
-    if step_map::element_of(last).is_none() {
-        return Base::Below(declarer.to_vec());
-    }
-    match declarer.split_last() {
-        Some((_, collection_declarer)) => Base::Below(collection_declarer.to_vec()),
-        None => Base::Unplaced,
+    match writer_of(instance) {
+        WriterOf::Below(writer) => Base::Below(writer.to_vec()),
+        WriterOf::Outside => Base::Outside,
+        WriterOf::NoOne => Base::Unplaced,
     }
 }
 

@@ -9,7 +9,7 @@ use reify_eval_core::{Description, Failure, KindId, Ref, Step};
 
 use super::{FailureFollowing, FailureGot, FailureNext, FailureWanted, Placed};
 use crate::constraint_name::{Located, PlaceName};
-use crate::solve_failure::{SolveFailure, UnbuiltSolve};
+use crate::solve_failure::{BlockedAt, SolveFailure, UnbuiltSolve};
 use crate::step_map;
 use crate::test_support::member_step;
 
@@ -30,7 +30,7 @@ fn described(failure: SolveFailure) -> Failure {
 /// its instance.
 fn blocked(constraints: Vec<Vec<PathStep>>) -> Failure {
     described(SolveFailure::Blocked {
-        by: vec![typed_member("blank")],
+        by: BlockedAt::Below(vec![typed_member("blank")]),
         constraints,
     })
 }
@@ -107,6 +107,30 @@ fn an_inner_solve_s_named_constraint_is_matched_below_its_instance() {
     assert_eq!(inner, below(vec![member_step("a"), member_step("blank")]));
     let (outer, _, _) = ended(vec![step_map::constraint(0)], read.clone(), found());
     assert_eq!(outer, below(read));
+}
+
+/// A solve blocked at what its braces read of their writer names that place
+/// below the writer: the constraint it names starts there, below the owner
+/// for an inner solve, whose writer is below it, and outside the owner for
+/// the owner's own.
+#[test]
+fn a_constraint_a_solve_blocked_at_its_writer_names_starts_below_the_writer() {
+    let bad = || vec![member_step("bad"), member_step("w")];
+    let found = || {
+        described(SolveFailure::Blocked {
+            by: BlockedAt::AtWriter(vec![typed_member("bad"), typed_member("w")]),
+            constraints: vec![vec![PathStep::Braces, PathStep::Constraint(0)]],
+        })
+    };
+    let constraint = step_map::braces_constraint(0);
+    let (inner, _, _) = ended(
+        vec![member_step("m"), member_step("other"), constraint.clone()],
+        vec![member_step("m"), member_step("other"), member_step("w")],
+        found(),
+    );
+    assert_eq!(inner, below([vec![member_step("m")], bad()].concat()));
+    let (own, _, _) = ended(vec![constraint], vec![member_step("w")], found());
+    assert_eq!(own, PlaceName::new(bad(), Located::Outside));
 }
 
 /// A solve's own failure that is not "blocked" names no constraint: its

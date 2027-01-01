@@ -45,7 +45,7 @@ use crate::cause_follow::{
     self, FailureFollowing, FailureGot, FailureNext, FailureWanted, FollowerSeam, Following,
 };
 use crate::cell_result::CellResult;
-use crate::constraint_name::{self, PlaceName};
+use crate::constraint_name::PlaceName;
 use crate::core_seam::Read;
 use crate::measured::Measured;
 use crate::member_kinds::MemberKinds;
@@ -319,7 +319,8 @@ impl Host {
     /// and as a cell's otherwise, so a constraint that reads an unknown
     /// whose solve is blocked starts at the unknown, unless the solve names
     /// it among the constraints that blocked it; for a solve's own
-    /// "blocked", what blocks it, below the solve's instance
+    /// "blocked", what blocks it, which the solve names below its instance
+    /// or below the instance that wrote it, named below the root
     /// ([`SolveFailure::below`]). None where the answer is no blocked
     /// failure.
     // G-allow: the corpus runner compares its `blocked_by` rows with it (PRD solve-on-the-core 12.1 rule 9); the session layer (#10551) will explain a blocked answer by it
@@ -337,9 +338,8 @@ impl Host {
         if let Some(SolvesOwn::Solve(own @ SolveFailure::Blocked { .. })) =
             SolveFailure::own_of(&failure)
         {
-            let instance = constraint_name::typed(&cause_follow::solving_instance(&steps));
-            return Ok(match own.below(&instance) {
-                SolveFailure::Blocked { by, .. } => Some(vec![by]),
+            return Ok(match own.below(&cause_follow::solving_instance(&steps)) {
+                SolveFailure::Blocked { by, .. } => Some(vec![by.steps().to_vec()]),
                 SolveFailure::NotBuiltYet { .. } => None,
             });
         }

@@ -681,7 +681,7 @@ fn host_class(class: UndeterminedClass) -> Class {
 mod tests {
     use reify_core::{InstancePath, PathName, PathStep};
     use reify_eval_instances::{
-        AnswerFailure, Class, DecisionAnswer, GroupAnswer, GroupCounts, HostAnswer,
+        AnswerFailure, BlockedAt, Class, DecisionAnswer, GroupAnswer, GroupCounts, HostAnswer,
         InstanceFailure, KernelKind, ObjectiveLine, OutsideReadsAnswer, PlanningAnswer,
         ProblemAnswer, ProblemRelation, ReasonAnswer, SettledBy, SolveFailure, StoppedBy,
         SummaryAnswer, TrialStateAnswer, TrialVerdictAnswer, UnbuiltSolve, UnknownAnswer, Writer,
@@ -906,7 +906,7 @@ mod tests {
         let row = form(r#"failure = { code = "blocked", blocked_by = "Asm.y" }"#);
         let at = path("Asm.x");
         let own = HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::Blocked {
-            by: vec![PathStep::Member(PathName::new("y").expect("a name"))],
+            by: BlockedAt::Below(vec![PathStep::Member(PathName::new("y").expect("a name"))]),
             constraints: Vec::new(),
         }));
         let at_y: Blocked = Ok(Some(vec![vec![PathStep::Member(
