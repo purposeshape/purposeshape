@@ -69,6 +69,7 @@ mod cli_sweep_direction_forms;
 mod cli_test;
 mod cli_tensegrity_e2e;
 mod cli_tensegrity_t0a_golden;
+mod cli_thin_plate_static;
 mod cli_trait_assoc_fn_overload;
 mod cli_transform_consumer_length_diag;
 mod cli_transform_twist_dimension_diag;
