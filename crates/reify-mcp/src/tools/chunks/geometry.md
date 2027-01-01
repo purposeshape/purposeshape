@@ -453,9 +453,9 @@ structure def ClearanceGate {
     let fouls = intersects(housing, bracket)
     let gap = distance(housing, bracket)
 
-    // Pair the boolean with the scalar: `intersects` is exactly `d <= 0.0`
-    // with no tolerance argument (trap 6), so `not fouls` alone still admits
-    // a zero-gap face touch. `gap > 1mm` is what expresses the tolerance band.
+    // Pair the boolean with the scalar: `not fouls` alone admits any gap
+    // beyond the kernel's fixed 0.1 um contact floor (trap 6).
+    // `gap > 1mm` is what expresses a tolerance band.
     constraint not fouls
     constraint gap > 1mm
 }
@@ -508,17 +508,12 @@ a swept unary `interferes` is not.
 
 <!--
 SYNC: which trap below is pinned by an executable test, and where. The chunk guards
-(geometry_chunk_smoke.rs, and fence_gate.rs for the fences) establish only name existence +
-fence compile-acceptance, so these runtime claims would otherwise rot silently. Named here so a
-behaviour change lands in a file whose grep leads back to this doc — and so the UNPINNED ones
-are visibly unpinned rather than looking equally guarded.
+(geometry_chunk_smoke.rs, and fence_gate.rs for the fences) check only that names exist and fences
+compile, so these runtime claims would otherwise rot silently.
 
-FORMAT IS LOAD-BEARING. Every cite is written WHOLE on ONE line as `<path>::<fn_name>`, never
-wrapped across lines and never tabulated into a two-column layout.
-geometry_chunk_smoke.rs::cited_test_paths_in_the_chunk_resolve resolves each one against the
-tree — the file must exist and must declare that fn — so a renamed or deleted test is RED
-there rather than silently turning a PINNED row into a false claim. A wrapped path is
-invisible to that check, so keep one cite per line when editing this block.
+FORMAT IS LOAD-BEARING. Write every cite WHOLE on ONE line as `<path>::<fn_name>`:
+geometry_chunk_smoke.rs::cited_test_paths_in_the_chunk_resolve resolves each against the tree, so a
+renamed or deleted test is RED there, but a wrapped or tabulated path is invisible to it.
 
   trap 1 (build/eval catches it) — PINNED by
     crates/reify-cli/tests/harness_cli_gdt/cli_vc_clearance.rs::build_vc_bolt_pattern_clearance_satisfied
@@ -527,24 +522,27 @@ invisible to that check, so keep one cite per line when editing this block.
   trap 2 (inline arg -> undef) — PINNED by
     crates/reify-eval/tests/harness_kernel_realization/kernel_queries_intersects_smoke.rs::intersects_smoke_evals_expected_booleans
     (its IntersectsSmoke.undef_inline assertion: the cell must be None or Undef).
-  trap 3 (FORM A trio on plain geometry -> undef) — UNPINNED, prose only. Verified by hand
-    while probing; re-verify before trusting it.
+  trap 3 (FORM A trio on plain geometry -> undef) — UNPINNED, prose only. Verified by hand;
+    re-verify before trusting it.
   trap 4 (sub `at` pose not carried into snapshot) — UNPINNED, prose only. Substrate fix is
     owned by the constraint-driven-placement PRD track.
-  trap 5 (clamp to 0 on overlap; positive when disjoint; self-pair -> undef) — PINNED by
+  trap 5 (0 on overlap at any orientation; positive when disjoint; self-pair -> undef) — PINNED by
     crates/reify-eval/tests/harness_mechanism/mechanism_interference_smoke.rs::overlapping_cubes_one_pair_and_zero_clearance
     crates/reify-eval/tests/harness_mechanism/mechanism_interference_smoke.rs::disjoint_cubes_no_pairs_and_positive_clearance
     crates/reify-eval/tests/harness_mechanism/mechanism_interference_smoke.rs::single_body_self_pair_excluded
-  trap 5 (full CONTAINMENT reads dist 0 / intersects true, under OCCT) — UNPINNED HERE, prose
-    only. Measured 2026-08-23: strictly nested boxes, both argument orders, live disjoint
-    control. The executable pin is task #6269's, landing in
-    crates/reify-eval/tests/harness_kernel_realization/kernel_queries_intersects_smoke.rs.
-    OCCT-scoped: Manifold parity on a nested pair is unmeasured (task #6475).
-  trap 6 (`d <= 0.0`) — PINNED by
+    crates/reify-eval/tests/harness_mechanism/mechanism_interference_smoke.rs::body_inside_a_bar_turned_by_its_joint_interferes
+    crates/reify-cli/tests/harness_cli_check/cli_check_interference_verdicts.rs::check_reports_crossing_rotated_bars_violated
+    crates/reify-kernel-occt/tests/harness_occt/contact_floor_integration.rs::crossing_bodies_read_zero_at_every_rotation
+    crates/reify-kernel-manifold/tests/queries.rs::distance_of_crossing_rotated_bars_is_exactly_zero
+  trap 5 (full CONTAINMENT reads dist 0 / intersects true, under OCCT) — PINNED by
+    crates/reify-eval/tests/harness_kernel_realization/kernel_queries_intersects_smoke.rs::intersects_and_distance_detect_full_containment
+    Manifold parity on a nested pair is unmeasured (task #6475).
+  trap 6 (`d <= 0.0`, face touch, contact floor) — PINNED by
     crates/reify-eval/tests/harness_kernel_realization/kernel_queries_intersects_smoke.rs::intersects_smoke_evals_expected_booleans
-    Source of truth is crates/reify-eval/src/geometry_ops/selector_eval/live.rs's Bool(d <= 0.0). The
-    face-TOUCHING edge case specifically is UNPINNED; the test covers overlapping and
-    well-apart.
+    crates/reify-kernel-occt/tests/harness_occt/contact_floor_integration.rs::gaps_above_the_contact_floor_are_measured_and_gaps_below_it_are_contact
+    Sources of truth: crates/reify-eval/src/geometry_ops/selector_eval/live.rs's Bool(d <= 0.0) and
+    CONTACT_FLOOR_M in crates/reify-kernel-occt/cpp/shape_queries.cpp.
+  trap 6 (the small spline parts) — UNPINNED. Measured 2027-01-01 on OCCT 8.0.2.
 
 FORM A's posed and swept forms are pinned by
     crates/reify-eval/tests/harness_mechanism/mechanism_interference_smoke.rs::fk_posed_cubes_no_interference_and_correct_clearance
@@ -554,11 +552,10 @@ FORM A's posed and swept forms are pinned by
 Every one of these is a **silent wrong answer**, not an error — read them before writing a clearance
 gate.
 
-1. **Needs a realized kernel — which `reify check` now attaches.** Since task 5748 (landed
-   2026-08-28) `cmd_check` realizes geometry for any module that carries some, so on an OCCT build
-   BOTH forms get a real verdict under `reify check`: `clearance_oracle.ri` reports `OK` for its
-   `intersects`/`distance` constraints, and `vc_bolt_pattern_clearance.ri` reports `OK` for its
-   `min_clearance` one (flip either to an impossible bound and check reports `VIOLATED`). Gate
+1. **Needs a realized kernel — which `reify check` attaches.** It realizes geometry for any module
+   that carries some, so on an OCCT build BOTH forms get a real verdict: `clearance_oracle.ri`
+   reports `OK` for its `intersects`/`distance` constraints, and `vc_bolt_pattern_clearance.ri` for
+   its `min_clearance` one (flip either to an impossible bound and check reports `VIOLATED`). Gate
    clearance under `reify check`.
    Where you still get `INDETERMINATE` — and it is a graceful degradation, never a false verdict:
    a build without OCCT, and any kernel-less in-process engine (`Engine::new(.., None)`). Both still
@@ -582,17 +579,18 @@ gate.
    reached this way is **unposed**: it sits at the child's local origin. Bake placement into local
    lets (`translate(...)`) rather than relying on sub `at`. Nothing validates the body string at
    compile time. (Substrate fix is owned by the constraint-driven-placement PRD track.)
-5. **No penetration depth.** `min_clearance` and `distance` both report `0` on boundary-crossing
-   overlap — a kernel property, since OCCT's `BRepExtrema_DistShapeShape::Value()` is non-negative by
-   construction and Manifold's `min_gap` matches — so neither can rank interference severity, and an
-   objective that minimises penetration is flat inside the interference region. One rider: a self-pair
-   `min_clearance(s, id, id)` returns `undef`, not `0`.
+5. **No penetration depth.** `min_clearance` and `distance` both report exactly `0` on
+   boundary-crossing overlap, at any orientation and under both OCCT and Manifold (one exception:
+   trap 6) — so neither can rank interference severity, and an objective that minimises penetration
+   is flat inside the interference region. One rider: a self-pair `min_clearance(s, id, id)` returns
+   `undef`, not `0`.
    Full containment is **not** a blind spot. Under OCCT a solid strictly **nested** inside another,
-   with no boundary contact at all, likewise reads `distance = 0 m` and `intersects = true` — OCCT
-   classifies containment explicitly (`BRepExtrema_DistShapeShape::InnerSolution()`: "completely or
-   partially inside the solid"), and "non-negative by construction" includes zero. So
-   `constraint not fouls` covers nesting as well as boundary-crossing overlap. Measured
-   2026-08-23; the executable pin is task #6269's, in `kernel_queries_intersects_smoke.rs`.
+   with no boundary contact at all, likewise reads `distance = 0 m` and `intersects = true`, so
+   `constraint not fouls` covers nesting too.
    Scoped to **OCCT** — Manifold's answer on a strictly nested pair is unmeasured (task #6475).
-6. **`intersects` is `d <= 0.0`.** Face-touching parts therefore read `true`, and there is no
-   tolerance argument at any layer. For a tolerance band, write `distance(a, b) > tol` yourself.
+6. **`intersects` is `d <= 0.0`, and contact starts at 0.1 um.** Under OCCT any gap up to 0.1 um
+   (1e-7 m) is contact: `distance`/`min_clearance` answer exactly `0`, and `intersects`,
+   `interferes_with` and `interferes` report it. Face-touching parts therefore read `true`. The
+   floor is fixed, and no layer takes a tolerance argument; for a band, write `distance(a, b) > tol`.
+   Keep that scalar half of the gate for spline-surfaced parts under about 0.2 mm across: OCCT can
+   still read up to about 0.5 um between them when they cross.
