@@ -1619,6 +1619,7 @@ git:
     - "docs/prds/v0_6/units-length-gate-completion.md"
     - "docs/architecture-audit/g-tool-baseline-report.md"
     - "docs/prds/kernel-seam-contracts.md"
+    - "docs/prds/struct-ctor-field-type-conformance.survey.md"
     - "docs/prds/*.capability-manifest.md"
 
 # Unknown-config-key census allowlist (dark-factory task 2989, filed as reify
