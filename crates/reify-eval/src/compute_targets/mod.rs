@@ -55,6 +55,9 @@ pub(crate) mod node_patch;
 /// resolution to FE nodes on the mesh a static or modal solve runs on.
 pub(crate) mod point_support;
 pub mod shell_solve;
+// Everything that acts on the body an elastic static solve assembles
+// (coordinate-target-fea C4).
+pub(crate) mod solve_boundary;
 /// Solvers shared between the cases of one load-case sweep.
 mod solver_reuse;
 /// The warm state an elastic-static solve leaves for the next evaluation.

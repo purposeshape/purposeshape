@@ -201,6 +201,7 @@ use super::shell_solve::{
 use super::fea_diagnostics::{fea_diagnostic_to_core, fea_structured_detail};
 use super::node_patch::{self, PointTarget};
 use super::point_support;
+use super::solve_boundary::{BcNodeSetOverride, PressureSpec, SolveBoundary};
 use super::stdlib_inputs::{
     AdaptiveParams, ComponentRead, DecodeFailure, DecodeStdlibInput, DensityNeed,
     ELASTIC_STATIC_HONORED_SET, ElasticOptions, FaceSupportSpec, GravitySpec,
@@ -213,7 +214,7 @@ use super::static_linear_solve::{
     LinearSolveOptions, SolveEdge, StaticMesh, StaticSolveStop, WarmDonation,
     max_iter_not_applicable_warning, solve_static, strategy_info,
 };
-use super::synthetic_grid::{SyntheticGrid, SyntheticSolve, synthetic_grid};
+use super::synthetic_grid::SyntheticGrid;
 use crate::arg_acceptance::{dimensionless_spec, length_spec, pressure_spec};
 use reify_solver_elastic::diagnostics::DegenerateTet;
 use reify_solver_elastic::{
@@ -564,14 +565,14 @@ struct DecodedElasticInputs<'a> {
     loads: Vec<LoadSpec>,
     has_gravity: bool,
     heterogeneous: bool,
-    tip_force: [f64; 3],
-    pressures: Vec<PressureSpec>,
-    body_force: [f64; 3],
+    /// What acts on the body, before the route resolves any node set: its
+    /// `node_override` is `None` here (`tet_boundary_conditions` derives it).
+    boundary: SolveBoundary,
+    /// The body's uniform density; `None` when none applies (a heterogeneous
+    /// material, or one that declares no density and no Gravity needs).
+    density: Option<f64>,
     faces: Vec<FaceSupportSpec>,
-    points: Vec<PointTarget>,
     support_count: usize,
-    /// Whether the face clamp applies beside the point supports.
-    apply_face_clamp: bool,
     /// The `.ri` construction-site span of the supports list's first
     /// instance.
     supports_span: Option<SourceSpan>,
@@ -667,8 +668,8 @@ fn decode_elastic_inputs<'a>(
     // an unresolved position is omitted, quietly), then `collect_loads`
     // sums, in one pass:
     //
-    //   PointLoad    — force · direction → tip_force (a resultant spread as a
-    //                  uniform traction over the tip face).
+    //   PointLoad    — force · direction → boundary.tip_force (a resultant
+    //                  spread as a uniform traction over the tip face).
     //   PressureLoad — magnitude on a box face (x_min … z_max) → a
     //                  PressureSpec, assembled via apply_traction_load into
     //                  the same f vector. A face the box lacks is not applied
@@ -676,12 +677,12 @@ fn decode_elastic_inputs<'a>(
     //                  realized mesh the decoder refuses a PressureLoad
     //                  (`LoadPath::ElasticRealized`; its owner is named in
     //                  `stdlib_inputs::loads`), so that solve never receives one.
-    //   Gravity      — ρ · magnitude · direction → body_force, ρ the
-    //                  material's `density`, required only when a Gravity
-    //                  load needs it (a present one is checked on every
-    //                  solve). A heterogeneous material has no uniform ρ:
-    //                  its Gravity loads apply no body force, and the
-    //                  advisory says so.
+    //   Gravity      — magnitude · direction → boundary.gravity; the solve
+    //                  scales it by ρ, the material's `density`, required
+    //                  only when a Gravity load needs it (a present one is
+    //                  checked on every solve). A heterogeneous material has
+    //                  no uniform ρ: its Gravity loads apply no body force,
+    //                  and the advisory says so.
     //
     // All three compose: a scene may mix them in the same LoadCase.
     // The realized tet mesh, and the handle that carries it, are selected
@@ -716,18 +717,13 @@ fn decode_elastic_inputs<'a>(
         };
         homogeneous_density(&value_inputs[0], need).map_err(decode_failed)?
     };
-    let ExtractedLoads {
-        tip_force,
-        pressures,
-        body_force,
-        diagnostics: load_diagnostics,
-    } = collect_loads(&loads, density);
+    let (mut boundary, load_diagnostics) = collect_loads(&loads);
     let supports = decode_supports(&value_inputs[5]).map_err(decode_failed)?;
     let support_count = supports.len();
     let PartitionedSupports { faces, points } = partition_supports(supports);
     // The static path names no point by its list position (only modal
     // reports resolutions, ζ #8252), so it keeps the targets alone.
-    let points: Vec<PointTarget> = points.into_iter().map(|(_, target)| target).collect();
+    boundary.point_supports = points.into_iter().map(|(_, target)| target).collect();
 
     // ── (3a) Point supports (task 7189) ──────────────────────────────────────
     //
@@ -736,7 +732,7 @@ fn decode_elastic_inputs<'a>(
     // (support-realization-policy D8, ImplicitClamp{unless: PointOnly}):
     // supports add, never reinterpret, so a point-only model is held by
     // exactly its points (docs/notes/fea-point-supports.md).
-    let apply_face_clamp = points.is_empty() || !faces.is_empty();
+    boundary.apply_face_clamp = boundary.point_supports.is_empty() || !faces.is_empty();
 
     // The 6-param Field overload (task ε/#4757) declares no options, so
     // value_inputs has only 6 elements and `options` is `None`: no
@@ -767,13 +763,10 @@ fn decode_elastic_inputs<'a>(
         loads,
         has_gravity,
         heterogeneous,
-        tip_force,
-        pressures,
-        body_force,
+        boundary,
+        density,
         faces,
-        points,
         support_count,
-        apply_face_clamp,
         supports_span: first_instance_source_span(&value_inputs[5]),
         options,
         solve,
@@ -832,8 +825,11 @@ fn decide_shell_route(
             shell_threshold,
         )
     };
-    let (route, diagnostic) =
-        route_with_point_supports(classified_route, shell_force, !inputs.points.is_empty());
+    let (route, diagnostic) = route_with_point_supports(
+        classified_route,
+        shell_force,
+        !inputs.boundary.point_supports.is_empty(),
+    );
     route_diagnostics.extend(diagnostic);
     route
 }
@@ -852,13 +848,8 @@ fn push_pre_solve_advisories(
     route_diagnostics: &mut Vec<Diagnostic>,
     structured_detail: &mut Vec<StructuredComputeDetail>,
 ) {
-    // No-loads advisory: all applied forces are exactly zero.
-    // Forces come from user-provided `.ri` literals; they are never denormal in
-    // practice, so `== 0.0` is the correct predicate (not a relative epsilon).
-    // tip_force components == 0 ∧ pressures.is_empty() ∧ body_force == 0.
-    let no_tip_force = inputs.tip_force.iter().all(|&c| c == 0.0);
-    let no_body_force = inputs.body_force.iter().all(|&c| c == 0.0);
-    if no_tip_force && inputs.pressures.is_empty() && no_body_force {
+    // No-loads advisory: nothing the solve applies loads the body.
+    if inputs.boundary.applies_no_load(inputs.density) {
         route_diagnostics.push(fea_diagnostic_to_core(&FeaFailure::NoLoads, None));
     }
 
@@ -890,7 +881,9 @@ fn push_pre_solve_advisories(
         if let Some(detail) = fea_structured_detail(&failure) {
             structured_detail.push(StructuredComputeDetail::Fea(detail));
         }
-    } else if inputs.apply_face_clamp && !any_support_targets(&inputs.faces, SYNTHETIC_CLAMP_FACE) {
+    } else if inputs.boundary.apply_face_clamp
+        && !any_support_targets(&inputs.faces, SYNTHETIC_CLAMP_FACE)
+    {
         let failure = FeaFailure::UnderConstrained {
             support_count: inputs.support_count,
         };
@@ -1069,7 +1062,7 @@ fn solve_shell_route(
     mut route_diagnostics: Vec<Diagnostic>,
     structured_detail: Vec<StructuredComputeDetail>,
 ) -> ComputeOutcome {
-    let tip_force = inputs.tip_force;
+    let tip_force = inputs.boundary.tip_force;
     // Shell kernel takes a scalar transverse force; X/Y components are
     // ignored on the shell route (in-plane directional shell loading is
     // out of scope — task 4245 cylinder/PressureLoad exclusion).
@@ -1153,9 +1146,9 @@ fn tet_boundary_conditions(
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> BcNodeSetOverride {
     route_diagnostics.extend(point_support_violations(
-        &inputs.points,
+        &inputs.boundary.point_supports,
         route_mesh,
-        inputs.apply_face_clamp,
+        inputs.boundary.apply_face_clamp,
     ));
     let handle = inputs.realized_handle?;
     let (clamp, load, bc_diags) =
@@ -1188,7 +1181,7 @@ fn refuse_accrued_errors(route_diagnostics: &mut Vec<Diagnostic>) -> Result<(), 
     Ok(())
 }
 
-/// The single-shot tet solve, `solve_cantilever_fea` under `bcs`, and the
+/// The single-shot tet solve, `solve_cantilever_fea` under `boundary`, and the
 /// warm state it donates.
 ///
 /// It solves on `provided_mesh`, the realized tet `VolumeMesh` projected into
@@ -1213,7 +1206,7 @@ fn solve_single_shot(
     provided_mesh: Option<SolverMesh>,
     grid_override: Option<(usize, usize, usize)>,
     prior_warm_state: Option<&OpaqueState>,
-    bcs: &CantileverBcs,
+    boundary: &SolveBoundary,
     edge: &SolveEdge<'_>,
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(CantileverFeaSolve, WarmDonation), EarlyOutcome> {
@@ -1223,10 +1216,8 @@ fn solve_single_shot(
         inputs.width,
         inputs.height,
         provided_mesh,
-        inputs.tip_force,
-        &inputs.pressures,
-        inputs.body_force,
-        bcs,
+        boundary,
+        inputs.density,
         grid_override,
         inputs.solve,
         prior_warm_state,
@@ -1356,27 +1347,22 @@ fn solve_tet_route(
     mut route_diagnostics: Vec<Diagnostic>,
     structured_detail: Vec<StructuredComputeDetail>,
 ) -> Result<ComputeOutcome, EarlyOutcome> {
-    // The point-support part of the BCs decides the synthetic grid, ONCE: the
-    // cap Warning, the point-support validation and the single-shot solve
-    // all read this one `route_mesh` (ζ #8252).
-    let point_bcs = CantileverBcs {
-        node_override: None,
-        apply_face_clamp: inputs.apply_face_clamp,
-        point_supports: inputs.points.clone(),
-    };
+    // The decoded boundary's coordinate kinds decide the synthetic grid,
+    // ONCE: the cap Warning, the point-support validation and the single-shot
+    // solve all read this one `route_mesh` (ζ #8252).
     let route_mesh = TetRouteMesh::decide(
         provided_mesh,
-        &point_bcs,
+        &inputs.boundary,
         [inputs.length, inputs.width, inputs.height],
     );
     route_diagnostics.extend(route_mesh.capped_warning());
     let node_override = tet_boundary_conditions(inputs, &route_mesh, &mut route_diagnostics);
     refuse_accrued_errors(&mut route_diagnostics)?;
-    // The adaptive branch seeds its problem from `bcs.node_override`, the
-    // SAME BC selection this single-shot solve uses.
-    let bcs = CantileverBcs {
+    // The adaptive branch seeds its problem from this `boundary`, the SAME
+    // one the single-shot solve runs under.
+    let boundary = SolveBoundary {
         node_override,
-        ..point_bcs
+        ..inputs.boundary.clone()
     };
     let (provided_mesh, grid_override) = route_mesh.into_solve_mesh();
     let (fea, donation) = solve_single_shot(
@@ -1384,7 +1370,7 @@ fn solve_tet_route(
         provided_mesh,
         grid_override,
         prior_warm_state,
-        &bcs,
+        &boundary,
         edge,
         &mut route_diagnostics,
     )?;
@@ -1395,7 +1381,7 @@ fn solve_tet_route(
     let grid = seed_grid(&fea);
 
     let (aposteriori, refined_solve) =
-        adaptive_refinement(inputs, &bcs, &fea, &grid, edge, &mut route_diagnostics)?;
+        adaptive_refinement(inputs, &boundary, &fea, &grid, edge, &mut route_diagnostics)?;
     let reported = refined_solve.as_ref().unwrap_or(&fea);
     route_diagnostics.extend(max_iter_not_applicable_warning(
         &inputs.solve,
@@ -1418,7 +1404,7 @@ fn solve_tet_route(
 /// the dispatch was cancelled, else the failure carrying `route_diagnostics`.
 ///
 /// Four-way branch on `(adaptive, coordinate kind, model)`:
-///   - `adaptive && bcs.has_coordinate_kind()` (a PointSupport today) →
+///   - `adaptive && boundary.has_coordinate_kind()` (a PointSupport today) →
 ///     declined with a FeaAdaptiveDeclinedPointTarget warning (task 7189),
 ///     on the same predicate that selects the coordinate grid: both lanes
 ///     re-derive their BCs by a root-face rule (a root-clamped synthetic
@@ -1439,7 +1425,7 @@ fn solve_tet_route(
 /// Performance. Both lanes pay the coarse solve twice: the uniform lane's
 /// `CantileverAdaptiveProblem` seeds its grid at the exact legacy
 /// `synthetic_grid` resolution the single-shot `fea` solve already ran at
-/// (the lane is never entered when `bcs.has_coordinate_kind()`, the
+/// (the lane is never entered when `boundary.has_coordinate_kind()`, the
 /// predicate the decline above reads, so the legacy grid IS the grid `fea`
 /// meshed), and the localized lane's FIRST
 /// `solve_and_estimate` re-solves the very realized mesh `fea` was computed
@@ -1475,7 +1461,7 @@ fn solve_tet_route(
 /// factorisation itself, and the gmsh remesh, an FFI call, are not).
 fn adaptive_refinement(
     inputs: &DecodedElasticInputs<'_>,
-    bcs: &CantileverBcs,
+    boundary: &SolveBoundary,
     fea: &CantileverFeaSolve,
     grid: &GridSpec,
     edge: &SolveEdge<'_>,
@@ -1483,7 +1469,7 @@ fn adaptive_refinement(
 ) -> Result<(AposterioriParts, Option<CantileverFeaSolve>), EarlyOutcome> {
     let adaptive_request = inputs.options.map(|options| options.adaptive);
     let adaptive = adaptive_request.is_some_and(|params| params.adaptive);
-    if adaptive && bcs.has_coordinate_kind() {
+    if adaptive && boundary.has_coordinate_kind() {
         route_diagnostics.push(
             Diagnostic::warning(
                 "adaptive refinement is not yet supported with PointSupport; returning the \
@@ -1502,11 +1488,11 @@ fn adaptive_refinement(
             max_refinement_iterations: adaptive_params.max_refinement_iterations,
             max_dofs: adaptive_params.max_dofs,
         };
-        let lane_outcome = match localized_lane_seed(inputs, bcs, iso, route_diagnostics) {
+        let lane_outcome = match localized_lane_seed(inputs, boundary, iso, route_diagnostics) {
             Some(problem) => {
-                run_localized_lane(problem, &budget, inputs, bcs, iso, route_diagnostics)
+                run_localized_lane(problem, &budget, inputs, boundary, iso, route_diagnostics)
             }
-            None => run_uniform_lane(inputs, bcs, iso, &budget, route_diagnostics),
+            None => run_uniform_lane(inputs, boundary, iso, &budget, route_diagnostics),
         };
         let AdaptiveLaneOutcome {
             status,
@@ -1591,12 +1577,12 @@ fn adaptive_refinement(
 ///  * the boundary actually extracts.
 fn localized_lane_seed(
     inputs: &DecodedElasticInputs<'_>,
-    bcs: &CantileverBcs,
+    boundary: &SolveBoundary,
     iso: &IsotropicElastic,
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<RealizedAdaptiveProblem> {
     let vm = inputs.realized_handle.and_then(|h| h.volume_mesh())?;
-    if bcs.node_override.is_some() {
+    if boundary.node_override.is_some() {
         route_diagnostics.push(Diagnostic::warning(
             "adaptive refinement: selector-resolved boundary conditions are node \
              INDEX sets resolved against the pre-refinement mesh, and a remesh \
@@ -1618,9 +1604,8 @@ fn localized_lane_seed(
                 vm.clone(),
                 surface,
                 reify_solver_elastic::MeshingOptions::default(),
-                inputs.tip_force,
-                inputs.pressures.clone(),
-                inputs.body_force,
+                boundary.clone(),
+                inputs.density,
                 inputs.solve,
             );
             if seeded.is_none() {
@@ -1666,7 +1651,7 @@ fn localized_lane_seed(
 /// the single-shot solve.
 fn run_uniform_lane(
     inputs: &DecodedElasticInputs<'_>,
-    bcs: &CantileverBcs,
+    boundary: &SolveBoundary,
     iso: &IsotropicElastic,
     budget: &RefinementBudget,
     route_diagnostics: &mut Vec<Diagnostic>,
@@ -1675,19 +1660,20 @@ fn run_uniform_lane(
     // A realized seed's override indexes that seed's nodes, which name
     // unrelated nodes of the box: the box keeps its own root clamp and tip
     // load.
-    let node_override = bcs
-        .node_override
-        .clone()
-        .filter(|_| uniform_lane_solves_the_seed_geometry);
+    let boundary = SolveBoundary {
+        node_override: boundary
+            .node_override
+            .clone()
+            .filter(|_| uniform_lane_solves_the_seed_geometry),
+        ..boundary.clone()
+    };
     let mut problem = CantileverAdaptiveProblem::new(
         *iso,
         inputs.length,
         inputs.width,
         inputs.height,
-        inputs.tip_force,
-        inputs.pressures.clone(),
-        inputs.body_force,
-        node_override,
+        boundary,
+        inputs.density,
         inputs.solve,
     );
     let status = run_adaptive_refinement(&mut problem, budget, DORFLER_THETA);
@@ -1739,7 +1725,7 @@ fn run_localized_lane(
     mut problem: RealizedAdaptiveProblem,
     budget: &RefinementBudget,
     inputs: &DecodedElasticInputs<'_>,
-    bcs: &CantileverBcs,
+    boundary: &SolveBoundary,
     iso: &IsotropicElastic,
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<AdaptiveLaneOutcome, CantileverSolveError> {
@@ -1788,7 +1774,7 @@ fn run_localized_lane(
                  at runtime ({e}); falling back to uniform \
                  (non-mark-consuming) refinement"
             )));
-            run_uniform_lane(inputs, bcs, iso, budget, route_diagnostics)
+            run_uniform_lane(inputs, boundary, iso, budget, route_diagnostics)
         }
     }
 }
@@ -1992,61 +1978,6 @@ fn error_indicator_field(
 /// [`volume_mesh_to_solver_mesh`] / [`realized_solver_mesh`] and consumed by
 /// `solve_cantilever_fea`'s `provided_mesh` path (task 4091).
 type SolverMesh = (Vec<[f64; 3]>, Vec<[usize; 4]>);
-
-/// Per-side selector-resolved BC node-set override threaded into
-/// [`solve_cantilever_fea`] as `(clamp_override, load_override)` (task 4092): a
-/// `Some` side replaces that side's coordinate-based cantilever node set, a
-/// `None` side keeps it; the outer `None` (production today, no Load/Support
-/// `target`) keeps both coordinate selections — byte-identical to the pre-4092
-/// solver.
-type BcNodeSetOverride = Option<(Option<Vec<usize>>, Option<Vec<usize>>)>;
-
-/// The boundary conditions [`solve_cantilever_fea`] applies: the task-4092
-/// selector override, whether the (root or overridden) face clamp applies, and
-/// the coordinate-addressed point supports unioned on top of it (task 7189).
-/// `Default` is the legacy cantilever: root clamp, no override, no points.
-#[derive(Clone, Debug)]
-pub(crate) struct CantileverBcs {
-    pub node_override: BcNodeSetOverride,
-    pub apply_face_clamp: bool,
-    pub point_supports: Vec<PointTarget>,
-}
-
-impl Default for CantileverBcs {
-    fn default() -> Self {
-        Self {
-            node_override: None,
-            apply_face_clamp: true,
-            point_supports: Vec::new(),
-        }
-    }
-}
-
-impl CantileverBcs {
-    /// Whether any boundary condition is addressed by coordinate (a point
-    /// support today). It selects the C8 synthetic grid
-    /// ([`CantileverBcs::synthetic_grid`]), and so the tet route's validation
-    /// mesh and cap Warning, and it declines adaptive refinement
-    /// (`adaptive_refinement`). The one predicate the later coordinate kinds
-    /// (point forces, point masses) extend.
-    pub(crate) fn has_coordinate_kind(&self) -> bool {
-        !self.point_supports.is_empty()
-    }
-
-    /// The synthetic box grid a static solve under these BCs meshes over
-    /// `dims` (`[L, W, H]`, SI metres): the C8 rule ([`synthetic_grid`]) at
-    /// [`Self::has_coordinate_kind`], P1 because the static solve reads no
-    /// element order until #7075. The static path's only call into the rule
-    /// that reads a predicate.
-    pub(crate) fn synthetic_grid(&self, dims: [f64; 3]) -> SyntheticGrid {
-        synthetic_grid(
-            dims,
-            self.has_coordinate_kind(),
-            ElementOrder::P1,
-            SyntheticSolve::ElasticStatic,
-        )
-    }
-}
 
 /// Minimum x-extent (mesh units) for which the cantilever BC model is well-posed
 /// on a realized mesh. At or below this, the x_min (clamp) and x_max (tip)
@@ -2933,7 +2864,7 @@ pub(crate) fn synthetic_cantilever_mesh(
 
 /// The mesh the tet route validates point supports on AND solves on, decided
 /// once (ζ #8252): the realized mesh, or, when none reaches the solve, the
-/// synthetic box over `dims` at the grid its BCs select. One value, so the
+/// synthetic box over `dims` at the grid its boundary selects. One value, so the
 /// pairing "a synthetic grid iff no realized mesh" holds by type and the
 /// cap Warning, the validation and the solve cannot see different grids.
 enum TetRouteMesh {
@@ -2943,13 +2874,13 @@ enum TetRouteMesh {
 
 impl TetRouteMesh {
     /// `provided_mesh`, else the synthetic box over `dims` at
-    /// [`CantileverBcs::synthetic_grid`] for the route's point-support BCs.
-    fn decide(provided_mesh: Option<SolverMesh>, bcs: &CantileverBcs, dims: [f64; 3]) -> Self {
+    /// [`SolveBoundary::synthetic_grid`] for the route's decoded `boundary`.
+    fn decide(provided_mesh: Option<SolverMesh>, boundary: &SolveBoundary, dims: [f64; 3]) -> Self {
         match provided_mesh {
             Some(mesh) => Self::Provided(mesh),
             None => Self::Synthetic {
                 dims,
-                grid: bcs.synthetic_grid(dims),
+                grid: boundary.synthetic_grid(dims),
             },
         }
     }
@@ -3008,13 +2939,17 @@ fn point_support_violations(
 
 /// The fully clamped nodes of a cantilever solve: the face clamp (when it
 /// applies) united with every point-support patch, sorted and duplicate-free.
-fn dirichlet_nodes(face_nodes: &[usize], coords: &[[f64; 3]], bcs: &CantileverBcs) -> Vec<usize> {
-    let face: &[usize] = if bcs.apply_face_clamp {
+fn dirichlet_nodes(
+    face_nodes: &[usize],
+    coords: &[[f64; 3]],
+    boundary: &SolveBoundary,
+) -> Vec<usize> {
+    let face: &[usize] = if boundary.apply_face_clamp {
         face_nodes
     } else {
         &[]
     };
-    let points = bcs
+    let points = boundary
         .point_supports
         .iter()
         .flat_map(|target| node_patch::patch_nodes(target, coords));
@@ -3128,8 +3063,8 @@ impl std::fmt::Display for CantileverSolveError {
 ///   stress via `element_stress_anisotropic` at the SAME centroid for D-consistency.
 ///
 /// Returns the solve and the warm state it donates.
-// 13 args: the mesh source, the loads, the boundary conditions and how to
-// solve; splitting them into a struct would not aid clarity.
+// 11 args: the mesh source, the boundary and its density, and how to solve;
+// grouping the rest into a request is ι's (elastic-modal-trampoline-factoring).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_cantilever_fea(
     model: &MaterialModel,
@@ -3141,28 +3076,24 @@ pub(crate) fn solve_cantilever_fea(
     // `None`, the synthetic structured `nx×ny×nz` box is built from
     // `(length, width, height)` at the `synthetic_grid` counts (ζ #8252).
     provided_mesh: Option<SolverMesh>,
-    tip_force: [f64; 3],
-    pressures: &[PressureSpec],
-    body_force: [f64; 3],
-    // task 4092: `bcs.node_override` is the selector-resolved BC node-set
-    // override. `None` (production today, when no Load/Support carries a
-    // `target`) keeps the coordinate-based root/tip cantilever selection —
-    // byte-identical to the pre-4092 solver. `Some((clamp_override,
-    // load_override))` supersedes that selection PER SIDE: a `Some` clamp set
-    // replaces the Dirichlet (root) node set, a `Some` load set replaces the tip
-    // node set; a `None` side keeps its coordinate selection. The override sets
-    // index into the SAME mesh that drives this solve (the realized
-    // `VolumeMesh` whose boundary resolved them — see the trampoline).
-    // task 7189: `bcs.apply_face_clamp` / `bcs.point_supports` — see
-    // [`CantileverBcs`] and the Dirichlet block below.
-    bcs: &CantileverBcs,
+    // Everything that holds and loads the body. Its `node_override` (task
+    // 4092) supersedes the coordinate-based root/tip selection PER SIDE: a
+    // `Some` clamp set replaces the Dirichlet (root) node set, a `Some` load
+    // set the tip node set. Those sets index into the SAME mesh that drives
+    // this solve (the realized `VolumeMesh` whose boundary resolved them; see
+    // the trampoline). `None` is production today, when no Load/Support
+    // carries a `target`.
+    boundary: &SolveBoundary,
+    // The body's uniform density, which scales `boundary.gravity`; `None`
+    // when none applies.
+    density: Option<f64>,
     // task 4902: the synthetic (`provided_mesh = None`) arm's grid, ignored on
     // the realized-mesh path. `Some((nx, ny, nz))` is a grid the caller
     // already decided: the tet route's validated grid (ζ #8252), or the
     // adaptive lane's refined one (`CantileverAdaptiveProblem::refine` grows
-    // the mesh each iteration through it). `None` derives it from `bcs`
-    // (`CantileverBcs::synthetic_grid`, C8; the legacy grid when `bcs` has
-    // no coordinate kind).
+    // the mesh each iteration through it). `None` derives it from `boundary`
+    // (`SolveBoundary::synthetic_grid`, C8; the legacy grid when it has no
+    // coordinate kind).
     grid_override: Option<(usize, usize, usize)>,
     solve: LinearSolveOptions,
     // The warm state an earlier solve donated; `edge` is where this one
@@ -3231,10 +3162,10 @@ pub(crate) fn solve_cantilever_fea(
         }
         // ── Synthetic path (pre-4091 solver; C8 grid with a coordinate kind) ───
         None => {
-            // The grid the caller already decided, else the one `bcs` select
-            // (`CantileverBcs::synthetic_grid`, the shared C8 rule).
-            let grid =
-                grid_override.unwrap_or_else(|| bcs.synthetic_grid([length, width, height]).counts);
+            // The grid the caller already decided, else the one `boundary`
+            // selects (`SolveBoundary::synthetic_grid`, the shared C8 rule).
+            let grid = grid_override
+                .unwrap_or_else(|| boundary.synthetic_grid([length, width, height]).counts);
             let (nx, ny, nz) = grid;
             let SyntheticCantileverMesh {
                 coords,
@@ -3255,7 +3186,7 @@ pub(crate) fn solve_cantilever_fea(
     // vice-versa). The outer `None` (production today — no Load/Support carries a
     // `target`) leaves BOTH sets at their coordinate values, so every current
     // scene is byte-identical to the pre-4092 solver.
-    if let Some((clamp_override, load_override)) = &bcs.node_override {
+    if let Some((clamp_override, load_override)) = &boundary.node_override {
         if let Some(clamp) = clamp_override {
             root_nodes = clamp.clone();
         }
@@ -3328,7 +3259,7 @@ pub(crate) fn solve_cantilever_fea(
     //
     // Mesh-independent because the adaptive lanes re-derive `tip_nodes` on
     // every remesh (task 7448).
-    let mut f = cantilever_tip_load(&coords, &tet_connectivity, &tip_nodes, tip_force);
+    let mut f = cantilever_tip_load(&coords, &tet_connectivity, &tip_nodes, boundary.tip_force);
 
     // ── Face pressure loads (task 4264; box-only — task 4091) ──────────────────
     //
@@ -3344,7 +3275,7 @@ pub(crate) fn solve_cantilever_fea(
             &mut f,
             &coords,
             &tet_connectivity,
-            pressures,
+            &boundary.pressures,
             length,
             width,
             height,
@@ -3356,18 +3287,23 @@ pub(crate) fn solve_cantilever_fea(
     // Gravity body-force vector (N·m⁻³ = ρ·g·direction) is assembled per-element
     // via `apply_body_force`.  All-zero body_force is a guarded no-op, preserving
     // byte-identical output for every existing gravity-free solve.
-    assemble_body_force(&mut f, &coords, &tet_connectivity, body_force);
+    assemble_body_force(
+        &mut f,
+        &coords,
+        &tet_connectivity,
+        boundary.body_force(density),
+    );
 
     // ── Dirichlet BCs: clamp all DOFs at the root (x_min) face ────────────────
     //
     // `root_nodes` was selected during mesh acquisition above (the x_min face on
     // both the synthetic and realized paths). Point-support patches (task 7189)
-    // add to it; with the default `bcs` the set is exactly `root_nodes`.
+    // add to it; with the default `boundary` the set is exactly `root_nodes`.
     //
     // The fully fixed root face is a deliberate modelling choice. Its perimeter
     // is a re-entrant clamp singularity (stress unbounded at the clamp edges), so
     // the Z-Z indicator and Dörfler marks concentrate there under refinement.
-    let clamped_nodes = dirichlet_nodes(&root_nodes, &coords, bcs);
+    let clamped_nodes = dirichlet_nodes(&root_nodes, &coords, boundary);
 
     // ── Solve ─────────────────────────────────────────────────────────────────
     let elements: Vec<AssemblyElement<'_>> = tet_connectivity
@@ -3741,10 +3677,9 @@ pub(crate) struct CantileverAdaptiveProblem {
     length: f64,
     width: f64,
     height: f64,
-    tip_force: [f64; 3],
-    pressures: Vec<PressureSpec>,
-    body_force: [f64; 3],
-    bc_override: BcNodeSetOverride,
+    /// What acts on the body, passed whole to every iterate's solve (I2).
+    boundary: SolveBoundary,
+    density: Option<f64>,
     /// How every solve of the loop runs.
     solve: LinearSolveOptions,
     /// Current synthetic grid resolution, threaded into `solve_cantilever_fea`
@@ -3760,41 +3695,25 @@ pub(crate) struct CantileverAdaptiveProblem {
 }
 
 impl CantileverAdaptiveProblem {
-    // 9 args: mirrors the fixture/BC parameters `solve_cantilever_fea` (see its
-    // own too-many-arguments allow above) takes on every adaptive-loop
-    // iteration; splitting them into a params struct would not aid clarity.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         material: IsotropicElastic,
         length: f64,
         width: f64,
         height: f64,
-        tip_force: [f64; 3],
-        pressures: Vec<PressureSpec>,
-        body_force: [f64; 3],
-        bc_override: BcNodeSetOverride,
+        boundary: SolveBoundary,
+        density: Option<f64>,
         solve: LinearSolveOptions,
     ) -> Self {
-        // No coordinate kind: `adaptive_refinement` declines on
-        // `CantileverBcs::has_coordinate_kind`, the predicate that selects the
-        // coordinate grid, before the lane is entered, until θ #8257 threads
-        // the boundary through it.
-        let grid = synthetic_grid(
-            [length, width, height],
-            false,
-            ElementOrder::P1,
-            SyntheticSolve::ElasticStatic,
-        )
-        .counts;
+        // The legacy grid today: `adaptive_refinement` declines a boundary
+        // with a coordinate kind before the lane is entered, until θ #8257.
+        let grid = boundary.synthetic_grid([length, width, height]).counts;
         Self {
             material,
             length,
             width,
             height,
-            tip_force,
-            pressures,
-            body_force,
-            bc_override,
+            boundary,
+            density,
             solve,
             grid,
             iterates: IterateRecord::default(),
@@ -3817,13 +3736,8 @@ impl AdaptiveProblem for CantileverAdaptiveProblem {
             self.height,
             // v1 mesh-free uniform refinement: synthetic box only.
             None,
-            self.tip_force,
-            &self.pressures,
-            self.body_force,
-            &CantileverBcs {
-                node_override: self.bc_override.clone(),
-                ..CantileverBcs::default()
-            },
+            &self.boundary,
+            self.density,
             Some(self.grid),
             self.solve,
             // A cold solve each iteration: refining changes the DOF count, so
@@ -3901,12 +3815,12 @@ struct AdaptiveLaneOutcome {
 /// A remesh preserves NO node index. `solve_cantilever_fea`'s realized arm
 /// re-derives the AABB grid and the x_min/x_max BC node sets from coordinates
 /// on every call, which is exactly what a topology-changing remesh needs — so
-/// this problem passes `bc_override: None` unconditionally. A
-/// selector-resolved (task 4092) `bc_override` is a Vec of node INDICES
-/// resolved against the PRE-refine mesh; carrying it into iteration 2 would
-/// apply clamps and loads to arbitrary unrelated nodes, a wrong answer with no
-/// diagnostic. The wiring site (step-16) therefore refuses this lane outright
-/// when a `bc_override` is present.
+/// the `boundary` this problem holds carries no `node_override`. A
+/// selector-resolved (task 4092) override is a Vec of node INDICES resolved
+/// against the PRE-refine mesh; carrying it into iteration 2 would apply
+/// clamps and loads to arbitrary unrelated nodes, a wrong answer with no
+/// diagnostic. The wiring site (`localized_lane_seed`) therefore refuses this
+/// lane outright when one is present (I3), and [`Self::new`] asserts it.
 ///
 /// # Inherited costs
 ///
@@ -3930,9 +3844,10 @@ pub(crate) struct RealizedAdaptiveProblem {
     /// recomputed from the NEW mesh after every remesh.
     current_sizes: Vec<f64>,
     meshing_options: reify_solver_elastic::MeshingOptions,
-    tip_force: [f64; 3],
-    pressures: Vec<PressureSpec>,
-    body_force: [f64; 3],
+    /// What acts on the body, passed whole to every iterate's solve (I2).
+    /// It carries no `node_override`; see the struct doc.
+    boundary: SolveBoundary,
+    density: Option<f64>,
     /// How every solve of the loop runs.
     solve: LinearSolveOptions,
     /// The post-loop diagnostic reads `refine_count` so it never claims a
@@ -3980,17 +3895,19 @@ impl RealizedAdaptiveProblem {
     /// degenerate arm that would have reported `relative_error: 0.0` — read
     /// by `run_adaptive_refinement` as "converged with zero error" on a mesh
     /// that was never solved.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         material: IsotropicElastic,
         volume_mesh: reify_ir::VolumeMesh,
         surface: reify_ir::Mesh,
         mut meshing_options: reify_solver_elastic::MeshingOptions,
-        tip_force: [f64; 3],
-        pressures: Vec<PressureSpec>,
-        body_force: [f64; 3],
+        boundary: SolveBoundary,
+        density: Option<f64>,
         solve: LinearSolveOptions,
     ) -> Option<Self> {
+        assert!(
+            boundary.node_override.is_none(),
+            "a remesh preserves no node index, so this lane takes no node-set override"
+        );
         let (coords, tets) = volume_mesh_to_solver_mesh(&volume_mesh)?;
         let current_sizes = reify_solver_elastic::tet_mean_edge_lengths(&coords, &tets);
         meshing_options.deterministic = true;
@@ -4000,9 +3917,8 @@ impl RealizedAdaptiveProblem {
             surface,
             current_sizes,
             meshing_options,
-            tip_force,
-            pressures,
-            body_force,
+            boundary,
+            density,
             solve,
             iterates: IterateRecord::default(),
         })
@@ -4094,13 +4010,10 @@ impl AdaptiveProblem for RealizedAdaptiveProblem {
             1.0,
             1.0,
             Some((coords, tet_connectivity)),
-            self.tip_force,
-            &self.pressures,
-            self.body_force,
-            // Coordinate BC selection, re-derived per solve. See the struct doc:
-            // node indices do not survive a remesh, so an index-based override
-            // cannot be carried across an iteration.
-            &CantileverBcs::default(),
+            // Coordinate BC selection, re-derived per solve: no index-based
+            // override survives a remesh. See the struct doc.
+            &self.boundary,
+            self.density,
             // Synthetic-grid override is meaningless on the realized path.
             None,
             self.solve,
@@ -4796,53 +4709,29 @@ fn annotate_law_type(err: InputDecodeError, type_name: &str) -> InputDecodeError
     )
 }
 
-/// What the synthetic-box solve applies from the decoded loads.
-#[derive(Debug, Clone)]
-pub(crate) struct ExtractedLoads {
-    /// `Σ force · direction` over the point loads (N), spread over the tip
-    /// face.
-    pub(crate) tip_force: [f64; 3],
-    /// One per pressure load on a box face.
-    pub(crate) pressures: Vec<PressureSpec>,
-    /// `Σ ρ · magnitude · direction` over the gravity loads (N·m⁻³), `ρ` the
-    /// uniform material density; zero when no density applies.
-    pub(crate) body_force: [f64; 3],
-    /// One `FeaPressureFaceUnresolved` Warning per pressure load whose face
-    /// the box does not have.
-    pub(crate) diagnostics: Vec<Diagnostic>,
-}
-
-/// Collect `loads` into what the synthetic-box solve applies, in one pass.
-/// `density` is the uniform material density a Gravity load scales; `None`
-/// means none applies, and a Gravity load then adds no body force.
-fn collect_loads(loads: &[LoadSpec], density: Option<f64>) -> ExtractedLoads {
-    let mut extracted = ExtractedLoads {
-        tip_force: [0.0; 3],
-        pressures: Vec::new(),
-        body_force: [0.0; 3],
-        diagnostics: Vec::new(),
-    };
+/// Collect `loads` into the load fields of the boundary the solve runs
+/// under, in one pass, beside one `FeaPressureFaceUnresolved` Warning per
+/// pressure load whose face the synthetic box does not have.
+fn collect_loads(loads: &[LoadSpec]) -> (SolveBoundary, Vec<Diagnostic>) {
+    let mut boundary = SolveBoundary::default();
+    let mut diagnostics = Vec::new();
     for load in loads {
         match load {
             LoadSpec::Point(PointLoadSpec {
                 force, direction, ..
-            }) => add_along(&mut extracted.tip_force, *force, direction),
+            }) => add_along(&mut boundary.tip_force, *force, direction),
             LoadSpec::Pressure(pressure) => match box_face_pressure(pressure) {
-                Ok(Some(spec)) => extracted.pressures.push(spec),
+                Ok(Some(spec)) => boundary.pressures.push(spec),
                 Ok(None) => {}
-                Err(warning) => extracted.diagnostics.push(warning),
+                Err(warning) => diagnostics.push(warning),
             },
             LoadSpec::Gravity(GravitySpec {
                 magnitude,
                 direction,
-            }) => {
-                if let Some(density) = density {
-                    add_along(&mut extracted.body_force, density * magnitude, direction);
-                }
-            }
+            }) => add_along(&mut boundary.gravity, *magnitude, direction),
         }
     }
-    extracted
+    (boundary, diagnostics)
 }
 
 /// `sum += scale · direction`, per axis.
@@ -4871,16 +4760,6 @@ fn box_face_pressure(pressure: &PressureLoadSpec) -> Result<Option<PressureSpec>
         ))
         .with_code(DiagnosticCode::FeaPressureFaceUnresolved)),
     }
-}
-
-/// A pressure load on one of the synthetic box's faces.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct PressureSpec {
-    /// Surface pressure, Pa.
-    pub(crate) magnitude: f64,
-    /// One of the [`BOX_FACES`] names.
-    pub(crate) face: String,
-    pub(crate) direction: PressureDirection,
 }
 
 /// The synthetic box's six named faces, `(name, axis, at_max, inward_normal)`,
@@ -5122,12 +5001,18 @@ mod tests {
     /// the collection does with the decoded loads.
     fn decode_and_collect_loads(
         loads: &Value,
-        density: Option<f64>,
-    ) -> Result<ExtractedLoads, InputDecodeError> {
+    ) -> Result<(SolveBoundary, Vec<Diagnostic>), InputDecodeError> {
         Ok(collect_loads(
             &decode_loads(loads, LoadPath::ElasticBox)?.loads,
-            density,
         ))
+    }
+
+    /// The legacy cantilever under the tip resultant `tip_force` alone.
+    fn tip_loaded(tip_force: [f64; 3]) -> SolveBoundary {
+        SolveBoundary {
+            tip_force,
+            ..SolveBoundary::default()
+        }
     }
 
     // ── task 4091: realized-VolumeMesh consumption test scaffolding ───────────
@@ -5444,10 +5329,8 @@ mod tests {
             dims[1],
             dims[2],
             Some((coords, conn)),
-            [0.0, 0.0, -1000.0],
-            &[],
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &tip_loaded([0.0, 0.0, -1000.0]),
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -5490,10 +5373,8 @@ mod tests {
             dims[1],
             dims[2],
             None,
-            [0.0, 0.0, -1000.0],
-            &[],
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &tip_loaded([0.0, 0.0, -1000.0]),
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -5533,9 +5414,9 @@ mod tests {
     }
 
     /// The static solve's legacy synthetic grid (no coordinate kind), which
-    /// `solve_cantilever_fea` meshes for a `bcs` without point supports.
+    /// `solve_cantilever_fea` meshes for a boundary without point supports.
     fn legacy_static_grid(dims: [f64; 3]) -> (usize, usize, usize) {
-        synthetic_grid(dims, false, ElementOrder::P1, SyntheticSolve::ElasticStatic).counts
+        SolveBoundary::default().synthetic_grid(dims).counts
     }
 
     fn point_target(at: [f64; 3], radius: f64) -> PointTarget {
@@ -5546,11 +5427,11 @@ mod tests {
         }
     }
 
-    fn point_only_bcs(points: Vec<PointTarget>) -> CantileverBcs {
-        CantileverBcs {
+    fn point_only_boundary(points: Vec<PointTarget>) -> SolveBoundary {
+        SolveBoundary {
             apply_face_clamp: false,
             point_supports: points,
-            ..CantileverBcs::default()
+            ..SolveBoundary::default()
         }
     }
 
@@ -5574,10 +5455,8 @@ mod tests {
             w,
             h,
             None,
-            [0.0, 0.0, -1000.0],
-            &[],
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &tip_loaded([0.0, 0.0, -1000.0]),
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -5610,9 +5489,9 @@ mod tests {
         use reify_solver_elastic::ElementOrder;
         let [l, w, h] = [0.04, 0.02, 0.01];
         let solve = |point_supports: Vec<PointTarget>| {
-            let bcs = CantileverBcs {
+            let boundary = SolveBoundary {
                 point_supports,
-                ..CantileverBcs::default()
+                ..tip_loaded([0.0, 0.0, -1000.0])
             };
             let (fea, _) = solve_cantilever_fea(
                 &MaterialModel::Isotropic(IsotropicElastic {
@@ -5623,10 +5502,8 @@ mod tests {
                 w,
                 h,
                 None,
-                [0.0, 0.0, -1000.0],
-                &[],
-                [0.0; 3],
-                &bcs,
+                &boundary,
+                None,
                 None,
                 LinearSolveOptions::declared(),
                 None,
@@ -5863,7 +5740,7 @@ mod tests {
     fn default_bcs_keep_the_legacy_root_dirichlet_set() {
         let mesh = point_beam_mesh();
         assert_eq!(
-            dirichlet_nodes(&mesh.root_nodes, &mesh.coords, &CantileverBcs::default()),
+            dirichlet_nodes(&mesh.root_nodes, &mesh.coords, &SolveBoundary::default()),
             mesh.root_nodes
         );
     }
@@ -5881,7 +5758,7 @@ mod tests {
             "the radius patch must hold several nodes"
         );
         assert_eq!(
-            dirichlet_nodes(&mesh.root_nodes, &mesh.coords, &point_only_bcs(points)),
+            dirichlet_nodes(&mesh.root_nodes, &mesh.coords, &point_only_boundary(points)),
             expected
         );
     }
@@ -5896,11 +5773,11 @@ mod tests {
         ];
         let mut expected = patch_union(&points, &mesh.coords);
         expected.extend(mesh.root_nodes.iter().copied());
-        let bcs = CantileverBcs {
+        let boundary = SolveBoundary {
             point_supports: points,
-            ..CantileverBcs::default()
+            ..SolveBoundary::default()
         };
-        let nodes = dirichlet_nodes(&mesh.root_nodes, &mesh.coords, &bcs);
+        let nodes = dirichlet_nodes(&mesh.root_nodes, &mesh.coords, &boundary);
         assert_eq!(nodes, expected.into_iter().collect::<Vec<_>>());
         assert_eq!(
             nodes.len(),
@@ -5933,10 +5810,11 @@ mod tests {
             w,
             h,
             Some((mesh.coords.clone(), mesh.tet_connectivity.clone())),
-            [0.0; 3],
-            &[],
-            [0.0, 0.0, -7850.0 * 9.81],
-            &point_only_bcs(points),
+            &SolveBoundary {
+                gravity: [0.0, 0.0, -9.81],
+                ..point_only_boundary(points)
+            },
+            Some(7850.0),
             None,
             LinearSolveOptions::declared(),
             None,
@@ -6096,10 +5974,8 @@ mod tests {
             dims[1],
             dims[2],
             Some((coords, conn)),
-            [0.0, 0.0, -1000.0],
-            &[],
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &tip_loaded([0.0, 0.0, -1000.0]),
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -6261,10 +6137,8 @@ mod tests {
             width,
             height,
             None,
-            [0.0, 0.0, -1000.0],
-            &[],
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &tip_loaded([0.0, 0.0, -1000.0]),
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -6289,10 +6163,8 @@ mod tests {
             width,
             height,
             None,
-            [0.0, 0.0, -1000.0],
-            &[],
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &tip_loaded([0.0, 0.0, -1000.0]),
+            None,
             Some((nx_default * 2, 1, nz_default * 2)),
             LinearSolveOptions::declared(),
             None,
@@ -6342,9 +6214,7 @@ mod tests {
             length,
             width,
             height,
-            [0.0, 0.0, -1000.0],
-            vec![],
-            [0.0; 3],
+            tip_loaded([0.0, 0.0, -1000.0]),
             None,
             LinearSolveOptions::declared(),
         );
@@ -6402,9 +6272,7 @@ mod tests {
             length,
             width,
             height,
-            [0.0, 0.0, -1000.0],
-            vec![],
-            [0.0; 3],
+            tip_loaded([0.0, 0.0, -1000.0]),
             None,
             LinearSolveOptions::declared(),
         );
@@ -6838,9 +6706,8 @@ mod tests {
                 deterministic: true,
                 ..Default::default()
             },
-            [0.0, 0.0, -1000.0],
-            vec![],
-            [0.0; 3],
+            tip_loaded([0.0, 0.0, -1000.0]),
+            None,
             LinearSolveOptions::declared(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem");
@@ -6869,9 +6736,7 @@ mod tests {
             1.0,
             1e3,
             1e-3,
-            [0.0, 0.0, -1000.0],
-            vec![],
-            [0.0; 3],
+            tip_loaded([0.0, 0.0, -1000.0]),
             None,
             LinearSolveOptions::declared(),
         );
@@ -7103,13 +6968,11 @@ mod tests {
             dims[1],
             dims[2],
             Some((coords, conn)),
-            [0.0, 0.0, -1000.0],
-            &[],
-            [0.0; 3],
-            &CantileverBcs {
+            &SolveBoundary {
                 node_override: Some((Some(clamp_usize), Some(load_usize))),
-                ..CantileverBcs::default()
+                ..tip_loaded([0.0, 0.0, -1000.0])
             },
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -7147,10 +7010,8 @@ mod tests {
             dims[1],
             dims[2],
             Some((coords2, conn2)),
-            [0.0, 0.0, -1000.0],
-            &[],
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &tip_loaded([0.0, 0.0, -1000.0]),
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -7521,8 +7382,8 @@ mod tests {
 
         let loads = Value::List(vec![pressure_load, point_load]);
 
-        let specs = decode_and_collect_loads(&loads, None)
-            .map(|loads| loads.pressures)
+        let specs = decode_and_collect_loads(&loads)
+            .map(|(boundary, _)| boundary.pressures)
             .expect("a dimensioned magnitude reads");
 
         assert_eq!(
@@ -7537,7 +7398,7 @@ mod tests {
 
         // Also assert that a bare empty list → empty Vec.
         let empty_specs =
-            decode_and_collect_loads(&Value::List(vec![]), None).map(|loads| loads.pressures).expect("an empty list reads");
+            decode_and_collect_loads(&Value::List(vec![])).map(|(boundary, _)| boundary.pressures).expect("an empty list reads");
         assert!(empty_specs.is_empty(), "empty list should return empty Vec");
     }
 
@@ -7572,15 +7433,15 @@ mod tests {
             named_face("nonexistent"),
         ];
         for face in faces {
-            let extracted = decode_and_collect_loads(&one_pressure_on(face.clone()), None)
+            let (boundary, diagnostics) = decode_and_collect_loads(&one_pressure_on(face.clone()))
                 .unwrap_or_else(|err| panic!("{face:?} must not fail the solve, got {err:?}"));
             assert!(
-                extracted.pressures.is_empty(),
+                boundary.pressures.is_empty(),
                 "{face:?} must not be applied, got {:?}",
-                extracted.pressures
+                boundary.pressures
             );
-            let [warning] = extracted.diagnostics.as_slice() else {
-                panic!("{face:?} must warn exactly once, got {:?}", extracted.diagnostics);
+            let [warning] = diagnostics.as_slice() else {
+                panic!("{face:?} must warn exactly once, got {diagnostics:?}");
             };
             assert_eq!(warning.severity, reify_core::Severity::Warning, "{warning:?}");
             assert_eq!(
@@ -7600,12 +7461,14 @@ mod tests {
     /// nothing and says nothing. A box face applies, and says nothing too.
     #[test]
     fn collect_loads_is_silent_for_a_faceless_pressure_and_applies_a_box_face() {
-        let faceless = decode_and_collect_loads(&one_pressure_on(Value::Option(None)), None).unwrap();
+        let (faceless, diagnostics) =
+            decode_and_collect_loads(&one_pressure_on(Value::Option(None))).unwrap();
         assert!(faceless.pressures.is_empty(), "{:?}", faceless.pressures);
-        assert!(faceless.diagnostics.is_empty(), "{:?}", faceless.diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
 
-        let on_box = decode_and_collect_loads(&one_pressure_on(named_face("x_max")), None).unwrap();
-        assert!(on_box.diagnostics.is_empty(), "{:?}", on_box.diagnostics);
+        let (on_box, diagnostics) =
+            decode_and_collect_loads(&one_pressure_on(named_face("x_max"))).unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
             on_box.pressures,
             vec![PressureSpec {
@@ -7628,14 +7491,11 @@ mod tests {
             named_face("x_max"),
             fixed_pressure_direction(reify_test_support::values::direction_val(0.0, 0.0, -1.0)),
         )]);
-        let extracted = decode_and_collect_loads(&loads, None).expect("a Fixed pressure reads");
-        assert!(
-            extracted.diagnostics.is_empty(),
-            "{:?}",
-            extracted.diagnostics
-        );
+        let (boundary, diagnostics) =
+            decode_and_collect_loads(&loads).expect("a Fixed pressure reads");
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
-            extracted.pressures,
+            boundary.pressures,
             vec![PressureSpec {
                 magnitude: 1.0e6,
                 face: "x_max".to_string(),
@@ -7912,11 +7772,14 @@ mod tests {
         let length = 1.0_f64;
         let width = 0.1_f64;
         let height = 0.1_f64;
-        let pressures = [PressureSpec {
-            magnitude: 1.0e6,
-            face: "x_max".to_string(),
-            direction: PressureDirection::Normal,
-        }];
+        let boundary = SolveBoundary {
+            pressures: vec![PressureSpec {
+                magnitude: 1.0e6,
+                face: "x_max".to_string(),
+                direction: PressureDirection::Normal,
+            }],
+            ..SolveBoundary::default()
+        };
 
         let (result, _warm) = solve_cantilever_fea(
             &model,
@@ -7924,10 +7787,8 @@ mod tests {
             width,
             height,
             None,
-            [0.0, 0.0, 0.0],
-            &pressures,
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &boundary,
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -7983,13 +7844,13 @@ mod tests {
                 width,
                 height,
                 None,
-                tip_force,
-                pressures,
-                [0.0; 3],
-                &CantileverBcs {
+                &SolveBoundary {
                     node_override: bc_override,
-                    ..CantileverBcs::default()
+                    tip_force,
+                    pressures: pressures.to_vec(),
+                    ..SolveBoundary::default()
                 },
+                None,
                 grid_override,
                 LinearSolveOptions::declared(),
                 None,
@@ -8102,10 +7963,8 @@ mod tests {
             width,
             height,
             None,
-            [0.0, 0.0, -tip_force],
-            &[],
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &tip_loaded([0.0, 0.0, -tip_force]),
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -8187,10 +8046,8 @@ mod tests {
             width,
             height,
             None,
-            [0.0, 0.0, -tip_force],
-            &[],
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &tip_loaded([0.0, 0.0, -tip_force]),
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -8204,10 +8061,8 @@ mod tests {
             width,
             height,
             None,
-            [0.0, 0.0, -tip_force],
-            &[],
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &tip_loaded([0.0, 0.0, -tip_force]),
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -8319,10 +8174,8 @@ mod tests {
             width,
             height,
             None,
-            [0.0, 0.0, -tip_force],
-            &[],
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &tip_loaded([0.0, 0.0, -tip_force]),
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -8484,10 +8337,8 @@ mod tests {
             width,
             height,
             None,
-            [0.0, 0.0, -1000.0],
-            &[],
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &tip_loaded([0.0, 0.0, -1000.0]),
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -9086,7 +8937,7 @@ mod tests {
 
         // (a) explicit direction [0,-1,0] with force 1000 → [0,-1000,0]
         let loads_a = Value::List(vec![make_point_load_with_dir(1000.0, [0.0, -1.0, 0.0])]);
-        let ExtractedLoads { tip_force, .. } = decode_and_collect_loads(&loads_a, None).unwrap();
+        let tip_force = decode_and_collect_loads(&loads_a).unwrap().0.tip_force;
         assert_eq!(
             bits(tip_force),
             bits([0.0, -1000.0, 0.0]),
@@ -9098,7 +8949,7 @@ mod tests {
             make_point_load_with_dir(1000.0, [0.0, 0.0, -1.0]),
             make_point_load_with_dir(500.0, [0.0, -1.0, 0.0]),
         ]);
-        let ExtractedLoads { tip_force, .. } = decode_and_collect_loads(&loads_c, None).unwrap();
+        let tip_force = decode_and_collect_loads(&loads_c).unwrap().0.tip_force;
         assert_eq!(
             bits(tip_force),
             bits([0.0, -500.0, -1000.0]),
@@ -9176,13 +9027,10 @@ mod tests {
 
         // (a) Standard gravity, direction [0,0,-1] → body_force≈[0,0,-76982.2]
         let loads_a = Value::List(vec![make_gravity(GRAV, [0.0, 0.0, -1.0])]);
-        let ExtractedLoads {
-            tip_force: [tfx, tfy, tfz],
-            pressures: pressures_a,
-            body_force: [bfx, bfy, bfz],
-            ..
-        } = decode_and_collect_loads(&loads_a, Some(DENSITY)).unwrap();
-        assert!(pressures_a.is_empty(), "(a) no pressures expected");
+        let (boundary, _) = decode_and_collect_loads(&loads_a).unwrap();
+        let [tfx, tfy, tfz] = boundary.tip_force;
+        let [bfx, bfy, bfz] = boundary.body_force(Some(DENSITY));
+        assert!(boundary.pressures.is_empty(), "(a) no pressures expected");
         assert!((tfx).abs() < 1e-9, "(a) tip_force x must be 0, got {tfx}");
         assert!((tfy).abs() < 1e-9, "(a) tip_force y must be 0, got {tfy}");
         assert!((tfz).abs() < 1e-9, "(a) tip_force z must be 0, got {tfz}");
@@ -9195,20 +9043,16 @@ mod tests {
 
         // (b) magnitude=0 → body_force=[0,0,0]
         let loads_b = Value::List(vec![make_gravity(0.0, [0.0, 0.0, -1.0])]);
-        let ExtractedLoads {
-            body_force: [bfx, bfy, bfz],
-            ..
-        } = decode_and_collect_loads(&loads_b, Some(DENSITY)).unwrap();
+        let (boundary, _) = decode_and_collect_loads(&loads_b).unwrap();
+        let [bfx, bfy, bfz] = boundary.body_force(Some(DENSITY));
         assert!((bfx).abs() < 1e-9, "(b) body_force x must be 0, got {bfx}");
         assert!((bfy).abs() < 1e-9, "(b) body_force y must be 0, got {bfy}");
         assert!((bfz).abs() < 1e-9, "(b) body_force z must be 0, got {bfz}");
 
         // (c) direction [1,0,0] → body_force along +X only
         let loads_c = Value::List(vec![make_gravity(GRAV, [1.0, 0.0, 0.0])]);
-        let ExtractedLoads {
-            body_force: [bfx, bfy, bfz],
-            ..
-        } = decode_and_collect_loads(&loads_c, Some(DENSITY)).unwrap();
+        let (boundary, _) = decode_and_collect_loads(&loads_c).unwrap();
+        let [bfx, bfy, bfz] = boundary.body_force(Some(DENSITY));
         assert!(
             (bfx - (DENSITY * GRAV)).abs() < TOL,
             "(c) body_force x must be ≈{:.1}, got {bfx}",
@@ -9222,11 +9066,9 @@ mod tests {
             make_gravity(GRAV, [0.0, 0.0, -1.0]),
             make_point_load(500.0),
         ]);
-        let ExtractedLoads {
-            tip_force: [tfx, tfy, tfz],
-            body_force: [bfx, bfy, bfz],
-            ..
-        } = decode_and_collect_loads(&loads_d, Some(DENSITY)).unwrap();
+        let (boundary, _) = decode_and_collect_loads(&loads_d).unwrap();
+        let [tfx, tfy, tfz] = boundary.tip_force;
+        let [bfx, bfy, bfz] = boundary.body_force(Some(DENSITY));
         // PointLoad along -Z → tip_force = [0, 0, -500]
         assert!((tfx).abs() < 1e-9, "(d) tip_force x must be 0, got {tfx}");
         assert!((tfy).abs() < 1e-9, "(d) tip_force y must be 0, got {tfy}");
@@ -9247,10 +9089,8 @@ mod tests {
             make_gravity(GRAV, [0.0, 0.0, -1.0]),
             make_gravity(GRAV, [0.0, 0.0, -1.0]),
         ]);
-        let ExtractedLoads {
-            body_force: [_, _, bfz],
-            ..
-        } = decode_and_collect_loads(&loads_e, Some(DENSITY)).unwrap();
+        let (boundary, _) = decode_and_collect_loads(&loads_e).unwrap();
+        let [_, _, bfz] = boundary.body_force(Some(DENSITY));
         let expected_double = 2.0 * expected_bfz;
         assert!(
             (bfz - expected_double).abs() < TOL,
@@ -9287,10 +9127,9 @@ mod tests {
         }));
         let loads = Value::List(vec![gravity]);
 
-        let ExtractedLoads { body_force, .. } =
-            decode_and_collect_loads(&loads, Some(0.0)).unwrap();
+        let (boundary, _) = decode_and_collect_loads(&loads).unwrap();
         assert_eq!(
-            body_force,
+            boundary.body_force(Some(0.0)),
             [0.0, 0.0, 0.0],
             "density=0 + Gravity → body_force must be [0,0,0]"
         );
@@ -9830,10 +9669,8 @@ mod tests {
             0.1,
             0.1,
             None,
-            [0.0, -1000.0, 0.0],
-            &[],
-            [0.0; 3],
-            &CantileverBcs::default(),
+            &tip_loaded([0.0, -1000.0, 0.0]),
+            None,
             None,
             LinearSolveOptions::declared(),
             None,
@@ -10329,10 +10166,8 @@ mod tests {
                 W,
                 H,
                 None,
-                tip_force,
-                &[],
-                [0.0; 3],
-                &CantileverBcs::default(),
+                &tip_loaded(tip_force),
+                None,
                 None,
                 LinearSolveOptions::declared(),
                 None,
@@ -12660,9 +12495,8 @@ mod tests {
                 deterministic: true,
                 ..Default::default()
             },
-            [0.0, 0.0, -1000.0],
-            vec![],
-            [0.0; 3],
+            tip_loaded([0.0, 0.0, -1000.0]),
+            None,
             LinearSolveOptions::declared(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem");
@@ -12778,9 +12612,8 @@ mod tests {
             volume_mesh,
             surface,
             deterministic_meshing_options(seed_size),
-            [0.0, 0.0, -1000.0],
-            vec![],
-            [0.0; 3],
+            tip_loaded([0.0, 0.0, -1000.0]),
+            None,
             LinearSolveOptions::declared(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem")
@@ -13656,9 +13489,8 @@ mod tests {
             volume_mesh,
             surface,
             reify_solver_elastic::MeshingOptions::default(),
-            [0.0, 0.0, -1000.0],
-            vec![],
-            [0.0; 3],
+            tip_loaded([0.0, 0.0, -1000.0]),
+            None,
             LinearSolveOptions::declared(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem");
@@ -13681,11 +13513,12 @@ mod tests {
 
     // ── task 8246: an adaptive solve reports its FINAL iterate on the seed grid ──
 
-    /// The `(tip_force, pressures, body_force)` the trampoline extracts from
-    /// [`run_adaptive_trampoline_outcome_on`]'s load and material inputs.
-    fn adaptive_test_loads() -> ExtractedLoads {
-        decode_and_collect_loads(&shell9_make_point_loads(1000.0), None)
+    /// The boundary the trampoline decodes from
+    /// [`run_adaptive_trampoline_outcome_on`]'s load input.
+    fn adaptive_test_boundary() -> SolveBoundary {
+        decode_and_collect_loads(&shell9_make_point_loads(1000.0))
             .expect("a PointLoad list is a well-formed load list")
+            .0
     }
 
     /// The result grid the trampoline builds from a seed solve: the solve
@@ -13843,20 +13676,13 @@ mod tests {
         let (seed_only, _) =
             run_adaptive_trampoline_on(DIMS, &[], adaptive_options_with_iterations(0));
 
-        let ExtractedLoads {
-            tip_force,
-            pressures,
-            body_force,
-            ..
-        } = adaptive_test_loads();
+        let boundary = adaptive_test_boundary();
         let mut problem = CantileverAdaptiveProblem::new(
             ADAPTIVE_STEEL,
             DIMS[0],
             DIMS[1],
             DIMS[2],
-            tip_force,
-            pressures.clone(),
-            body_force,
+            boundary.clone(),
             None,
             LinearSolveOptions::declared(),
         );
@@ -13885,10 +13711,8 @@ mod tests {
                 DIMS[1],
                 DIMS[2],
                 None,
-                tip_force,
-                &pressures,
-                body_force,
-                &CantileverBcs::default(),
+                &boundary,
+                None,
                 grid_override,
                 LinearSolveOptions::declared(),
                 None,
@@ -14002,12 +13826,7 @@ mod tests {
         let (refined, refined_diags) = run(2);
         let (seed_only, _) = run(0);
 
-        let ExtractedLoads {
-            tip_force,
-            pressures,
-            body_force,
-            ..
-        } = adaptive_test_loads();
+        let boundary = adaptive_test_boundary();
         let surface = reify_solver_elastic::boundary_surface_mesh(&vm)
             .expect("a P1 tet box has an extractable boundary");
         let mut problem = RealizedAdaptiveProblem::new(
@@ -14015,9 +13834,8 @@ mod tests {
             vm.clone(),
             surface,
             reify_solver_elastic::MeshingOptions::default(),
-            tip_force,
-            pressures.clone(),
-            body_force,
+            boundary.clone(),
+            None,
             LinearSolveOptions::declared(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem");
@@ -14049,10 +13867,8 @@ mod tests {
                 1.0,
                 1.0,
                 Some(mesh),
-                tip_force,
-                &pressures,
-                body_force,
-                &CantileverBcs::default(),
+                &boundary,
+                None,
                 None,
                 LinearSolveOptions::declared(),
                 None,
