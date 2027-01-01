@@ -37,6 +37,19 @@ pub(crate) fn off_body_errors<'a>(
         .collect()
 }
 
+/// The distinct stdlib names of `kinds`, in their order of first appearance,
+/// as a diagnostic lists them: `PointSupport, PointForce`.
+pub(crate) fn kind_names(kinds: impl IntoIterator<Item = PointTargetKind>) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for kind in kinds {
+        let name = kind.stdlib_name();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.join(", ")
+}
+
 /// `diagnostic`, labelled with its own message at `span` when there is one.
 pub(crate) fn labelled(diagnostic: Diagnostic, span: Option<SourceSpan>) -> Diagnostic {
     match span {

@@ -9,6 +9,7 @@ use reify_compute_contract::PointTargetKind;
 use reify_solver_elastic::{ElementOrder, apply_point_load};
 
 use super::node_patch::{PointTarget, patch_nodes, patch_weights};
+use super::point_diagnostics::kind_names;
 use super::stdlib_inputs::{PointForceSpec, PointMassSpec, PressureDirection};
 use super::synthetic_grid::{SyntheticGrid, SyntheticSolve, synthetic_grid};
 
@@ -89,6 +90,13 @@ impl SolveBoundary {
     /// (`elastic_static::adaptive_refinement`).
     pub(crate) fn has_coordinate_kind(&self) -> bool {
         self.coordinate_targets().next().is_some()
+    }
+
+    /// The coordinate kinds present, as a diagnostic names them; `None` when
+    /// nothing acts at a coordinate.
+    pub(crate) fn coordinate_kind_names(&self) -> Option<String> {
+        self.has_coordinate_kind()
+            .then(|| kind_names(self.coordinate_targets().map(|(kind, _)| kind)))
     }
 
     /// The synthetic box grid a static solve under this boundary meshes over

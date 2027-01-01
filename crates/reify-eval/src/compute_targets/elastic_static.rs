@@ -172,7 +172,7 @@ use reify_ir::{
 };
 
 use super::elastic_result::{AposterioriParts, ElasticResultParts, build_elastic_result};
-use reify_compute_contract::{AposterioriEstimate, ElasticResult, PointTargetKind, ShellChannels};
+use reify_compute_contract::{AposterioriEstimate, ElasticResult, ShellChannels};
 use reify_solver_elastic::linear_solve::SolveReport;
 use reify_solver_elastic::{
     AdaptiveEstimate, AdaptiveProblem, AnisotropicMaterial, AssemblyElement, ConstantField,
@@ -199,7 +199,7 @@ use super::shell_solve::{
 
 // Task 2929: FEA diagnostic mapping glue.
 use super::fea_diagnostics::{fea_diagnostic_to_core, fea_structured_detail};
-use super::node_patch::{self, PointTarget};
+use super::node_patch;
 use super::point_diagnostics;
 use super::point_support;
 use super::solve_boundary::{BcNodeSetOverride, PressureSpec, SolveBoundary};
@@ -363,31 +363,37 @@ fn shell_dropped_support_warnings(
         })
 }
 
-/// Coordinate targets (`PointSupport`) on the shell path are owned by #8262.
+/// Coordinate targets (`PointSupport`, `PointForce`) on the shell path are
+/// owned by #8262.
 const POINT_TARGET_SHELL_OWNER: u32 = 8262;
 
-/// The final solve route once point supports are accounted for (task 7189).
-/// The MITC3 shell path realizes only a root-edge clamp, so a Shell
-/// classification carrying PointSupports is routed to tets under the
-/// shell-failure policy: `On` adds a `FeaPointTargetRequiresTet` Error, which
+/// The final solve route once `boundary`'s coordinate kinds are accounted for
+/// (tasks 7189, 8253). The MITC3 shell path realizes only a root-edge clamp
+/// and a tip force, so a Shell classification carrying a coordinate kind is
+/// routed to tets, naming the kinds, under the shell-failure policy: `On` adds a `FeaPointTargetRequiresTet` Error, which
 /// fails at the pre-solve refusal, and `Auto` falls back with a
 /// `FeaPointTargetShellFallback` Warning (`Off` never classifies Shell).
 ///
 /// Known gap: the graph wiring does not see this re-route.
 /// `insert_shell_extract_upstream` (engine_eval.rs, held by #10510) still adds
-/// the shell-extract node from `classify_shell` alone, so a point-supported
-/// shell body pays for an unused extraction. The single route decision #9118
-/// plans (`plan_elastic_route`) has to account for points.
-fn route_with_point_supports(
+/// the shell-extract node from `classify_shell` alone, so a shell body with a
+/// coordinate kind pays for an unused extraction. The single route decision
+/// #9118 plans (`plan_elastic_route`) has to account for coordinate kinds.
+fn route_with_coordinate_kinds(
     route: ShellRoute,
     shell_force: ShellForce,
-    has_point_supports: bool,
+    boundary: &SolveBoundary,
 ) -> (ShellRoute, Option<Diagnostic>) {
-    if route != ShellRoute::Shell || !has_point_supports {
+    let Some(kinds) = boundary.coordinate_kind_names() else {
+        return (route, None);
+    };
+    if route != ShellRoute::Shell {
         return (route, None);
     }
-    let why = "PointSupport requires the tet/solid path: the MITC3 shell path realizes \
-               only a root-edge clamp";
+    let why = format!(
+        "a load or support at a coordinate ({kinds}) requires the tet/solid path: the MITC3 \
+         shell path realizes only a root-edge clamp and a tip force"
+    );
     let diagnostic = match resolve_extraction_failure(shell_force) {
         FailurePolicy::HardError => Diagnostic::error(format!(
             "{why}; use ElasticOptions(shell_force: ShellForce.Off) / @solid. Coordinate \
@@ -786,8 +792,8 @@ impl DecodedElasticInputs<'_> {
     }
 }
 
-/// The route the body solves on (task 3594/δ), with point supports
-/// accounted for (task 7189), pushing the point-support reroute diagnostic.
+/// The route the body solves on (task 3594/δ), with the coordinate kinds
+/// accounted for (task 7189), pushing their reroute diagnostic.
 ///
 /// The body is classified from `ElasticOptions.shell_force` and the
 /// thickness/extent ratio vs `shell_threshold`. On the Shell route the body
@@ -803,8 +809,8 @@ impl DecodedElasticInputs<'_> {
 /// read the placeholder dims. With no options (the Field overload) there is
 /// no shell classification.
 ///
-/// The shell path cannot honour PointSupports, so they route the body to
-/// tets (see `route_with_point_supports`) before any shell-route advisory or
+/// The shell path cannot honour a coordinate kind, so one routes the body to
+/// tets (see `route_with_coordinate_kinds`) before any shell-route advisory or
 /// policy reads the route.
 fn decide_shell_route(
     inputs: &DecodedElasticInputs<'_>,
@@ -828,11 +834,8 @@ fn decide_shell_route(
             shell_threshold,
         )
     };
-    let (route, diagnostic) = route_with_point_supports(
-        classified_route,
-        shell_force,
-        !inputs.boundary.point_supports.is_empty(),
-    );
+    let (route, diagnostic) =
+        route_with_coordinate_kinds(classified_route, shell_force, &inputs.boundary);
     route_diagnostics.extend(diagnostic);
     route
 }
@@ -1132,10 +1135,11 @@ fn solve_shell_route(
 }
 
 /// The tet route's boundary conditions, pushing their diagnostics: first the
-/// point supports that are off the body or under-restrained (task 7189),
-/// then the selector-resolved node sets (task 4092).
+/// coordinate targets that are off the body, or point supports that leave it
+/// under-restrained (tasks 7189, 8253), then the selector-resolved node sets
+/// (task 4092).
 ///
-/// The point supports are validated on `route_mesh`, the mesh `solve_tet_route`
+/// The coordinate targets are validated on `route_mesh`, the mesh `solve_tet_route`
 /// decided once and the single-shot solve runs on (ζ #8252); this computes no
 /// grid of its own.
 ///
@@ -1148,11 +1152,7 @@ fn tet_boundary_conditions(
     route_mesh: &TetRouteMesh,
     route_diagnostics: &mut Vec<Diagnostic>,
 ) -> BcNodeSetOverride {
-    route_diagnostics.extend(point_support_violations(
-        &inputs.boundary.point_supports,
-        route_mesh,
-        inputs.boundary.apply_face_clamp,
-    ));
+    route_diagnostics.extend(coordinate_target_violations(&inputs.boundary, route_mesh));
     let handle = inputs.realized_handle?;
     let (clamp, load, bc_diags) =
         loads_supports_to_bc_node_sets(handle, &inputs.loads, &inputs.faces);
@@ -1168,7 +1168,8 @@ fn tet_boundary_conditions(
 /// The one pre-solve refusal. Every Error accrued so far fails the solve
 /// before it runs, never riding on a Completed: a present target that
 /// matched no boundary node (FeaFailure::SelectorNoMatch, task 4092), an
-/// off-body or under-restrained point support (task 7189). An empty or
+/// off-body coordinate target or an under-restrained point-only model (tasks
+/// 7189, 8253). An empty or
 /// singular boundary condition is never silently applied (2929 severity
 /// policy: Error → ComputeOutcome::Failed).
 fn refuse_accrued_errors(route_diagnostics: &mut Vec<Diagnostic>) -> Result<(), EarlyOutcome> {
@@ -1192,7 +1193,7 @@ fn refuse_accrued_errors(route_diagnostics: &mut Vec<Diagnostic>) -> Result<(), 
 /// carries a usable P1 tet mesh: an empty slice, content-None / BRep-only,
 /// surface-only, or a P2 / malformed mesh), on the synthetic box at
 /// `grid_override`: the grid `solve_tet_route` decided once
-/// ([`TetRouteMesh`]), validated point supports on and warned about (ζ
+/// ([`TetRouteMesh`]), validated coordinate targets on and warned about (ζ
 /// #8252), so exactly one of the two is `Some`. The synthetic box is honest
 /// degradation, numerically identical to the pre-4091 solver (the result
 /// grid bounds equal the scalar dims to within floating-point round-off, not
@@ -1351,8 +1352,8 @@ fn solve_tet_route(
     structured_detail: Vec<StructuredComputeDetail>,
 ) -> Result<ComputeOutcome, EarlyOutcome> {
     // The decoded boundary's coordinate kinds decide the synthetic grid,
-    // ONCE: the cap Warning, the point-support validation and the single-shot
-    // solve all read this one `route_mesh` (ζ #8252).
+    // ONCE: the cap Warning, the coordinate-target validation and the
+    // single-shot solve all read this one `route_mesh` (ζ #8252).
     let route_mesh = TetRouteMesh::decide(
         provided_mesh,
         &inputs.boundary,
@@ -1407,7 +1408,7 @@ fn solve_tet_route(
 /// the dispatch was cancelled, else the failure carrying `route_diagnostics`.
 ///
 /// Four-way branch on `(adaptive, coordinate kind, model)`:
-///   - `adaptive && boundary.has_coordinate_kind()` (a PointSupport today) →
+///   - `adaptive && boundary` has a coordinate kind (PointSupport, PointForce) →
 ///     declined with a FeaAdaptiveDeclinedPointTarget warning (task 7189),
 ///     on the same predicate that selects the coordinate grid: both lanes
 ///     re-derive their BCs by a root-face rule (a root-clamped synthetic
@@ -1472,12 +1473,12 @@ fn adaptive_refinement(
 ) -> Result<(AposterioriParts, Option<CantileverFeaSolve>), EarlyOutcome> {
     let adaptive_request = inputs.options.map(|options| options.adaptive);
     let adaptive = adaptive_request.is_some_and(|params| params.adaptive);
-    if adaptive && boundary.has_coordinate_kind() {
+    if adaptive && let Some(kinds) = boundary.coordinate_kind_names() {
         route_diagnostics.push(
-            Diagnostic::warning(
-                "adaptive refinement is not yet supported with PointSupport; returning the \
-                 single-shot solve",
-            )
+            Diagnostic::warning(format!(
+                "adaptive refinement is not yet supported with {kinds}; returning the \
+                 single-shot solve"
+            ))
             .with_code(DiagnosticCode::FeaAdaptiveDeclinedPointTarget),
         );
         return Ok((AposterioriParts::single_shot(), None));
@@ -2865,7 +2866,7 @@ pub(crate) fn synthetic_cantilever_mesh(
     }
 }
 
-/// The mesh the tet route validates point supports on AND solves on, decided
+/// The mesh the tet route validates coordinate targets on AND solves on, decided
 /// once (ζ #8252): the realized mesh, or, when none reaches the solve, the
 /// synthetic box over `dims` at the grid its boundary selects. One value, so the
 /// pairing "a synthetic grid iff no realized mesh" holds by type and the
@@ -2907,18 +2908,15 @@ impl TetRouteMesh {
     }
 }
 
-/// Point-support validation (task 7189) on the mesh the single-shot solve
-/// uses: the realized mesh, or the synthetic box from the same builder and
-/// grid. An off-body point is a `FeaPointOffBody` Error; a point-only model
-/// (`!apply_face_clamp`) whose points leave rigid-body modes free is a
+/// Coordinate-target validation (tasks 7189, 8253) on the mesh the
+/// single-shot solve uses: the realized mesh, or the synthetic box from the
+/// same builder and grid. A target off the body is a `FeaPointOffBody` Error
+/// naming its kind; a point-only model (`!apply_face_clamp`) whose point
+/// supports leave rigid-body modes free is a
 /// `FeaPointSupportsUnderRestrained` Error. Both fail before the solve
 /// instead of snapping silently or reaching the solve singular.
-fn point_support_violations(
-    points: &[PointTarget],
-    mesh: &TetRouteMesh,
-    apply_face_clamp: bool,
-) -> Vec<Diagnostic> {
-    if points.is_empty() {
+fn coordinate_target_violations(boundary: &SolveBoundary, mesh: &TetRouteMesh) -> Vec<Diagnostic> {
+    if !boundary.has_coordinate_kind() {
         return Vec::new();
     }
     let synthetic;
@@ -2933,15 +2931,13 @@ fn point_support_violations(
         }
     };
     let h_max = node_patch::max_tet_edge_length(coords, tets);
-    let mut violations = point_diagnostics::off_body_errors(
-        points
-            .iter()
-            .map(|target| (PointTargetKind::Support, target)),
-        coords,
-        h_max,
-    );
-    if !apply_face_clamp {
-        violations.extend(point_support::rigid_restraint_error(points, coords));
+    let mut violations =
+        point_diagnostics::off_body_errors(boundary.coordinate_targets(), coords, h_max);
+    if !boundary.apply_face_clamp {
+        violations.extend(point_support::rigid_restraint_error(
+            &boundary.point_supports,
+            coords,
+        ));
     }
     violations
 }
@@ -4957,6 +4953,7 @@ fn knobs_are_nondefault(params: &AdaptiveParams) -> bool {
 mod tests {
     use super::*;
     use crate::compute_targets::elastic_result::elastic_result_from_value;
+    use crate::compute_targets::node_patch::PointTarget;
     use crate::compute_targets::stdlib_inputs::PointForceSpec;
     use reify_ir::StructureTypeId;
     use reify_solver_elastic::{
