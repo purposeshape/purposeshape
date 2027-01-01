@@ -1681,9 +1681,11 @@ merge_deep:
 # most 0.4 of a verify on the lane's own rows; if it costs more the lane switches
 # scanning off and files one escalation.
 # scan_member_command — required by dark_factory task 15765 to re-run one failed
-# run-all member; without it a red naming only members takes the fallback. It builds
-# nothing first, so a member that drives a prebuilt binary fails on the root tree too
-# and the scan releases every request instead of convicting one.
+# run-all member; without it a red naming only members takes the fallback. A scanned
+# tree has no target/ and this command builds nothing first. A member that provisions
+# reify-audit through reify_audit_guard then builds it cold inside scan_tree_budget_secs
+# (whether it fits is unmeasured). Cases that need the reify CLI skip, which run_all.sh
+# records as PASS, so their scan result proves nothing.
 # Rollback: remove this block or set scan: off. Green tier: reload_config.
 merge_evidence:
   scan: auto
