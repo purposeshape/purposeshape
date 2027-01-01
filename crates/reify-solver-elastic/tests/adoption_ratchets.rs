@@ -100,7 +100,7 @@ const RATCHETS: &[Ratchet] = &[
         home: "the ElementStiffness accessors (solver-crates-layering D8, leaf ε)",
         baseline: 67,
         measure: Measure::Occurrences(Pattern {
-            exclude: &["src/assembly/mod.rs", "src/resample.rs"],
+            exclude: &["src/assembly/stiffness_matrix.rs", "src/resample.rs"],
             ..Pattern::whole_file(".data[", SRC_AND_TESTS, "let v = k_e.data[0];")
         }),
     },
