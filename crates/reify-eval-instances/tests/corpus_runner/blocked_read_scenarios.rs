@@ -322,3 +322,34 @@ fn an_outer_solve_names_the_inner_failure_below_its_own_instance() {
         ],
     );
 }
+
+/// A line of a sub's braces may come back, through the writer, to a member of
+/// the sub itself that it is not given: that is read under a trial, and its
+/// failure starts outside the sub, at the name the line reads. The solve names
+/// it below the writer all the same, so what it names is there, and the
+/// constraint that reads it is blocked there.
+#[test]
+fn a_read_of_the_writer_that_fails_under_a_trial_is_named_below_the_writer() {
+    const WRITTEN: &str = "structure def Holder { sub inner : LeafA { t = self.inner.w  constraint \
+                           w <= t  maximize w }  param w : Length = auto }\n\
+                           structure def Top { sub other : Holder { constraint w <= \
+                           self.other.inner.w  constraint w <= 7mm  maximize w } }";
+    let unknowns = ["Top.other.inner.w", "Top.other.w"];
+    assert_answers(
+        WRITTEN,
+        &unknowns,
+        &[(
+            "Top.other.w",
+            blocked(BlockedAt::AtWriter(steps("Top.other.inner.w")), vec![c(0)]),
+        )],
+    );
+    assert_blocked_at(
+        WRITTEN,
+        &unknowns,
+        &[
+            ("Top.other.w", "Top.other.inner.w"),
+            ("Top.other/braces/constraint[0]", "Top.other.inner.w"),
+            ("Top.other/braces/constraint[1]", "Top.other.w"),
+        ],
+    );
+}
