@@ -328,7 +328,6 @@ crates/reify-eval-fea-tests/tests/instance_scope_optimized_dispatch_e2e.rs
 crates/reify-eval-fea-tests/tests/modal_analysis_e2e.rs
 crates/reify-eval-fea-tests/tests/modal_transient_e2e.rs
 crates/reify-eval-fea-tests/tests/persistent_cache_cross_session.rs
-crates/reify-eval-fea-tests/tests/point_support_e2e.rs
 crates/reify-eval-fea-tests/tests/r3b_modal_selector_displacement.rs
 crates/reify-eval-fea-tests/tests/rigid_body_dynamics_e2e.rs
 crates/reify-eval-fea-tests/tests/shell_solve_e2e.rs
