@@ -1,5 +1,15 @@
 # Capability manifest — solver-crates-layering
 
+**Status:** **SHIPPED** — see the PRD header for the landed leaf ids. This close leaf is ρ #8660; shipped-status recorded 2027-01-01.
+
+**The body below is the AS-AUTHORED capability record.** Its evidence, bindings, verdicts and delivered checks describe main when each block was written (2026-10-12 to 2026-10-20); they are not current statements of fact. Nothing in this manifest is LIVE. The maintained contract is PRD §4 and §5, as the PRD header's map names them.
+
+The three **OPEN** rows keep their authored verdict token. Each was its own leaf's work product and is settled by that leaf:
+
+- ε no external readers: #8621 (the fields are private, so no external reader compiles);
+- ζ empty-patch equivalence: #8626 (`tensegrity_load_analysis` is a call of `membrane_load_analysis` with no patches);
+- ι conflicting-BC fixtures: #8630 (one `dedup_bcs` that always panics on a conflict, pinned by `tests/fea_harness_contract.rs`).
+
 PRD: `docs/prds/v0_6/solver-crates-layering.md`. The machine-readable twin is
 `docs/prds/v0_6/solver-crates-layering.capability-manifest.yaml`. Its delivered checks are copied
 into producer metadata by `commit_planning`.
