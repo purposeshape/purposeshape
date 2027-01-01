@@ -1884,12 +1884,38 @@ elif [ -n "$FRESH_CHECKOUT" ]; then
     warn "scripts/hooks-armed-guard.sh not executable — skipping the stash-guard liveness arm"
 fi
 
+# ── vanished-source detector at LANE cadence (task 9182) ─────────────────────
+# DELEGATION: what counts as a sighting, the record it leaves and the exit
+# contract are normative in scripts/warm-lane-source-integrity.sh's header.
+# FAIL-OPEN, like the blocks above. The git env is scrubbed so the LANE is
+# measured, not a view this seed inherited. >/dev/null keeps this script's
+# single-use stdout. Gated on $FRESH_CHECKOUT (ACQUIRE MODES note above).
+if [ -n "$FRESH_CHECKOUT" ] && [ -x "$_SCRIPT_DIR/warm-lane-source-integrity.sh" ]; then
+    _integrity_rc=0
+    # shellcheck source=scripts/lib_git_env_scrub.sh
+    ( . "$_SCRIPT_DIR/lib_git_env_scrub.sh" \
+        && reify_git_env_scrub "$_SCRIPT_DIR/warm-lane-source-integrity.sh" \
+               --lane "$LANE_DIR" --record ) >/dev/null || _integrity_rc=$?
+    case "$_integrity_rc" in
+        0) ;;
+        3)
+            warn "tracked source file(s) are missing from this lane — do NOT restore them;"
+            warn "  see the 'source-integrity:' lines in the store's main-gate log,"
+            warn "  or only those above if they say NOT recorded"
+            ;;
+        *) warn "warm-lane-source-integrity.sh exited $_integrity_rc — seed continues" ;;
+    esac
+    unset _integrity_rc
+elif [ -n "$FRESH_CHECKOUT" ]; then
+    warn "scripts/warm-lane-source-integrity.sh not executable — skipping the vanished-source check"
+fi
+
 # ── lane seed stamp (task 7424) ──────────────────────────────────────────────
 # Writes ${LANE_DIR}.seed-stamp.json, which the verify instrumentation ledger
 # reads to time seed → first build (docs/notes/verify-instrumentation-ledger.md).
 # Reached only by a seed that succeeded. A seed refused before its clone leaves
 # any older stamp untouched; one that fails after the revoke block above leaves
-# it without base_gen. FAIL-OPEN like the two blocks above: telemetry never
+# it without base_gen. FAIL-OPEN like the blocks above: telemetry never
 # fails an acquire. >/dev/null keeps this script's single-use stdout.
 if [ -n "$FRESH_CHECKOUT" ]; then _seed_mode="fresh-checkout"; else _seed_mode="reset-in-place"; fi
 if command -v python3 >/dev/null 2>&1 && [ -f "$_SCRIPT_DIR/verify-ledger.py" ]; then

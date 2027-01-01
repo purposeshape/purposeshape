@@ -55,12 +55,33 @@
 # WHY IT NEVER RESTORES.
 #   The missing copy IS the evidence. Attribution needs a second natural
 #   sighting; a self-healing `git checkout -- <path>` would convert a
-#   diagnosable incident into an invisible one. Reify ships this primitive;
-#   dark-factory owns the agent-session-start invocation (the cross-repo seam
-#   pattern in CLAUDE.md).
+#   diagnosable incident into an invisible one.
+#
+# CALLERS:
+#   scripts/seed-warm-lane.sh --fresh-checkout   LANE cadence: --record, with
+#     the git env scrubbed, fail-open. Production paths that run such a seed:
+#       · a seeded pool acquire. A task lane is seeded just after
+#         dark-factory's `checkout -f` and clean, or after a fresh
+#         `worktree add`; a merge-spec `_spec-` lane just after its
+#         `reset --hard` and clean.
+#       · dark-factory's seeds of a worktree it has just added outside the
+#         pool, such as an interactive `_iact-` one.
+#       · a warm-lane-gc.sh Pass-1 RESEED of a FREE lane. Its tree is still the
+#         one its last session left, since release detaches without -f.
+#     NOT seen by that call:
+#       · a FREE lane that a gc pass does not reseed: a --disk-pressure reset
+#         deletes target/ and runs no seed, and the skip-unchanged gate leaves
+#         the lane alone.
+#       · what a lane's previous session lost, once another task acquires the
+#         lane. That acquire's `checkout -f` restores the file before the seed
+#         runs, so only a gc reseed in between observes it.
+#       · the same-task reuse path, which runs no seed and whose WIP commit
+#         would stage a vanished file as a deletion. A call there is
+#         dark_factory:7087's.
+#   Operators: a bare run classifies one lane by hand.
 #
 # Usage:
-#   scripts/warm-lane-source-integrity.sh [--lane DIR]
+#   scripts/warm-lane-source-integrity.sh [--lane DIR] [--record]
 #
 #   --lane DIR is taken LITERALLY — the directory named is the lane, and is
 #   never re-resolved through git. That is load-bearing: under a poisoned view
@@ -78,13 +99,13 @@
 #   correctly, and "never re-resolved through git" holds on BOTH branches.
 #
 #   NEITHER form scrubs the git environment, and a caller that wants the LANE
-#   measured rather than its own view must do so itself (the session-start
-#   invocation is dark-factory's, per CLAUDE.md's cross-repo seam pattern).
-#   scripts/lib_git_env_scrub.sh is the scrubber (and its variable list is the
-#   authority on which variables can redirect a view; the identity check below
-#   covers the three that change git's ANSWER about this lane). Unscrubbed, every run is
-#   reported as what it is -- `view=foreign`, sentinel withheld -- rather than
-#   as either an all-clear or a sighting for a lane it never measured.
+#   measured rather than its own view must do so itself, as seed-warm-lane.sh's
+#   call does. scripts/lib_git_env_scrub.sh is the scrubber (and its variable
+#   list is the authority on which variables can redirect a view; the identity
+#   check below covers the three that change git's ANSWER about this lane).
+#   Unscrubbed, every run is reported as what it is -- `view=foreign`, sentinel
+#   withheld -- rather than as either an all-clear or a sighting for a lane it
+#   never measured.
 #
 # Output contract:
 #   stdout — EXACTLY one machine-readable line, always, on every classified
@@ -101,6 +122,15 @@
 #            Silent on a clean lane. Paths are printed VERBATIM, never in
 #            git's C-quoted porcelain rendering, so they can be pasted into a
 #            shell (this is why the porcelain is read in -z form).
+#   --record — on an exit-3 run, and only then, also append the sighting to the
+#            store's main-gate log (hooks/main-gate-lib.sh main_gate_logfile),
+#            because the next acquire's `checkout -f` erases the evidence on disk:
+#              source-integrity: deleted=N phantom=M lane=<abs lane> branch=<short branch|detached> head=<sha|unborn>
+#              source-integrity: deleted: <path> lane=<abs lane>     (one per path, 50 at most)
+#              source-integrity: deleted: ... and K more lane=<abs lane>     (only past those 50)
+#            It changes neither stdout nor the exit code. When the log's writer
+#            cannot be loaded, or any of these lines did not reach the log,
+#            stderr says the sighting was NOT recorded.
 #
 # Exit codes:
 #   0  — Nothing attributable to THIS lane. Three distinguishable cases, and
@@ -123,7 +153,8 @@
 # Invariants:
 #   A1 — read-only: no write, create, touch, mkdir, stage or restore ever
 #        occurs under the lane. The only filesystem writes are to a private
-#        mktemp dir, removed on exit.
+#        mktemp dir, removed on exit, and --record's append to the main-gate
+#        log in the store's git COMMON dir.
 #   A2 — the stdout line is emitted on every classified run, zeros included,
 #        so a consumer can distinguish "clean" from "did not run".
 #   A3 — the exit-3 sentinel is a claim about THIS lane, so it is raised only
@@ -135,6 +166,8 @@
 
 set -euo pipefail
 
+_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
 warn()  { printf '\033[1;33m[warn]\033[0m  %s\n' "$*" >&2; }
@@ -143,7 +176,7 @@ hint()  { err "Hint:  $*"; }
 
 _usage() {
     cat >&2 <<EOF
-Usage: $(basename "$0") [--lane DIR]
+Usage: $(basename "$0") [--lane DIR] [--record]
 
   Read-only detector for tracked source files that have vanished from a warm
   lane's worktree. Re-stats every deletion git reports and separates the two
@@ -164,6 +197,8 @@ Usage: $(basename "$0") [--lane DIR]
                  nearest ancestor of the current directory carrying a .git
                  entry, found by a pure-filesystem walk-up). An empty value is
                  refused rather than falling back to that default.
+    --record     On an exit-3 run, also append the sighting to the store's
+                 main-gate log, as \`source-integrity:\` lines.
     -h, --help   Print this message and exit.
 
   Output:
@@ -173,6 +208,9 @@ Usage: $(basename "$0") [--lane DIR]
                  worktree or index, so the lane itself was NOT measured and the
                  counts are not evidence about it.
     stderr       Diagnostics, one tagged line per offending path.
+    main-gate log
+                 With --record, one summary line and one line per deleted
+                 path, for at most 50 paths.
 
   Exit codes:
     0   — Nothing attributable to this lane: a clean lane, the phantom-only
@@ -188,24 +226,27 @@ EOF
 
 # ── argument parsing ──────────────────────────────────────────────────────────
 LANE_ARG=""
+RECORD=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --lane)
             # The EMPTINESS check is not cosmetic. `--lane ""` is what an unset
-            # or empty variable expands to at the deployed call site (a
-            # dark-factory session-start invocation passing a lane path), and
-            # without it the value falls through to the walk-up branch below --
-            # silently classifying whatever repository the CALLER's cwd happens
-            # to sit in, and stamping it `view=lane`, which positively asserts
-            # that lane WAS measured. Task 7227 measured exactly that: exit 3
-            # naming a directory nobody asked about. Refusing it here is what
-            # keeps the documented exit-2 contract and invariant A3 true.
+            # or empty variable expands to in a caller passing a lane variable,
+            # as seed-warm-lane.sh does, and without it the value falls through
+            # to the walk-up branch below -- silently classifying whatever
+            # repository the CALLER's cwd happens to sit in, and stamping it
+            # `view=lane`, which positively asserts that lane WAS measured.
+            # Task 7227 measured exactly that: exit 3 naming a directory nobody
+            # asked about. Refusing it here is what keeps the documented exit-2
+            # contract and invariant A3 true.
             [ $# -ge 2 ] && [ -n "$2" ] || {
                 err "--lane requires a non-empty directory argument."
                 _usage
                 exit 2
             }
             LANE_ARG="$2"; shift 2 ;;
+        --record)
+            RECORD=1; shift ;;
         -h|--help)
             _usage; exit 0 ;;
         *)
@@ -306,9 +347,9 @@ trap 'rm -rf "$_TMP"' EXIT
 _STATUS_Z="$_TMP/status.z"
 _GIT_ERR="$_TMP/git.err"
 # --no-optional-locks carries A1, so keep it: a bare `git status` rewrites
-# .git/index and takes .git/index.lock, which against the deployed target -- a
-# LIVE lane -- can fail that agent's own concurrent `git add`/`git commit`. It
-# suppresses the write and changes no reported entry. Pinned by G4-G6.
+# .git/index and takes .git/index.lock, which against a LIVE lane (an operator's
+# bare run) can fail that agent's own concurrent `git add`/`git commit`. The
+# flag suppresses the write and changes no reported entry. Pinned by G4-G6.
 # -uno stays off on purpose: it would make Block E's untracked fixture vacuous.
 if ! git --no-optional-locks -C "$LANE" status --porcelain -z \
         > "$_STATUS_Z" 2> "$_GIT_ERR"; then
@@ -450,6 +491,44 @@ while IFS= read -r -d '' _entry; do
     fi
 done < "$_STATUS_Z"
 
+# ── record ────────────────────────────────────────────────────────────────────
+# Paths a record names. Each costs the seed two forks under the lane lock and
+# the shared log a line; the summary line counts them all.
+_RECORD_PATHS_MAX=50
+
+# _record_sighting — append this run's sighting to the store's main-gate log.
+# The cwd is $LANE so main_gate_log resolves THAT store's common dir.
+_record_sighting() {
+    local lib="$_SCRIPT_DIR/../hooks/main-gate-lib.sh" branch head record
+    if [ ! -r "$lib" ]; then
+        warn "sighting NOT recorded: hooks/main-gate-lib.sh is absent"
+        return 0
+    fi
+    branch="$(git -C "$LANE" symbolic-ref -q --short HEAD)" || branch="detached"
+    head="$(git -C "$LANE" rev-parse -q --verify HEAD)" || head="unborn"
+    record=("source-integrity: deleted=$_n_deleted phantom=$_n_phantom lane=$LANE branch=$branch head=$head")
+    for _p in "${DELETED[@]:0:_RECORD_PATHS_MAX}"; do
+        record+=("source-integrity: deleted: $_p lane=$LANE")
+    done
+    if [ "$_n_deleted" -gt "$_RECORD_PATHS_MAX" ]; then
+        record+=("source-integrity: deleted: ... and $((_n_deleted - _RECORD_PATHS_MAX)) more lane=$LANE")
+    fi
+    (
+        # shellcheck source=hooks/main-gate-lib.sh
+        cd "$LANE" && . "$lib" || exit 1
+        log="$(main_gate_logfile)"
+        start="$(stat -Lc %s "$log" 2>/dev/null)" || start=0
+        for _line in "${record[@]}"; do main_gate_log "$_line"; done
+        # main_gate_log hides a failed append, so read the record back: from
+        # $start, because an older sighting of this lane can be identical, and
+        # only from a regular file, because a device may never reach EOF.
+        [ -f "$log" ] || exit 1
+        landed="$(tail -c "+$((start + 1))" "$log" | sed 's/^main-gate [^ ]*: //' \
+            | LC_ALL=C grep -acxFf <(printf '%s\n' "${record[@]}"))"
+        [ "$landed" -ge "${#record[@]}" ]
+    ) || warn "sighting NOT recorded, or only in part: see the store's main-gate log and any error above"
+}
+
 # ── report ────────────────────────────────────────────────────────────────────
 _n_deleted=${#DELETED[@]}
 _n_phantom=${#PHANTOM[@]}
@@ -504,5 +583,6 @@ printf 'source-integrity: deleted=%d phantom=%d lane=%s view=%s\n' \
 # rule, no per-shape exceptions: every foreign-view shape above is the same
 # defect, and this one line closes all of them.
 [ -z "$FOREIGN_VIEW" ] || exit 0
-[ "$_n_deleted" -eq 0 ] || exit 3
-exit 0
+[ "$_n_deleted" -gt 0 ] || exit 0
+[ -z "$RECORD" ] || _record_sighting
+exit 3

@@ -298,6 +298,19 @@ scripts/seed-warm-lane.sh    tests/infra/test_seed_clone_failure_cause.sh
 tests/infra/test_seed_clone_failure_cause.py    tests/infra/test_seed_clone_failure_cause.sh
 tests/infra/seed_warm_lane_harness.py    tests/infra/test_seed_clone_failure_cause.sh
 tests/infra/refresh_warm_base_harness.py    tests/infra/test_seed_clone_failure_cause.sh
+# Task 9182: the vanished-source detector, and the seed's call of it. The detector
+# runs hooks/main-gate-lib.sh's log writer, and the seed runs it through
+# lib_git_env_scrub.sh, so an edit to either selects both suites.
+scripts/warm-lane-source-integrity.sh    tests/infra/test_warm_lane_source_integrity.sh
+scripts/lib_git_env_scrub.sh    tests/infra/test_warm_lane_source_integrity.sh
+hooks/main-gate-lib.sh    tests/infra/test_warm_lane_source_integrity.sh
+scripts/warm-lane-source-integrity.sh    tests/infra/test_seed_source_integrity_wiring.sh
+scripts/seed-warm-lane.sh    tests/infra/test_seed_source_integrity_wiring.sh
+scripts/lib_git_env_scrub.sh    tests/infra/test_seed_source_integrity_wiring.sh
+hooks/main-gate-lib.sh    tests/infra/test_seed_source_integrity_wiring.sh
+tests/infra/test_seed_source_integrity_wiring.py    tests/infra/test_seed_source_integrity_wiring.sh
+tests/infra/seed_warm_lane_harness.py    tests/infra/test_seed_source_integrity_wiring.sh
+tests/infra/refresh_warm_base_harness.py    tests/infra/test_seed_source_integrity_wiring.sh
 # Task 9317: the warm base's one build-config stamp, end to end from its writer (refresh) to its two readers (seed, preflight).
 scripts/refresh-warm-base.sh    tests/infra/test_warm_base_build_config_stamp.sh
 scripts/seed-warm-lane.sh    tests/infra/test_warm_base_build_config_stamp.sh
