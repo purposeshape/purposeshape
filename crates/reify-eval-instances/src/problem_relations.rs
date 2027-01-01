@@ -424,9 +424,10 @@ fn below_inputs(reached: &InputsReached) -> Vec<Input> {
 ///
 /// # Panics
 ///
-/// On an input named by an `auto`: the second output names what reaches an
-/// instance below by that instance's parameters, the paths it is handed and
-/// the names its braces read, and an `auto` is an unknown of its own.
+/// On an input named by an `auto`, which the second output refuses to
+/// record: it names what reaches an instance below by that instance's
+/// parameters, the paths it is handed and the names its braces read, and an
+/// `auto` is an unknown of its own.
 fn reached_directly(below: &BelowDirectly) -> BelowReach {
     let reached = match &below.reached {
         ReachedDirectly::Whole => Reached::Whole,

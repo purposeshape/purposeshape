@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use reify_core::PathStep;
+use reify_core::{DefinitionName, PathStep};
 
 use crate::affect_closures::AffectClosures;
 use crate::affect_forms::Form;
@@ -41,6 +41,25 @@ struct RoutesInto {
     inputs: BTreeMap<Source, Sources>,
 }
 
+impl RoutesInto {
+    /// Adds `sources`, of `definition`'s table, as coming in by `input`.
+    ///
+    /// # Panics
+    ///
+    /// If `input` is an `auto`: an instance is given parameters, paths and
+    /// names of its writer, and an `auto` written in one of those is a
+    /// source of it.
+    fn comes_in_by(&mut self, definition: &DefinitionName, input: Source, sources: Sources) {
+        assert!(
+            !matches!(input, Source::Auto(_)),
+            "what `{definition:?}` gives the instance below at {:?} is a parameter, a path or a \
+             name of its writer, never an unknown: {input:?}",
+            self.steps
+        );
+        self.inputs.entry(input).or_default().extend(sources);
+    }
+}
+
 impl DirectRoutes {
     /// Those of `form`. `direct` must be the closures that leave out the
     /// edges through a solve: the others say what a source reaches by any
@@ -50,12 +69,13 @@ impl DirectRoutes {
             !direct.follows_solves(),
             "what a source reaches directly is read over the direct closures"
         );
+        let definition = &form.definition.name;
         let mut routes = DirectRoutes { below: Vec::new() };
         for instance in direct.below_instances(form) {
             let into = routes.at(instance.steps);
             into.whole.extend(instance.whole);
             for (input, sources, _) in instance.inputs {
-                into.inputs.entry(input).or_default().extend(sources);
+                into.comes_in_by(definition, input, sources);
             }
         }
         walk(
@@ -64,12 +84,11 @@ impl DirectRoutes {
             &mut |member, _| {
                 for below in direct.forms().written(form, member) {
                     for (name, sources) in direct.braces_reads(form, below) {
-                        routes
-                            .at(below.key.steps())
-                            .inputs
-                            .entry(Source::Writer(name))
-                            .or_default()
-                            .extend(sources);
+                        routes.at(below.key.steps()).comes_in_by(
+                            definition,
+                            Source::Writer(name),
+                            sources,
+                        );
                     }
                 }
             },

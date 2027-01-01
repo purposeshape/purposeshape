@@ -3,8 +3,10 @@
 //! its value comes into without passing through another unknown a solve
 //! decides, and nothing it reaches only through one.
 
-use reify_core::{CallChain, InstancePath, PathStep};
+use reify_core::{CallChain, DefinitionName, InstancePath, PathStep};
 
+use super::DirectRoutes;
+use crate::affect_sources::Sources;
 use crate::affects_test_support::{
     accepted, affects, affects_handed, braces_affects, handed_path, name,
 };
@@ -291,4 +293,18 @@ fn a_sub_declared_in_two_arms_is_listed_once() {
         &[],
     );
     assert_directly(affects, &member("on"), &[whole(&[step("p")])], &[]);
+}
+
+/// An instance is given no input named by an `auto`, so recording one names
+/// the definition, the instance below and the input there, and not where a
+/// problem reads the record.
+#[test]
+#[should_panic(expected = "gives the instance below at [Member(PathName(\"p\"))]")]
+fn an_auto_recorded_as_what_an_instance_is_given_panics_naming_the_instance() {
+    let mut routes = DirectRoutes { below: Vec::new() };
+    routes.at(vec![step("p")]).comes_in_by(
+        &DefinitionName::new(None, name("Top")),
+        auto("p.t"),
+        Sources::from([member("u")]),
+    );
 }
