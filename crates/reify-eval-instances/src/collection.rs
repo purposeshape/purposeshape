@@ -36,7 +36,7 @@ pub(crate) struct CollectionKind;
 impl Kind for CollectionKind {
     type Out = Elements;
     const ID: KindId = kind_ids::COLLECTION;
-    const VERSION: u32 = 6;
+    const VERSION: u32 = 7;
 
     async fn run(cx: &Cx) -> Produced<Elements> {
         match elements(cx).await {
@@ -181,7 +181,6 @@ mod tests {
                 unknown: false,
                 constructor_autos: Vec::new(),
                 parameter_type: None,
-                text: None,
             })
             .collect();
         WrittenEntry {

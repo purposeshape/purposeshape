@@ -9,8 +9,8 @@
 //! Leaf δ builds the planning node, ε₂ the solve and η the report; leaf ζ
 //! (#11842) added each part's ranks to the solve's result (5.8).
 
-use reify_core::PathStep;
-use reify_eval_core::Hash128;
+use reify_core::{PathName, PathStep};
+use reify_eval_core::{Hash128, InputKey};
 
 use crate::constraint_name::UnknownName;
 use crate::content::content_of;
@@ -49,18 +49,31 @@ pub struct SolveReport {
 /// The report for a loop. Each place is the typed steps below the
 /// instance that wrote the arguments through which the loop closes, not
 /// below the solve's own instance: the instance of each solve on the ring,
-/// the source text of each read that closes it, and the unknowns at which
+/// the source of each read that closes it, and the unknowns at which
 /// `auto`s written there would decide it in one place.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoopReport {
     /// The instance of each solve on the ring, below the writer.
     pub solves: Vec<Vec<PathStep>>,
-    /// The source text of each read that closes it, each once; none for a
-    /// read whose source text was not recorded (`loop_side::ClosingRead`).
-    pub closing_reads: Vec<Option<String>>,
+    /// The source of each read that closes it, each once; none for an
+    /// argument no child of the writer's problem declares
+    /// (`loop_side::ClosingRead`).
+    pub closing_reads: Vec<Option<ReadSource>>,
     /// Each unknown at which an `auto` would decide the loop, below the
     /// writer.
     pub auto_at: Vec<Vec<PathStep>>,
+}
+
+/// What a stored report names a read that closes a loop by: what is written
+/// there, never its source text, which the host attaches when it shows the
+/// report (docs/evaluation-core-contract.md 5.4). So an edit of how an
+/// argument is spelled changes no report.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ReadSource {
+    /// An argument as written: the input key of the unit its expression is.
+    Argument(InputKey),
+    /// A name of the scope that wrote the instance's braces, read there.
+    WriterName(PathName),
 }
 
 impl Planning {

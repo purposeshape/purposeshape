@@ -4,6 +4,7 @@
 //! with its rows. It also holds the host's scenarios (section 10).
 
 mod answer_check;
+mod argument_text_scenarios;
 mod bookkeeping;
 mod carried_check;
 mod children_limit;

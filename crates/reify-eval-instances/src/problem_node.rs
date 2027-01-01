@@ -98,7 +98,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 26;
+    const VERSION: u32 = 27;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -200,7 +200,8 @@ pub(crate) fn problem_of(
 }
 
 /// The content of what the instance's declarer wrote for it, `arguments`
-/// and `braces`, as its declarer's problem's child holds them; none where
+/// and `braces`, and of whose units they name, the definition either was
+/// written by, as its declarer's problem's child holds them; none where
 /// it wrote nothing, as for a root or an instance made with arguments. So
 /// a sub written nothing lists the problem its definition's root does,
 /// and a node reused at that second place costs no body run (scenario H6,
@@ -213,14 +214,15 @@ fn written_by_declarer(
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&WrittenBraces>,
 ) -> Option<Hash128> {
-    let arguments = arguments
+    let given = arguments
         .and_then(GivenArguments::written)
-        .map_or(&[][..], WrittenArguments::arguments);
-    if arguments.is_empty() && braces.is_none() {
-        return None;
-    }
+        .filter(|given| !given.arguments().is_empty());
+    let writer = given
+        .map(WrittenArguments::writer)
+        .or(braces.map(|braces| &braces.writer))?;
     Some(problem::written_content(
-        arguments,
+        writer,
+        given.map_or(&[][..], WrittenArguments::arguments),
         braces.map(|braces| &braces.table),
     ))
 }
@@ -328,6 +330,7 @@ impl Listing<'_> {
             self.problem.children.push(ProblemChild {
                 at: site.connect_step(connection.index),
                 definition: connector.definition.clone(),
+                writer: site.owner().clone(),
                 guards: guards.clone(),
                 instances: ChildInstances::One {
                     arguments: connector.arguments.clone(),
@@ -348,7 +351,7 @@ impl Listing<'_> {
             self.named_unknown(member, name, guards.clone())?;
         }
         if child {
-            self.child(member, name, guards)?;
+            self.child(member, name, site, guards)?;
         }
         self.problem
             .unknowns
@@ -416,11 +419,13 @@ impl Listing<'_> {
         Ok(())
     }
 
-    /// The child `member`, a sub or a collection called `name`, as data.
+    /// The child `member`, a sub or a collection called `name` written at
+    /// `site`, as data.
     fn child(
         &mut self,
         member: &Member,
         name: &PathName,
+        site: TableSite<'_>,
         guards: Vec<GuardAt>,
     ) -> Result<(), InstanceFailure> {
         let no_kind = InstanceFailure::NoKindSupplied {
@@ -453,6 +458,7 @@ impl Listing<'_> {
         self.problem.children.push(ProblemChild {
             at: step_map::member(name),
             definition: definition.clone(),
+            writer: site.owner().clone(),
             guards,
             instances,
         });
@@ -548,6 +554,7 @@ mod unit_tests {
     mod groups;
     mod models;
     mod relation;
+    mod written;
 
     use reify_core::{
         AutoAnchor, AutoSite, AutoSiteSegment, CallChain, InstancePath, PathKey, PathName,

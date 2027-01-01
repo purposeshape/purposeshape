@@ -11,6 +11,7 @@ use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, InstancePath, SourceSpan,
 };
 
+use crate::argument_texts::ArgumentTexts;
 use crate::auto_placement;
 use crate::free_auto_value;
 use crate::function_errors;
@@ -34,6 +35,9 @@ pub struct Definition {
     pub members: MemberTable,
     /// The units its member table names by id.
     pub units: Units,
+    /// The source text of each argument it writes, by the unit of the
+    /// argument's expression.
+    pub argument_texts: ArgumentTexts,
     /// The definitions it uses, each once, in the order first used. A
     /// constructor call counts only where it is written in a unit, so one in
     /// a member or an argument that has none is absent. Empty for a purpose,
@@ -417,6 +421,7 @@ mod tests {
             form: DefinitionForm::Structure,
             members: MemberTable::default(),
             units: Units::default(),
+            argument_texts: ArgumentTexts::default(),
             uses: Vec::new(),
             marks: Marks {
                 test: false,

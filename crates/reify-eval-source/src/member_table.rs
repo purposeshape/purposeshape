@@ -21,6 +21,7 @@ use reify_core::{
 use crate::affects_by_handed::AffectsByHanded;
 use crate::applied_constraint::{self, AppliedConstraint};
 use crate::argument_names::ArgumentNames;
+use crate::argument_texts::ArgumentTexts;
 use crate::braces::{self, WrittenLet};
 use crate::braces_let_types::{self, BracesLetTypes, LetTyping};
 use crate::collection_counts::{self, CountRules, CountSource, ListCollection};
@@ -454,6 +455,8 @@ pub(crate) struct DefinitionBody<'a> {
 pub(crate) struct LoweredTable {
     pub(crate) members: MemberTable,
     pub(crate) pending: Vec<PendingUnit>,
+    /// The source text of each argument its members write, by its unit.
+    pub(crate) argument_texts: ArgumentTexts,
     /// The definitions its subs' type arguments name, in the order written,
     /// each resolved where its sub is written.
     pub(crate) type_arguments: Vec<DefinitionName>,
@@ -1045,9 +1048,11 @@ impl<'l> Lowering<'l> {
             &self.units,
             self.diagnostics,
         );
+        let (pending, argument_texts) = self.units.into_parts();
         LoweredTable {
             members,
-            pending: self.units.into_pending(),
+            pending,
+            argument_texts,
             type_arguments: self.type_arguments,
             sub_edges: self.sub_edges,
             specialisations: self.specialisations,

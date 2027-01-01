@@ -9,7 +9,10 @@
 //! destructured with no `..` and matched with no `_`, so a field or variant
 //! the second output adds is a compile error here rather than a content that
 //! silently stops covering it. A unit is hashed as its id: its tree and its
-//! content are not the table's. What the second output records beside the
+//! content are not the table's. Nor is an argument's source text, which the
+//! second output records beside the units and the host attaches when it
+//! shows a report, so an edit of a literal argument or of its spelling
+//! changes no table (contract 3.1, 5.4). What the second output records beside the
 //! members, what the constraints can read, what each source can affect and
 //! the units a search reads, holds unit ids and places, never a unit's
 //! tree, and is hashed whole: two tables of equal members can differ only
@@ -241,7 +244,6 @@ pub(crate) fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
         unknown,
         constructor_autos,
         parameter_type,
-        text,
     } = argument;
     parameter.hash(state);
     match written {
@@ -253,8 +255,6 @@ pub(crate) fn hash_argument<H: Hasher>(argument: &Argument, state: &mut H) {
     unknown.hash(state);
     constructor_autos.hash(state);
     parameter_type.hash(state);
-    // A report names an argument by its text (leaf η #11843).
-    text.hash(state);
 }
 
 fn hash_collection<H: Hasher>(collection: Option<&CollectionMember>, state: &mut H) {
@@ -454,27 +454,37 @@ mod tests {
         );
     }
 
-    /// A separate test, not a `VARIANTS` row: `A` must write a sub to
-    /// write an argument. Two subs whose written arguments differ only in
-    /// their text (how the expression is spaced) mean the same, but a
-    /// report names an argument by its text (PRD solve-on-the-core 5.11,
-    /// leaf η #11843), so their tables' contents differ.
+    /// Separate tests, not `VARIANTS` rows: `A` must write a sub to write
+    /// an argument. An argument is hashed as its unit's id, so how it is
+    /// written, its spacing and its literals alike, is not the table's
+    /// (contract 3.1: changing a literal does not change the list).
     #[test]
-    fn a_member_table_differing_only_in_an_argument_s_text_has_another_content() {
-        let written = |argument: &str| {
-            format!(
-                "structure def B {{ param len : Length }}\n\
-                 structure def A {{ sub b : B {{ len = {argument} }} }}"
-            )
-        };
-        assert_eq!(
-            member_table_content(&members_of_a(&written("2mm * 3"))),
-            member_table_content(&members_of_a(&written("2mm * 3"))),
-        );
+    fn a_member_table_differing_only_in_how_an_argument_is_written_has_one_content() {
+        for (one, other) in [("2mm * 3", "2mm*3"), ("12mm", "14mm")] {
+            assert_eq!(
+                member_table_content(&members_of_a(&given(one))),
+                member_table_content(&members_of_a(&given(other))),
+                "`{one}` and `{other}`"
+            );
+        }
+    }
+
+    /// An argument given `auto` is an unknown of `A` and no unit, which the
+    /// table says.
+    #[test]
+    fn a_member_table_giving_an_argument_auto_has_another_content() {
         assert_ne!(
-            member_table_content(&members_of_a(&written("2mm * 3"))),
-            member_table_content(&members_of_a(&written("2mm*3"))),
+            member_table_content(&members_of_a(&given("12mm"))),
+            member_table_content(&members_of_a(&given("auto"))),
         );
+    }
+
+    /// An `A` whose sub `b` is given `len` as `argument`.
+    fn given(argument: &str) -> String {
+        format!(
+            "structure def B {{ param len : Length }}\n\
+             structure def A {{ sub b : B {{ len = {argument} }} }}"
+        )
     }
 
     /// Separate tests, not `VARIANTS` rows: the two tables of each pair

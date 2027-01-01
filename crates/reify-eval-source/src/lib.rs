@@ -23,6 +23,7 @@ mod applied_constraint;
 mod argument_holding;
 mod argument_names;
 mod argument_reads;
+mod argument_texts;
 mod assembled_unit;
 mod auto_anchors;
 mod auto_placement;
@@ -110,6 +111,7 @@ use reify_core::Diagnostic;
 
 pub use affects_by_handed::AffectsByHanded;
 pub use argument_holding::{Holding, holding, own_argument_holds, own_by_name, own_by_path};
+pub use argument_texts::ArgumentTexts;
 pub use can_read::written_with_braces;
 pub use connection::{ConnectEnd, Connection, Connector, EndAt};
 pub use constructor_auto::ConstructorAuto;
