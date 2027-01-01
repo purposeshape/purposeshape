@@ -465,8 +465,9 @@ fn stackup_rss(args: &[Value]) -> Value {
     // rss_sigma = sqrt(Σ(t_i/σ)²); rss_band = σ·rss_sigma = sqrt(Σt_i²) — sigma-invariant
     let rss_sigma = sum_t_sq.sqrt();
     let rss_band = sigma_level * rss_sigma;
-    // Deviations are added first: a one-contributor range equals its worst case, and this
-    // order rarely rounds it outside (about 0.1% of chains by one ulp, against 25%).
+    // Deviations are added first, so that adding them to a larger nominal absorbs their
+    // rounding. With one toleranced contributor this range equals the worst case, and where
+    // the nominals cancel it can still round outside by a negligible amount (PRD INV-1).
     let shift = mean_shift(&chain);
     let rss_min = gap_nominal + (shift - rss_band);
     let rss_max = gap_nominal + (shift + rss_band);

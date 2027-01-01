@@ -322,10 +322,13 @@ has no key of its own: it is the midpoint of `rss_min` and `rss_max`, and `mc_me
 ### 4.3 Invariants (asserted by boundary tests)
 - **INV-1 (the RSS range lies inside the worst case, same sigma_level).**
   `[rss_min, rss_max] ⊆ [worst_case_min, worst_case_max]`, hence `worst_case_band ≥ rss_band`.
-  For a single contributor the two ranges are equal, so there rounding can put an end outside
-  by one unit in the last place. Every Monte-Carlo sample of a chain of Uniform and Triangular
-  contributors also lies inside the worst case. For Normal contributors `mc_band ≈ rss_band`
-  within MC SE, and individual samples may fall outside the worst case.
+  When only one contributor has a non-zero tolerance, however long the chain, the two ranges
+  are equal. Rounding can then put an end outside by a negligible amount (below 1e-16 m for
+  parts up to a few hundred millimetres), most often when the nominals cancel, so a design
+  that compares the two ranges exactly can read VIOLATED. Every Monte-Carlo sample of a chain
+  of Uniform and Triangular contributors also lies inside the worst case. For Normal
+  contributors `mc_band ≈ rss_band` within MC SE, and individual samples may fall outside the
+  worst case.
 - **INV-2 (RSS exactness).** `rss_sigma = √(Σ (tᵢ/sigma_level)²)` to 1e-12 relative.
 - **INV-3 (MC determinism).** identical `(chain, samples, seed)` ⇒ bit-identical Map on
   repeated eval and across platforms.
