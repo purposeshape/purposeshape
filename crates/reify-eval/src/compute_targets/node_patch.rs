@@ -237,6 +237,7 @@ mod tests {
     use super::test_mesh::freudenthal_row;
     use super::{
         OffBody, PointTarget, check_on_body, max_tet_edge_length, nearest_node, patch_nodes,
+        patch_weights,
     };
 
     fn target(at: [f64; 3], radius: f64) -> PointTarget {
