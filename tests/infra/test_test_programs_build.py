@@ -62,7 +62,8 @@ from units_client_stand_in import StandIn  # noqa: E402
 import harness_layout  # noqa: E402
 import rust_lexed_source  # noqa: E402
 from canon_run import STAMP_NAME  # noqa: E402
-from reify_verify import programs, testunits  # noqa: E402
+from reify_verify import programs, testcounts, testunits  # noqa: E402
+from reify_verify.attestation import TestCounts  # noqa: E402
 
 # The fixture sits outside the repo, where rustup would pick each host's floating default. Cargo's
 # target layout and records are its version's own (1.98 builds test binaries in deps/, 1.100 does
@@ -492,6 +493,15 @@ class TestNarrowedBuild(FixtureWorkspace):
         allowed = self.reuse(files, "run", "--no-tests=pass")
         self.assertEqual(allowed.returncode, 0, allowed.stderr)
 
+    def test_a_run_of_nothing_leaves_a_report_of_no_test(self):
+        """So a pass whose every program was left out still counts, and a missing report is a fault (task 12930)."""
+        config = Fixture.root / "nothing-config.toml"
+        config.write_text('[profile.default.junit]\npath = "nothing.xml"\n', encoding="utf-8")
+        report = Fixture.workspace / "target" / "nextest" / "default" / "nothing.xml"
+        report.unlink(missing_ok=True)
+        outcome = self.reuse(self.nothing_built(), "run", "--no-tests=pass", "--config-file", str(config))
+        self.assertEqual(testcounts.nextest_counts(report, outcome.returncode), TestCounts(0, 0), outcome.stderr)
+
     def test_open_describes_a_build_of_nothing(self):
         files = self.nothing_built()
         source, begin, _ = self.described("workspace", SELECTIONS["workspace"])
@@ -829,6 +839,8 @@ class TestUnitsPrefix(FixtureWorkspace):
         outcome = self.run_tests()
         self.assertEqual(outcome.returncode, 0, outcome.stderr)
         self.assertEqual(set(self.cases()), self.units())
+        every = len(self.units())
+        self.assertEqual(testcounts.nextest_counts(self.report, 0), TestCounts(every, every))
         for unit, case in self.cases().items():
             with self.subTest(unit=unit):
                 self.assertIsNone(case.find("failure"))

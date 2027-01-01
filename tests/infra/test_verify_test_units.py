@@ -45,10 +45,12 @@ from executor_harness import (  # noqa: E402
     ALL_PASS_JUNIT,
     BUILD_SCRIPT,
     DESCRIBE_SCRIPT,
+    LEDGER_DIR,
     NAMING_SCRIPT,
     NEXTEST_BUILD_CALL,
     NEXTEST_CALL,
     NEXTEST_LIST_CALL,
+    NODE_RUNNER,
     Outcome,
     Scenario,
     apply_overlay,
@@ -58,10 +60,12 @@ from executor_harness import (  # noqa: E402
     confirm_state,
     discard_farm,
     failed_lines,
+    junit_of,
     launch,
     nextest_reports,
     open_fifo,
     plant_release_artifacts,
+    program_knob,
     run_py,
     stubbed,
     tool_knob,
@@ -76,8 +80,9 @@ from units_client_stand_in import (  # noqa: E402
     session_report,
 )
 from verify_plan_builders import debug_spec, nextest_run, recording_runner  # noqa: E402
+from verify_scenarios import write_stub  # noqa: E402
 
-from reify_verify import atomicfile, execute, nextest, programs, testunits  # noqa: E402
+from reify_verify import atomicfile, attestation, execute, nextest, programs, testunits  # noqa: E402
 from reify_verify.detectrecord import Recorder  # noqa: E402
 from reify_verify.gatepaths import GUI_CRATE_GUARD  # noqa: E402
 from reify_verify.journal import Journal  # noqa: E402
@@ -987,6 +992,25 @@ def session(can=None, *setups, watched: bool = True):
     return setup
 
 
+ATTESTATION = "test-counts.json"
+
+
+def attesting(inputs: Path) -> dict[str, str]:
+    """A setup of a run that attests its test counts, at ATTESTATION. Each of its vitest steps, the gui project's and
+    the sidecar's, counts no test, so what a one-pass run attests is its Rust pass's."""
+    vitest = inputs / "vitest-of-no-test"
+    counted = """printf '%s\\n' '{"v":1,"modules":[]}'"""
+    write_stub(vitest, f'[ -z "${{REIFY_VITEST_TEST_COUNTS:-}}" ] || {counted} >> "$REIFY_VITEST_TEST_COUNTS"\n')
+    runners = (tool_knob(NODE_RUNNER, "EXEC"), program_knob("npm", "EXEC"))
+    return {attestation.TEST_COUNTS_ENV: str(inputs / ATTESTATION), **dict.fromkeys(runners, str(vitest))}
+
+
+def attested_under(inputs: Path) -> dict | None:
+    """The attestation a run set up in `inputs` left; None when it left none."""
+    path = inputs / ATTESTATION
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
 def calls_under(inputs: Path) -> tuple[Call, ...]:
     """The calls the stand-in of a scenario set up in `inputs` got."""
     stand_in = object.__new__(StandIn)
@@ -1001,12 +1025,14 @@ def pass_of(line: str) -> str:
 
 @dataclass(frozen=True)
 class Seen:
-    """A whole run: its outcome, the stub log, the client's calls, and each stub call's watched variables."""
+    """A whole run: its outcome, the stub log, the client's calls, each stub call's watched variables, and the
+    attestation it left."""
 
     outcome: Outcome
     log: tuple[str, ...]
     calls: tuple[Call, ...]
     env: tuple[tuple[str, Mapping[str, str]], ...]
+    attested: dict | None
 
     @classmethod
     def read(cls, outcome: Outcome, root: Path, inputs: Path) -> "Seen":
@@ -1021,7 +1047,7 @@ class Seen:
             label = group[0].split(" ", 1)[0]
             pairs = dict(row.split(" ", 1)[1].split("=", 1) for row in group if not row.endswith(" unset"))
             env.append((label, pairs))
-        return cls(outcome, lines("stub.log"), calls_under(inputs), tuple(env))
+        return cls(outcome, lines("stub.log"), calls_under(inputs), tuple(env), attested_under(inputs))
 
     @property
     def call_names(self) -> list[str]:
@@ -1069,6 +1095,12 @@ class WholeRuns(unittest.TestCase):
     @staticmethod
     def units_lines(seen: Seen) -> list[str]:
         return [line for line in seen.outcome.stderr.splitlines() if "test-unit cache" in line]
+
+    def assert_attests(self, seen: Seen, tests: int) -> None:
+        self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
+        self.assertEqual(
+            seen.attested, {"schema": attestation.SCHEMA, "selected": tests, "reported": tests}, seen.outcome.stderr
+        )
 
 
 class TestWholeRuns(WholeRuns):
@@ -1196,6 +1228,19 @@ class TestEveryWayOut(WholeRuns):
         await_handshake(reader, started, "the begin call's handshake")
         self.assertEqual(self.terminated(started), (143, ["begin", "close"]))
 
+    def test_term_during_close(self):
+        """The close of a green run may take minutes, and its records do not wait for it (task 12930)."""
+        fifo, reader = self.fifo()
+        started = self.launched(stubbed(
+            "TERM during close", *DEBUG_TEST, **OFFLINE, REIFY_REAPER_GRACE_SECS="1",
+            setup=session(lambda stand_in: stand_in.answers("close", hang=True, fifo=fifo), attesting),
+        ))
+        await_handshake(reader, started, "the close call's handshake")
+        self.assertEqual(self.terminated(started), (143, ["begin", "open", "close"]))
+        self.assertIsNone(attested_under(started.inputs))
+        (record,) = (started.root / LEDGER_DIR / "verify-runs.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(json.loads(record)["signal"], "TERM")
+
 
 class TestFailOpenInAWholeRun(WholeRuns):
     """(6), (7) A call that fails costs time, never a test. The offline role's debug run is one pass; a task's adds
@@ -1232,15 +1277,35 @@ class TestFailOpenInAWholeRun(WholeRuns):
         self.assertEqual((seen.call_names, seen.built("debug")), (["begin", "open", "close"], [self.ALL]))
 
     def test_a_program_left_out_is_not_built_and_the_run_may_be_empty(self):
-        seen = self.ran(stubbed("one left out", *DEBUG_TEST, **OFFLINE, setup=session(self.leaves_one_out)))
-        self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
+        seen = self.ran(stubbed("one left out", *DEBUG_TEST, **OFFLINE, setup=session(self.leaves_one_out, attesting)))
+        self.assert_attests(seen, 1 + 1)
         self.assertEqual(seen.built("debug"), [",".join(name for name in NAMED if name != self.LEFT)])
         (run,) = [line for line in seen.log if line.startswith(NEXTEST_CALL)]
         self.assertTrue(run.endswith(" --no-tests=pass"), run)
 
+    def test_a_pass_of_which_nothing_was_built_attests_what_it_left_out(self):
+        tests = {f"{name}@debug": [f"t{n}" for n in range(at)] for at, name in enumerate(NAMED)}
+        seen = self.ran(stubbed(
+            "all left out", *DEBUG_TEST, **OFFLINE,
+            setup=session(lambda stand_in: stand_in.leaves_out(tests), nextest_reports(junit_of(0), 0), attesting),
+        ))
+        self.assertEqual(seen.built("debug"), [""], "premise: no program was built")
+        self.assert_attests(seen, sum(map(len, tests.values())))
+
+    def test_a_close_that_fails_after_a_program_was_left_out_withholds_the_attestation(self):
+        def can(stand_in: StandIn) -> None:
+            self.leaves_one_out(stand_in)
+            stand_in.answers("close", status=1, stderr="a fault\n")
+
+        seen = self.ran(stubbed("close fails", *DEBUG_TEST, **OFFLINE, setup=session(can, attesting)))
+        self.assertEqual((seen.outcome.returncode, seen.attested), (0, None), seen.outcome.stderr)
+        (withheld,) = [line for line in seen.outcome.stderr.splitlines() if "no test-count attestation" in line]
+        for part in ("debug_nextest", "close exited 1"):
+            self.assertIn(part, withheld)
+
     def test_an_open_that_fails_builds_the_whole_pass_again_before_its_run(self):
-        seen = self.ran(stubbed("open fails", *DEBUG_TEST, **OFFLINE, setup=session(self.open_fails)))
-        self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
+        seen = self.ran(stubbed("open fails", *DEBUG_TEST, **OFFLINE, setup=session(self.open_fails, attesting)))
+        self.assert_attests(seen, 1)
         self.assertEqual(seen.of_pass("debug"), [*[kind for kind, _ in PASS_LINES[:-1]], "build", "run"])
         self.assertEqual(len(seen.built("debug")), 2)
         self.assertEqual(seen.built("debug")[-1], self.ALL)

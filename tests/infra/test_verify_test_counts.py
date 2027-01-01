@@ -54,6 +54,7 @@ from executor_harness import (  # noqa: E402
     Side,
     apply_overlay,
     discard_farm,
+    junit_of,
     nextest_reports_per_pass,
     plant_release_artifacts,
     program_knob,
@@ -83,7 +84,9 @@ from reify_verify.plan import (  # noqa: E402
     Workspace,
 )
 from reify_verify.policy import Profile  # noqa: E402
+from reify_verify.programs import PassName  # noqa: E402
 from reify_verify.testcounts import Unknown  # noqa: E402
+from reify_verify.unitdocuments import Uncounted  # noqa: E402
 
 
 def tearDownModule():
@@ -576,8 +579,9 @@ class TestTallyOverPlanSteps(ScratchDir):
             ),
         }
 
-    def drive(self, cases, *, journaled: bool = False, env: Mapping[str, str] | None = None):
-        """Run `cases` through a fresh tally as the executor would, all green; (attestation, fd-2 lines)."""
+    def drive(self, cases, *, left_out=None, journaled: bool = False, env: Mapping[str, str] | None = None):
+        """Run `cases` through a fresh tally as the executor would, all green, and attest with the tests of the
+        programs `left_out`, by pass; (attestation, fd-2 lines)."""
         tally = testcounts.open_tally(
             {attestation.TEST_COUNTS_ENV: str(self.attestation), "TMPDIR": str(self.tmp)}, self.repo, journaled
         )
@@ -596,7 +600,7 @@ class TestTallyOverPlanSteps(ScratchDir):
                     afters.append((case.after, step_env))
             for after, step_env in afters:
                 after(step_env)
-            tally.attest()
+            tally.attest(left_out or {})
         attested = json.loads(self.attestation.read_text(encoding="utf-8")) if self.attestation.exists() else None
         return attested, lines
 
@@ -639,6 +643,43 @@ class TestTallyOverPlanSteps(ScratchDir):
         attested, lines = self.drive((pool,), journaled=True, env={**self.env, TIMING_OUT: str(journal_file)})
         self.assert_attests(attested, lines, pool.counts)
         self.assertIn('"run_start"', journal_file.read_text(encoding="utf-8"), "the pool wrote the journal's file")
+
+    def a_debug_pass(self, report: str | None = ALL_PASS_JUNIT) -> CountedStep:
+        """A debug pass that leaves `report`, or none; its counts are ALL_PASS_JUNIT's one test."""
+
+        def leave(env: Mapping[str, str]) -> None:
+            if report is not None:
+                Path(env[CONFIRM_JUNIT]).write_text(report, encoding="utf-8")
+
+        return CountedStep("the debug pass", nextest_pass(), leave, TestCounts(1, 1))
+
+    def test_the_tests_of_programs_a_pass_went_without_are_selected_and_reported(self):
+        """Task 12930: they are replays no nextest report holds."""
+        (pool,) = self.cases()[CountedBy.RUN_ALL_EVENTS]
+        for label, cases, left_out, counts in (
+            ("beside tests that ran", (self.a_debug_pass(),), {PassName.DEBUG: 2}, TestCounts(3, 3)),
+            ("a pass that ran none", (self.a_debug_pass(junit_of(0)),), {PassName.DEBUG: 2}, TestCounts(2, 2)),
+            ("another pass's", (self.a_debug_pass(),), {PassName.RELEASE: 2}, TestCounts(1, 1)),
+            ("once, beside a step of no pass", (self.a_debug_pass(), pool), {PassName.DEBUG: 2}, TestCounts(6, 5)),
+        ):
+            with self.subTest(label):
+                attested, lines = self.drive(cases, left_out=left_out)
+                self.assert_attests(attested, lines, counts)
+
+    def assert_withheld(self, case: CountedStep, left_out, *parts: str) -> None:
+        attested, lines = self.drive((case,), left_out=left_out)
+        self.assertIsNone(attested)
+        self.assertEqual(len(lines), 1, lines)
+        for part in (WITHHELD, "debug_nextest", *parts):
+            self.assertIn(part, lines[0])
+
+    def test_tests_left_out_that_nobody_counted_withhold_the_attestation(self):
+        self.assert_withheld(self.a_debug_pass(), {PassName.DEBUG: Uncounted("close exited 1")}, "close exited 1")
+
+    def test_a_missing_report_is_a_fault_whatever_was_left_out(self):
+        """nextest writes a report of no test for an empty run (test_test_programs_build.py), so a pass that left
+        none was cut short."""
+        self.assert_withheld(self.a_debug_pass(None), {PassName.DEBUG: 2}, "JUnit report")
 
 
 ATTESTATION = "test-counts.json"
