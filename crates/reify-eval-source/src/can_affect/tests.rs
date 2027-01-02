@@ -8,8 +8,8 @@ use crate::affects_test_support::{
     writer_below, writer_value,
 };
 use crate::table_affects::{
-    ArgumentReads, BelowGuards, GuardAffects, HandedPath, InputsReached, Reach, Reached, Source,
-    TableAffects, WriterRead, WrittenValue,
+    ArgumentReads, BelowGuards, BracesObjective, GuardAffects, HandedPath, InputsReached, Reach,
+    Reached, Source, TableAffects, WriterRead, WrittenValue,
 };
 
 fn member(text: &str) -> Source {
@@ -763,7 +763,14 @@ fn a_braces_objective_is_affected_by_what_decides_whether_its_sub_is_there() {
         .collect();
     assert_eq!(
         below,
-        vec![(vec![step("other")], vec![vec![sources(&["p", "r"])]])]
+        vec![(
+            vec![step("other")],
+            vec![BracesObjective {
+                declaration: 0,
+                number: 0,
+                terms: vec![sources(&["p", "r"])]
+            }]
+        )]
     );
     let classes: Vec<Vec<&str>> = affects(&output, "Top")
         .below_ties
@@ -796,12 +803,27 @@ fn braces_objectives_are_recorded_line_by_line() {
             (
                 vec![step("one")],
                 vec![
-                    vec![sources(&["p"]), sources(&["r"])],
-                    vec![sources(&["r"])]
+                    BracesObjective {
+                        declaration: 0,
+                        number: 0,
+                        terms: vec![sources(&["p"]), sources(&["r"])]
+                    },
+                    BracesObjective {
+                        declaration: 0,
+                        number: 1,
+                        terms: vec![sources(&["r"])]
+                    },
                 ]
             ),
             (vec![step("two")], vec![]),
-            (vec![step("three")], vec![vec![sources(&["p"])]]),
+            (
+                vec![step("three")],
+                vec![BracesObjective {
+                    declaration: 0,
+                    number: 0,
+                    terms: vec![sources(&["p"])]
+                }]
+            ),
         ]
     );
 }

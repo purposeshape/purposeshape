@@ -413,7 +413,14 @@ fn an_objective_in_braces_is_judged_by_its_own_declarations_terms() {
     }
     for (then, otherwise) in [("let m = made()", warning), (warning, "let m = made()")] {
         let (errors, warnings) = asm(then, otherwise);
-        assert!(errors.is_empty(), "{errors:#?}");
+        let [error] = &errors[..] else {
+            panic!("one error, that a value and a sub share a name: {errors:#?}");
+        };
+        assert_ne!(
+            error.code,
+            Some(DiagnosticCode::ObjectiveCanChooseNothing),
+            "{error:#?}"
+        );
         assert!(
             claims(&warnings, "minimize leaf.t + self.w"),
             "{warnings:#?}"

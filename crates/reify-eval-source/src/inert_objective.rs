@@ -151,10 +151,9 @@ fn handed_into(line: &Line<'_>) -> bool {
     let Some(braces) = &line.braces else {
         return objective(members);
     };
-    let steps = braces.steps();
     let mut records = members.affects_by_handed().records();
     records.any(|affects| {
-        let terms = braces_objective(affects, &steps, line.number);
+        let terms = braces_objective(affects, braces, line.number);
         terms.into_iter().flatten().flatten().any(is_handed)
     }) || braces.written.braces.is_some_and(objective)
 }

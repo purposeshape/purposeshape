@@ -151,10 +151,11 @@ pub use refusal::SourceRefusal;
 pub use search_reads::{Comparing, MeasureShape, MeasureUnit, SearchReads};
 pub use sub_placement::{At, AutoParameter, WrittenAuto};
 pub use table_affects::{
-    ArgumentReads, BelowDirectly, BelowGiven, BelowGuards, BelowReach, BelowTies, ClaimHops,
-    EmptyHandedPath, GapPlace, GuardAffects, HandedPath, HopGuard, HopGuards, InputsReached,
-    InstanceBelow, ObjectiveAffects, PlaceAffects, Reach, Reached, ReachedDirectly, Source, SourceAffects,
-    TableAffects, TermAffects, TieClass, UnknownsRead, WriterRead, WrittenValue,
+    ArgumentReads, BelowDirectly, BelowGiven, BelowGuards, BelowReach, BelowTies, BracesObjective,
+    ClaimHops, EmptyHandedPath, GapPlace, GuardAffects, HandedPath, HopGuard, HopGuards,
+    InputsReached, InstanceBelow, ObjectiveAffects, PlaceAffects, Reach, Reached, ReachedDirectly,
+    Source, SourceAffects, TableAffects, TermAffects, TieClass, UnknownsRead, WriterRead,
+    WrittenValue,
 };
 pub use table_reads::{InputRead, ReadPlace, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};

@@ -194,6 +194,11 @@ struct How<'a> {
 /// reach it.
 pub(crate) struct BelowInstance<'d> {
     pub(crate) steps: Vec<PathStep>,
+    /// Which of the declarations writing it this is, by position in table
+    /// order, as [`crate::direct_reads::LineBraces::declaration`] counts
+    /// them; `None` for one no declaration writes: one a value makes, and a
+    /// list's elements.
+    pub(crate) declaration: Option<usize>,
     /// Its definition in the form it takes there, where the pass knows it.
     pub(crate) target: Option<Form<'d>>,
     /// What the source tells of what is inside it, or inside each element of a
@@ -230,6 +235,7 @@ impl BelowInstance<'_> {
     fn unseen(steps: Vec<PathStep>, whole: Sources) -> Self {
         Self {
             steps,
+            declaration: None,
             target: None,
             contents: Contents::Unseen,
             whole,
@@ -1239,6 +1245,7 @@ impl<'d> AffectClosures<'_, 'd> {
         let frame = Frame::own(form);
         let closures = self.closures(form);
         let mut found = Vec::new();
+        let mut declared: HashMap<&BelowKey, usize> = HashMap::new();
         walk(
             &form.definition.members,
             &mut Vec::new(),
@@ -1254,7 +1261,12 @@ impl<'d> AffectClosures<'_, 'd> {
                     }
                 };
                 for below in self.forms.written(form, member) {
-                    found.push(self.written_instance(form, below, &presence));
+                    let before = declared.entry(&below.key).or_default();
+                    found.push(BelowInstance {
+                        declaration: Some(*before),
+                        ..self.written_instance(form, below, &presence)
+                    });
+                    *before += 1;
                 }
                 if let (Some(name), Some(unit)) = (&member.name, member.unit)
                     && !member.kind.gives_verdict()
@@ -1280,7 +1292,8 @@ impl<'d> AffectClosures<'_, 'd> {
         found
     }
 
-    /// The instance `below` of `form`'s, present under `presence`.
+    /// The instance `below` of `form`'s, present under `presence`, whichever
+    /// of its declarations it is.
     fn written_instance(
         &self,
         form: Form<'d>,
@@ -1321,6 +1334,7 @@ impl<'d> AffectClosures<'_, 'd> {
         };
         BelowInstance {
             steps,
+            declaration: None,
             target: Some(target),
             contents: Contents::written(self.forms, form, below),
             whole: presence.clone(),
@@ -1411,6 +1425,7 @@ impl<'d> AffectClosures<'_, 'd> {
                 PathStep::Member(name.clone()),
                 PathStep::Made(made.chain.clone()),
             ],
+            declaration: None,
             target: Some(target),
             contents: Contents::made(target, unit),
             whole: presence.clone(),

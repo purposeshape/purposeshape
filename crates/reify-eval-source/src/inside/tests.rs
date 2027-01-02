@@ -5,7 +5,7 @@
 use reify_core::{CallChain, InstancePath, PathElement, PathKey, PathStep};
 
 use crate::affects_test_support::{accepted, affects, handed_path, name};
-use crate::table_affects::{InstanceBelow, Source};
+use crate::table_affects::{BracesObjective, InstanceBelow, Source};
 
 const DEFINITIONS: &str = "trait Signal {}\n\
      constraint def Positive { param v : Length   v > 0mm }\n\
@@ -436,6 +436,17 @@ fn two_declarations_of_one_name_are_one_instance() {
     assert_eq!(below.objectives_read_directly_by, members(&["a", "b", "u"]));
     assert_eq!(
         below.braces_objectives,
-        vec![vec![members(&["a", "b"])], vec![members(&["b", "u"])]]
+        vec![
+            BracesObjective {
+                declaration: 0,
+                number: 0,
+                terms: vec![members(&["a", "b"])]
+            },
+            BracesObjective {
+                declaration: 1,
+                number: 0,
+                terms: vec![members(&["b", "u"])]
+            },
+        ]
     );
 }

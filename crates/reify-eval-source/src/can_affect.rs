@@ -65,9 +65,9 @@ use crate::member_table::MemberTable;
 use crate::names::Names;
 use crate::reached_directly::DirectRoutes;
 use crate::table_affects::{
-    BelowGiven, BelowGuards, BelowReach, BelowTies, ClaimHops, GuardAffects, HandedPath,
-    InputsReached, InstanceBelow, ObjectiveAffects, Reach, Reached, Source, SourceAffects,
-    TableAffects, TermAffects, TieClass, WriterRead,
+    BelowGiven, BelowGuards, BelowReach, BelowTies, BracesObjective, ClaimHops, GuardAffects,
+    HandedPath, InputsReached, InstanceBelow, ObjectiveAffects, Reach, Reached, Source,
+    SourceAffects, TableAffects, TermAffects, TieClass, WriterRead,
 };
 use crate::table_frame::Frame;
 use crate::table_walk::{Absorb, Written, braces_tables, each_braces_mut, walk};
@@ -246,8 +246,15 @@ fn instances_below_record<'d>(
             braces_objectives: below
                 .iter()
                 .filter(|instance| instance.steps == steps)
-                .flat_map(|instance| &instance.braces_terms)
-                .map(|terms| terms.iter().map(|term| ordered(term, order)).collect())
+                .filter_map(|instance| Some((instance.declaration?, &instance.braces_terms)))
+                .flat_map(|(declaration, objectives)| {
+                    let objectives = objectives.iter().enumerate();
+                    objectives.map(move |(number, terms)| BracesObjective {
+                        declaration,
+                        number,
+                        terms: terms.iter().map(|term| ordered(term, order)).collect(),
+                    })
+                })
                 .collect(),
         })
         .collect()

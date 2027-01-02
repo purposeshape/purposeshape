@@ -102,7 +102,7 @@ fn has_a_choice(line: &Line<'_>, reads: &DirectReads<'_>) -> bool {
         let mut sources = terms.iter().flat_map(|term| &term.sources);
         return sources.any(|source| chosen_or_open(members, source));
     };
-    let mut writers = braces_objective(affects, &braces.steps(), line.number)
+    let mut writers = braces_objective(affects, braces, line.number)
         .into_iter()
         .flatten()
         .flatten();
@@ -117,15 +117,19 @@ fn has_a_choice(line: &Line<'_>, reads: &DirectReads<'_>) -> bool {
 }
 
 /// The terms `affects`, a definition's record, gives the objective numbered
-/// `number` among those its braces write for the instance at `steps`.
+/// `number` among those of `braces`, which the definition writes.
 pub(crate) fn braces_objective<'t>(
     affects: &'t TableAffects,
-    steps: &[PathStep],
+    braces: &LineBraces<'_>,
     number: usize,
 ) -> Option<&'t Vec<Vec<Source>>> {
-    let mut below = affects.instances_below.iter();
-    let below = below.find(|held| held.steps == steps)?;
-    below.braces_objectives.get(number)
+    let steps = braces.steps();
+    let below = affects.instances_below.iter();
+    let objective = below
+        .filter(|held| held.steps == steps)
+        .flat_map(|held| &held.braces_objectives)
+        .find(|held| held.declaration == braces.declaration && held.number == number)?;
+    Some(&objective.terms)
 }
 
 /// Whether `source`, a source of the definition of `members`, is an unknown

@@ -285,7 +285,7 @@ impl Names {
             braces_terms: below
                 .braces_objectives
                 .iter()
-                .flatten()
+                .flat_map(|objective| &objective.terms)
                 .map(|sources| self.affectors(sources))
                 .collect(),
         }

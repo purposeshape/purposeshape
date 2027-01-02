@@ -156,13 +156,28 @@ pub struct InstanceBelow {
     /// instance a line of a definition makes on the way, which is listed
     /// nowhere, is said to hold a constraint alone.
     pub objectives_read_directly_by: Vec<Source>,
-    /// Each objective the table writes in its braces, in table order, as what
-    /// can affect each of its terms in the table's own terms, what decides
-    /// whether the instance is there included (#13156): a term is a link of the
-    /// table's sources that is inside no definition's own table, so no class of
-    /// [`TableAffects::below_ties`] holds it (leaf ψ₄ #12087). By objective, so
-    /// that what one line can choose is read from it (leaf ψ₅ #12089).
-    pub braces_objectives: Vec<Vec<Vec<Source>>>,
+    /// Each objective the table writes in its braces, in table order: a term
+    /// of one is a link of the table's sources that is inside no definition's
+    /// own table, so no class of [`TableAffects::below_ties`] holds it (leaf
+    /// ψ₄ #12087). By objective, so that what one line can choose is read
+    /// from it (leaf ψ₅ #12089).
+    pub braces_objectives: Vec<BracesObjective>,
+}
+
+/// An objective a table writes in the braces of an instance one level below
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BracesObjective {
+    /// Which declaration of the instance writes it, of those that write the
+    /// same one, in two branches or from two traits: its position among them
+    /// in table order, those with no braces counted.
+    pub declaration: usize,
+    /// Its number among the objectives of that declaration's braces, in
+    /// table order.
+    pub number: usize,
+    /// What can affect each of its terms, in the table's own terms, what
+    /// decides whether the instance is there included (#13156).
+    pub terms: Vec<Vec<Source>>,
 }
 
 /// An `auto` written by path in a sub's or a keyed entry's braces (`sub m
