@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
 test_verify_test_units.py — the calls verify makes to dark-factory's test-unit
-cache around its Rust test passes (task 12929, skip-unchanged-tests β2; PRD
+cache around its Rust test passes (task 12929, skip-unchanged-tests β2) and for
+the infra scripts it starts (task 12931, γ). PRD
 docs/prds/v0_6/skip-unchanged-tests.md; the contract is dark-factory's
-plans/verify-result-cache-prd-a8-recorded-runs.md, A8.4).
+plans/verify-result-cache-prd-a8-recorded-runs.md, A8.4.
 
 Every client here is the stand-in of units_client_stand_in.py.
 
@@ -88,12 +89,17 @@ from verify_scenarios import write_stub  # noqa: E402
 
 from reify_verify import atomicfile, attestation, execute, nextest, programs, testunits  # noqa: E402
 from reify_verify.detectrecord import Recorder  # noqa: E402
-from reify_verify.gatepaths import GUI_CRATE_GUARD  # noqa: E402
+from reify_verify.gatepaths import GUI_CRATE_GUARD, RUN_ALL  # noqa: E402
 from reify_verify.journal import Journal  # noqa: E402
 from reify_verify.nextest import ConfigOrigin, NextestConfig  # noqa: E402
 from reify_verify.phase import Phase  # noqa: E402
 from reify_verify.plan import (  # noqa: E402
+    Guarded,
+    InfraCheck,
+    InfraLeafLoop,
+    Launcher,
     NextestRun,
+    Script,
     SlotFdClosed,
     Step,
     StepKind,
@@ -155,6 +161,24 @@ def stderr_to(fd: int):
 def run_step(**fields) -> Step:
     """The debug pass's run step."""
     return Step(StepKind.CARGO, Phase.DEBUG_NEXTEST, SlotFdClosed(nextest_run(**fields)), None, None)
+
+
+STATIC_CHECK, LEAF_GLOB = "scripts/check_event_inventory.sh", "tests/infra/test_leaf_*.sh"
+
+
+def infra_step(phase: Phase) -> Step:
+    """The step of an infra `phase` as the planner emits it: a static check, a leaf loop or the run_all.sh pool."""
+    commands = {
+        Phase.INFRA_STATIC: Guarded(
+            "-f", STATIC_CHECK, InfraCheck(Script(STATIC_CHECK, launcher=Launcher.BASH), "5m")
+        ),
+        Phase.INFRA_SELECTIVE: InfraLeafLoop(LEAF_GLOB, (), "10m", "env -u GIT_DIR", ()),
+        Phase.INFRA_POOL: Guarded("-f", RUN_ALL.path, Script(RUN_ALL.path, wall="60m", launcher=Launcher.BASH)),
+    }
+    return Step(StepKind.TOOL, phase, commands[phase], None, None)
+
+
+INFRA_PHASES = (Phase.INFRA_STATIC, Phase.INFRA_SELECTIVE, Phase.INFRA_POOL)
 
 
 def units(*binary_ids) -> list[str]:
@@ -554,9 +578,9 @@ class TestOpenCall(InProcess):
 
 
 class TestStepEnv(InProcess):
-    """(7) Only a pass's run is handed the session, and what the runner needs beside it."""
+    """(7) Of a pass's steps its run alone is handed the session, and what the runner needs beside it."""
 
-    def test_a_run_step_and_no_other_is_handed_the_session(self):
+    def test_a_run_step_and_no_other_of_its_pass_is_handed_the_session(self):
         config = self.config('[profile.default]\nslow-timeout = { period = "60s", terminate-after = 2 }\n')
         runner = recording_runner(config=NextestConfig(config, ConfigOrigin.OVERRIDE))
         session = self.opened()
@@ -587,6 +611,108 @@ class TestStepEnv(InProcess):
         run = run_step(config_file=self.config("[profile.default]\nretries = 0\n"))
         with self.lines(0):
             self.assertNotIn("REIFY_TEST_UNITS_LIMIT_SECS", self.opened().step_env(0, run, STEP_ENV))
+
+
+class TestInfraStepEnv(InProcess):
+    """(11) A step that starts infra scripts is handed the session, once a call of verify's own has opened it: the
+    client's collector ends with the session of the process that made the first call, and a step is one of its own."""
+
+    def handed(self, session: testunits.TestUnits, phase: Phase = Phase.INFRA_STATIC) -> Mapping[str, str]:
+        """What `session` adds to the env of the infra step of `phase`; none when it gives the env back as it was."""
+        given = session.step_env(0, infra_step(phase), STEP_ENV)
+        if given is STEP_ENV:
+            return {}
+        self.assertEqual({name: given[name] for name in STEP_ENV}, STEP_ENV)
+        return {name: value for name, value in given.items() if name not in STEP_ENV}
+
+    def assert_hands_the_session(self, session: testunits.TestUnits) -> None:
+        for phase in INFRA_PHASES:
+            self.assertEqual(
+                self.handed(session, phase),
+                {**self.stand_in.env, "REIFY_TEST_UNITS_POLICY": str(self.root / "verify-units.toml")},
+            )
+
+    def call_names(self) -> list[str]:
+        return [call.name for call in self.stand_in.calls()]
+
+    def test_every_infra_step_is_handed_the_session_and_the_policy_after_one_opening_call(self):
+        session = self.opened()
+        with self.lines(0):
+            self.assert_hands_the_session(session)
+        self.assertEqual(set(testunits.INFRA_HAND_OVER), set(self.handed(session)))
+        (call,) = self.stand_in.calls()
+        opening = Path(call.value("--programs"))
+        self.assertEqual(
+            call.argv, ("begin", "--programs", str(opening), "--policy", str(self.root / "verify-units.toml"))
+        )
+        self.assertEqual(
+            json.loads(opening.read_text(encoding="utf-8")),
+            {"schema": "df.verify-programs/1", "class": "rust", "launch": {"files": [], "facts": {}}, "programs": []},
+        )
+        self.assertEqual((call.sid, call.env["LD_LIBRARY_PATH"]), (os.getsid(0), "/ambient"))
+        self.assertEqual(self.pass_files(), self.named_files, "the opening call's files are no pass's")
+
+    def test_no_other_step_opens_the_session(self):
+        session = self.opened()
+        for command in (TestUnitsOpen(FILES), Script("scripts/x.sh"), Guarded("-f", "a.sh", Script("a.sh"))):
+            kind = StepKind.SENTINEL if isinstance(command, TestUnitsOpen) else StepKind.TOOL
+            with self.subTest(command=command), self.lines(0):
+                step = Step(kind, Phase.BOOKKEEPING, command, None, None)
+                self.assertIs(session.step_env(0, step, STEP_ENV), STEP_ENV)
+        self.assertEqual(self.stand_in.calls(), ())
+
+    def test_a_passs_own_call_opens_the_session_too(self):
+        for made, failing in (("begin", "open"), ("open", "begin")):
+            with self.subTest(call=made):
+                self.stand_in = StandIn(self.root.parent / f"units-{made}")
+                self.stand_in.answers(failing, status=1)
+                session = self.opened()
+                with self.lines(1 if failing == "begin" else 0):
+                    self.begin(session)
+                if made == "open":
+                    self.open(session)
+                before = self.call_names()
+                with self.lines(0):
+                    self.assert_hands_the_session(session)
+                self.assertEqual(self.call_names(), before)
+
+    def test_a_passs_begin_that_made_no_call_opens_nothing(self):
+        (self.root / FILES.begin_document).unlink()
+        session = self.opened()
+        self.begin(session)
+        self.assert_hands_the_session(session)
+        self.assertEqual(self.call_names(), ["begin"])
+
+    def assert_runs_without_the_cache(self, session: testunits.TestUnits, calls: int, *parts: str) -> None:
+        with self.lines(1, "infra", *parts):
+            for phase in INFRA_PHASES:
+                self.assertEqual(self.handed(session, phase), {})
+        self.assertEqual(self.call_names(), ["begin"] * calls)
+
+    def test_a_failed_opening_call_is_one_line_and_the_scripts_run_without_the_cache(self):
+        for label, canned, part in (
+            ("exit 1", {"status": 1, "stderr": "no journal\n"}, "exited 1 (no journal)"),
+            ("a hang", {"hang": True}, f"took longer than {SHORT} s"),
+            ("no answer", {"stdout": "{"}, "cannot be read"),
+        ):
+            with self.subTest(label):
+                self.stand_in = StandIn(self.root.parent / f"units-{label}")
+                self.stand_in.answers("begin", **canned)
+                self.assert_runs_without_the_cache(self.opened(**deadlines(canned)), 1, part)
+
+    def test_an_opening_document_it_cannot_write_makes_no_call(self):
+        session = self.opened()
+        with self.disk_full(lambda number, path: True):
+            self.assert_runs_without_the_cache(session, 0, os.strerror(errno.ENOSPC))
+
+    def test_a_later_begin_that_succeeds_opens_it_after_all(self):
+        self.stand_in.answers("begin", status=1)
+        session = self.opened()
+        self.assert_runs_without_the_cache(session, 1)
+        (self.stand_in.session / "begin.json").unlink()
+        with self.lines(0):
+            self.begin(session)
+            self.assert_hands_the_session(session)
 
 
 class TestSmallestTestLimit(unittest.TestCase):
@@ -955,6 +1081,12 @@ DEBUG_TEST = ("test", "--scope", "all", "--profile", "debug")
 MERGE, TASK, OFFLINE = ({"DF_VERIFY_ROLE": role} for role in ("merge", "task", "offline"))
 CONFIRM = ("test", "--profile", "debug", "--confirm-failed")
 MERGE_PASSES = ("debug", "release", "debug+gui")
+# The static checks of a merge gate, in the order it runs them: `test`'s, then those a lint runs alone.
+TEST_CHECKS = ("tests/sync_comments_test.sh",)
+LINT_CHECKS = (
+    "scripts/test_pm_standardization.sh", "scripts/check_event_inventory.sh", "scripts/check-nan-safe-ordering.sh",
+    "scripts/check-compute-trampoline-registration.sh",
+)
 UNITS_LINE = "units "
 # The steps of a pass as the stub log shows them, in the order they run: what each line opens with.
 PASS_LINES = (
@@ -1189,17 +1321,32 @@ class TestWholeRuns(WholeRuns):
         for name in MERGE_PASSES:
             with self.subTest(pass_name=name):
                 self.assertEqual(self.set.of_pass(name), [kind for kind, _ in PASS_LINES])
-        self.assertEqual(self.set.call_names, [*["begin", "open"] * len(MERGE_PASSES), "close"])
+        passes = self.set.calls[1 + len(TEST_CHECKS + LINT_CHECKS):-1]
+        self.assertEqual([call.name for call in passes], ["begin", "open"] * len(MERGE_PASSES))
         self.assertEqual(
-            [pass_of(call.value("--programs")) for call in self.set.calls[:-1]],
-            [name for name in MERGE_PASSES for _ in range(2)],
+            [pass_of(call.value("--programs")) for call in passes], [name for name in MERGE_PASSES for _ in range(2)]
         )
         self.assertEqual(self.set.log[-1], f"{UNITS_LINE}close", "close comes after every step")
+        self.assertEqual(self.set.call_names.count("close"), 1)
 
-    def test_every_call_is_made_in_verifys_own_session(self):
-        self.assertEqual({call.sid for call in self.set.calls}, {os.getsid(0)})
+    def test_verify_opens_the_session_before_the_static_checks_run_through_it(self):
+        opening, *checks = self.set.calls[:1 + len(TEST_CHECKS + LINT_CHECKS)]
+        self.assertEqual(opening.name, "begin")
+        self.assertEqual([call.name for call in checks], ["run"] * len(checks))
+        self.assertEqual([call.value("--unit") for call in checks], [*TEST_CHECKS, *LINT_CHECKS])
+        self.assertEqual({(call.value("--class"), call.value("--attempt")) for call in checks}, {("infra", "1")})
+        self.assertEqual(
+            [call.argv[call.argv.index("--") + 1:] for call in checks],
+            [("bash", path) for path in (*TEST_CHECKS, *LINT_CHECKS)],
+        )
+        self.assertEqual(self.set.call_names.count("run"), len(checks), "run_all.sh is a stub, and no cargo runs")
 
-    def test_only_the_runs_see_the_session_and_the_hand_over(self):
+    def test_every_call_but_a_scripts_run_is_made_in_verifys_own_session(self):
+        for call in self.set.calls:
+            with self.subTest(call=call.name):
+                (self.assertNotEqual if call.name == "run" else self.assertEqual)(call.sid, os.getsid(0))
+
+    def test_only_the_runs_and_the_infra_steps_see_the_session_and_the_hand_over(self):
         cargo_lines = [line for line in self.set.log if line.startswith("cargo ")]
         cargo_env = [pairs for label, pairs in self.set.env if label == "cargo"]
         self.assertEqual(len(cargo_lines), len(cargo_env), "premise: one environment per cargo call")
@@ -1213,11 +1360,15 @@ class TestWholeRuns(WholeRuns):
                 self.assertEqual((pairs[HAND_OVER[0]], pairs[HAND_OVER[2]]), (pass_of(line), policy))
         others = [(label, pairs) for label, pairs in self.set.env if label != "cargo"]
         self.assertEqual(
-            [(label, pairs[HAND_OVER[0]]) for label, pairs in others if pairs], [(GUI_CRATE_GUARD.setup.path, "debug+gui")],
-            "a guarded run step starts its crate's setup script too, and no other step sees the session",
+            [(label, pairs.get(HAND_OVER[0])) for label, pairs in others if pairs],
+            [(RUN_ALL.path, None), (GUI_CRATE_GUARD.setup.path, "debug+gui")],
+            "a guarded run step starts its crate's setup script too; no other step sees the session, and the static "
+            "checks were kept from it by what started them",
         )
+        pool = dict(others)[RUN_ALL.path]
+        self.assertEqual((set(pool), pool[HAND_OVER[2]]), ({*SESSION_VARIABLES, HAND_OVER[2]}, policy))
         seen = {label for label, _ in others}
-        for script in (NAMING_SCRIPT, DESCRIBE_SCRIPT, BUILD_SCRIPT, "tests/infra/run_all.sh", "npm"):
+        for script in (NAMING_SCRIPT, DESCRIBE_SCRIPT, BUILD_SCRIPT, "npm", *TEST_CHECKS, *LINT_CHECKS):
             self.assertIn(script, seen, "premise: a step of each family recorded its environment")
 
     def test_the_report_is_named_once_and_its_class_counted(self):
@@ -1248,6 +1399,14 @@ class TestEveryWayOut(WholeRuns):
         self.assertEqual((seen.outcome.returncode, seen.call_names), (0, ["close"]), seen.outcome.stderr)
         self.assertIsNotNone(seen.record, "premise: the run kept its record")
         self.assertEqual(recorded_units(seen.record), {}, "no step was handed the session")
+
+    def test_a_run_of_infra_checks_alone_opens_runs_and_closes(self):
+        seen = self.ran(stubbed(
+            "lint with its checks", "lint", "--scope", "all", "--include-infra", **MERGE, setup=session()
+        ))
+        self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
+        self.assertEqual(seen.call_names, ["begin", *["run"] * len(LINT_CHECKS), "close"])
+        self.assertEqual([call.value("--unit") for call in seen.calls if call.name == "run"], [*LINT_CHECKS])
 
     def test_a_failed_run(self):
         for label, role in (("one that stops there", TASK), ("one that defers it", OFFLINE)):
