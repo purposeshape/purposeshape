@@ -201,24 +201,27 @@ impl OwnProblem {
     }
 
     /// The verdicts for which the group of `unknowns` is given `input`, what
-    /// the braces read of their writer, in the relation's order: of those it
-    /// reaches whose constraint gives the group it ([`GroupLines::give`]),
-    /// each that is the group's to name ([`GroupLines::name`]). So a verdict
-    /// that counts only for another group is not one, nor is an objective.
+    /// the braces read of their writer, in the relation's order: of those that
+    /// read it ([`InputAffects::listed_for`]) whose constraint gives the group
+    /// it ([`GroupLines::give`]), each that is the group's to name
+    /// ([`GroupLines::name`]). So a verdict that counts only for another group
+    /// is not one, nor one it reaches only through the group's own solve, nor
+    /// is an objective.
     /// None for any other input, whose failed cell is the instance's own and
     /// named alone (PRD 5.8).
     fn lines_reading(&self, input: &Input, unknowns: &[UnknownName]) -> Vec<ConstraintName> {
-        let reach = match input {
-            Input::Writer(_) => self.0.relation.of_input(input),
+        let mut inputs = self.0.relation.inputs.iter();
+        let given = match input {
+            Input::Writer(_) => inputs.find(|given| given.input == *input),
             Input::Parameter(_) | Input::Handed(_) => None,
         };
-        let Some(reach) = reach else {
+        let Some(given) = given else {
             return Vec::new();
         };
         let in_group: HashSet<&UnknownName> = unknowns.iter().collect();
         let lines = GroupLines::of(self, &in_group);
-        reach
-            .constraints
+        given
+            .listed_for
             .iter()
             .inspect(|_| step())
             .filter(|verdict| lines.give(input, verdict) && lines.name(verdict))

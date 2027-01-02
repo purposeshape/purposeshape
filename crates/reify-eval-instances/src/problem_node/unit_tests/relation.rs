@@ -190,11 +190,16 @@ fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
     let writer = relation
         .of_input(&Input::Writer(WriterRead::own(name("s"))))
         .unwrap_or_else(|| panic!("the writer's `s` is an input: {relation:#?}"));
-    assert_eq!(counted(writer), [at("/braces/constraint[0]")]);
+    let through_base = [
+        at("/constraint[0]"),
+        at("/constraint[2]"),
+        at("/braces/constraint[0]"),
+    ];
+    assert_eq!(counted(writer), through_base);
     let span = relation
         .of_input(&Input::Parameter(name("span")))
         .unwrap_or_else(|| panic!("`span` is an input: {relation:#?}"));
-    assert_eq!(counted(span), [at("/constraint[0]"), at("/constraint[2]")]);
+    assert_eq!(counted(span), through_base);
 
     let top = problem(&definitions, "TopU", None).expect("TopU's problem");
     let s = reach_of(&top.relation, "s");
@@ -774,4 +779,72 @@ fn listing_what_a_wide_problem_s_unknowns_affect_costs_what_the_relation_lists()
             taken_by(|| shape.problem(m)).1
         });
     }
+}
+
+/// Where M unknowns are decided apart, each tied by a line of the braces to
+/// an argument of its own, the relation lists as much for each of them
+/// however many the others are, and a `let` that reads them all lists each
+/// once. So building it costs M times what one costs: to look through what
+/// every group is given, or through every constraint of the instance, for
+/// each input would cost the square.
+#[test]
+fn listing_what_solves_apart_from_each_other_are_given_costs_what_each_lists() {
+    let steps = |m: usize| {
+        let each = |line: &dyn Fn(usize) -> String| (0..m).map(line).collect::<String>();
+        let all: Vec<String> = (0..m).map(|i| format!("w{i}")).collect();
+        let definitions = compiled(&format!(
+            "structure def Leaf {{\n{}  let all = {}\n}}\nstructure def Top {{ sub c : Leaf {{\n{}}} }}\n",
+            each(&|i| format!(
+                "  param a{i} : Int = 0\n  param w{i} : Int = auto\n  constraint w{i} < 9\n"
+            )),
+            all.join(" + "),
+            each(&|i| format!("  a{i} = 1\n  constraint w{i} > a{i}\n")),
+        ));
+        let (problem, steps) = taken_by(|| written_problem(&definitions, "Leaf", "Top", "c"));
+        assert_eq!(problem.relation.groups.len(), m, "each is decided apart");
+        steps
+    };
+    let [small, middle, large] = [8, 16, 32].map(steps);
+    assert!(
+        small > 0 && large <= 5 * small,
+        "the problem takes {small}, {middle} and {large} steps for 8, 16 and 32 unknowns"
+    );
+}
+
+/// `Beam` decides `k` and, apart from it, `v`. What the braces of `a`, `b`
+/// and `c` tie to `k`, an argument or a name of the writer, by a constraint or
+/// by an objective's term, can affect `k`'s own bound and nothing of `v`'s.
+const TIED: &str = "structure def Beam { param len : Length = 1mm   param k : Length = auto   \
+                    constraint k <= 50mm   let twice = k * 2   param v : Length = auto   \
+                    constraint v <= 9mm   minimize k   minimize v }\n\
+     structure def Asm { param s : Length = 4mm   param far : Length = 4mm   \
+     sub a : Beam { len = 2mm   constraint k >= len }   \
+     sub b : Beam { constraint k >= self.s   constraint self.far >= 1mm }   \
+     sub c : Beam { minimize abs(k - self.s) } }\n";
+
+#[test]
+fn what_braces_tie_to_an_unknown_affects_what_its_answer_affects() {
+    let definitions = compiled(TIED);
+    let own = |k: u64| at(&format!("/constraint[{k}]"));
+    let braces = |k: u64| at(&format!("/braces/constraint[{k}]"));
+    let s = Input::Writer(WriterRead::own(name("s")));
+    for (sub, input, constraints) in [
+        ("a", param("len"), vec![own(0), braces(0)]),
+        ("b", s.clone(), vec![own(0), braces(0)]),
+        ("c", s.clone(), vec![own(0)]),
+    ] {
+        let relation = written_problem(&definitions, "Beam", "Asm", sub).relation;
+        let reach = relation.of_input(&input).expect("given");
+        assert_eq!(counted(reach), constraints, "{sub}: {relation:#?}");
+        for (place, affected) in [("k", true), ("twice", true), ("v", false)] {
+            assert_eq!(
+                place_of(&relation, &Place::Member(name(place))).inputs,
+                if affected { vec![input.clone()] } else { Vec::new() },
+                "{sub}: {place}"
+            );
+        }
+    }
+    let b = written_problem(&definitions, "Beam", "Asm", "b").relation;
+    let far = Input::Writer(WriterRead::own(name("far")));
+    assert_eq!(counted(b.of_input(&far).expect("given")), [braces(1)]);
 }

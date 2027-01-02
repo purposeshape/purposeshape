@@ -118,7 +118,7 @@ impl<'d> Inside<'d> {
             Contents::Nothing => return Held::default(),
             Contents::Of(form) => form,
             Contents::Unseen => {
-                let given = instance.inputs.iter().map(|(_, sources, _)| sources);
+                let given = instance.inputs.iter().map(|(_, sources)| sources);
                 let reads = [&instance.whole].into_iter().chain(given);
                 return Held {
                     constraint: true,
@@ -142,7 +142,7 @@ impl<'d> Inside<'d> {
                 .cloned()
                 .collect(),
         };
-        for (input, sources, _) in &instance.inputs {
+        for (input, sources) in &instance.inputs {
             if inner.read.contains(input) {
                 held.read.extend(sources.iter().cloned());
             }

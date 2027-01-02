@@ -204,6 +204,11 @@ pub struct InputAffects {
     pub input: Input,
     /// What it can affect, by any route.
     pub reach: Reach,
+    /// The verdicts of `reach` the tables themselves list it for, in its
+    /// order: for what the braces read of their writer, those of the braces
+    /// that read it, and none it reaches only through the answer of an unknown
+    /// of the instance that the braces tie to it (#13214).
+    pub(crate) listed_for: Vec<ConstraintName>,
     /// Each instance one level below it reaches directly, as
     /// [`UnknownAffects::directly`] says of an unknown.
     pub directly: Vec<BelowReach>,

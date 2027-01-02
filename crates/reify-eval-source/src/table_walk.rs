@@ -255,10 +255,6 @@ pub(crate) trait Settling {
     type Item: Copy;
     type Closures: Absorb;
 
-    /// Called as each round begins, with the items in the order the round
-    /// visits them.
-    fn begin_round(&mut self, _order: &[Self::Item]) {}
-
     /// `item`'s closures, rebuilt from the closures of all.
     fn closures_of_new(&self, item: Self::Item) -> Self::Closures;
 
@@ -270,7 +266,6 @@ pub(crate) trait Settling {
 /// closures grew.
 pub(crate) fn settle<P: Settling>(pass: &mut P, order: &[P::Item]) {
     loop {
-        pass.begin_round(order);
         let mut grew = false;
         for &item in order {
             let fresh = pass.closures_of_new(item);
@@ -298,12 +293,13 @@ mod tests {
     }
 
     /// A pass with no definition: each node's closure is every node it
-    /// reaches over `successors`. It counts the rounds it is told begin.
+    /// reaches over `successors`. It counts the visits of [`settle`], which
+    /// asks for each item's closure once in each round.
     #[derive(Default)]
     struct Reach {
         successors: BTreeMap<usize, Vec<usize>>,
         closures: BTreeMap<usize, BTreeSet<usize>>,
-        rounds: usize,
+        visits: usize,
     }
 
     impl Reach {
@@ -328,10 +324,6 @@ mod tests {
         type Item = usize;
         type Closures = BTreeSet<usize>;
 
-        fn begin_round(&mut self, _order: &[usize]) {
-            self.rounds += 1;
-        }
-
         fn closures_of_new(&self, node: usize) -> BTreeSet<usize> {
             let mut fresh = BTreeSet::new();
             for &next in &self.successors[&node] {
@@ -342,6 +334,7 @@ mod tests {
         }
 
         fn closure_mut(&mut self, node: usize) -> &mut BTreeSet<usize> {
+            self.visits += 1;
             self.closures.entry(node).or_default()
         }
     }
@@ -364,8 +357,8 @@ mod tests {
         assert_eq!(pass.closure(2), BTreeSet::new());
         // Round 1: 0 takes {1} (1's closure is still empty), 1 takes {2}.
         // Round 2: 0 takes 1's {2}. Round 3: nothing grows, so it is the
-        // last.
-        assert_eq!(pass.rounds, 3);
+        // last. Each round visits the three nodes.
+        assert_eq!(pass.visits, 9);
     }
 
     #[test]

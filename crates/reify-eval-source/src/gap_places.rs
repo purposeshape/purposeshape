@@ -11,11 +11,13 @@
 //! settled closures do not name.
 //!
 //! Each place's sources come from the settled closures, never a value, and
-//! are extended for the table's own unknowns by what each one's solve is
-//! given, so that a reader above composes through inputs alone
-//! (specification 2.1, a cause that is another unknown). Where the pass
-//! cannot tell, the place is affected: a constraint with no unit gives
-//! every source of its table.
+//! are extended for the table's own unknowns by what the definition's own links
+//! give each one's solve, so that a reader above composes through inputs alone
+//! (specification 2.1, a cause that is another unknown). What the braces of
+//! one instance give it, that instance's problem adds
+//! (`problem_relations/own_solves.rs` in `reify-eval-instances`, #13214).
+//! Where the pass cannot tell, the place is affected: a constraint with no
+//! unit gives every source of its table.
 //!
 //! A layer above [`crate::affect_closures`], which it only reads.
 

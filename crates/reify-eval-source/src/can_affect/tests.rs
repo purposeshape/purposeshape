@@ -1771,3 +1771,50 @@ fn a_table_holds_a_record_for_each_set_of_paths_that_replace_an_argument() {
     assert_eq!(affects_handed(&output, "Mid", &[("leaf.s", false)]), plain);
     assert_eq!(affects_handed(&output, "Mid", &[("leaf.t", true)]), plain);
 }
+
+/// A line of an instance's braces that reads one of its unknowns gives that
+/// unknown's solve what else the line reads. So that can affect the
+/// instance's own constraints on the unknown, and none on another unknown.
+#[test]
+fn a_source_reaches_an_instances_own_constraints_through_what_its_braces_give_its_solves() {
+    let output = accepted(
+        "structure def Beam { param len : Length = 1mm   param k : Length = auto   \
+         constraint k <= 50mm   param v : Length = auto   constraint v <= 9mm }\n\
+         structure def Asm { let u : Length = auto   constraint u >= 1mm   \
+         sub a : Beam { len = u   constraint k >= len }   \
+         sub b : Beam { constraint k >= self.u }   \
+         sub c : Beam { maximize k * self.u }   \
+         sub d : Beam { len = u   constraint len >= 1mm } }\n",
+    );
+    let u = reach(affects(&output, "Asm"), &member("u"));
+    for (sub, own, braces) in [
+        ("a", &[0][..], &[0][..]),
+        ("b", &[0], &[0]),
+        ("c", &[0], &[]),
+        ("d", &[], &[0]),
+    ] {
+        let reached = inputs_at(u, &[step(sub)]);
+        assert_eq!(reached.constraints, constraints(own), "{sub}: {reached:#?}");
+        assert_eq!(
+            reached.braces_constraints,
+            constraints(braces),
+            "{sub}: {reached:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_braces_table_lists_the_autos_the_instance_writes_for_its_own_parts() {
+    let output = accepted(
+        "structure def Pad { param h : Length = 1mm }\n\
+         structure def Beam { sub pad : Pad { h = auto }   constraint self.pad.h >= 1mm }\n\
+         structure def Asm { sub a : Beam { constraint pad.h <= 50mm   minimize pad.h } }\n",
+    );
+    let braces = braces_affects(&output, "Asm", "a");
+    let site = auto(
+        anchored_at("pad"),
+        vec![AutoSiteSegment::Argument(name("h"))],
+    );
+    assert_eq!(reach(braces, &site).constraints, constraints(&[0]));
+    assert_eq!(braces.objectives[0].terms[0].sources, [site]);
+}

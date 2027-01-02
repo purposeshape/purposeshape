@@ -63,6 +63,15 @@ pub fn designs() -> Vec<Design> {
         )
         .unknown("u", "Asm.u", &VALUES),
         Design::new(
+            "an auto written as a sub's argument, bounded in the braces of the instance that writes it",
+            "Asm",
+            "structure def Pad { param h : Length = 1mm }\n\
+             structure def Beam { sub pad : Pad { h = {h} }   minimize self.pad.h }\n\
+             structure def Asm { sub a : Beam { constraint pad.h >= 20mm   constraint pad.h <= 30mm } }",
+        )
+        .owned_by("Asm.a")
+        .unknown("h", "Asm.a/auto[pad.h]", &[Mm(10.0), Mm(25.0), Mm(28.0), Mm(40.0)]),
+        Design::new(
             "an auto written as a sub's argument",
             "Asm",
             format!(

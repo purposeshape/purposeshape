@@ -4,7 +4,7 @@
 //! elements the source does not name is recorded whole, under its number.
 
 use crate::affects_test_support::{
-    accepted, affects, constraints, inputs_at, member, on, reach, step,
+    accepted, affects, constraints, inputs_at, member, on, reach, step, whole,
 };
 use crate::table_affects::VerdictAt;
 
@@ -89,4 +89,22 @@ fn what_an_instance_below_is_given_for_an_entry_reaches_the_verdict_on_that_entr
         let at_m = inputs_at(reach(top, &member(unknown)), &[step("m")]);
         assert_eq!(at_m.constraints, [on(0, key)], "`{unknown}`");
     }
+}
+
+/// A block below whose verdict on one entry reads an unknown of the instance:
+/// what the braces written for the instance tie to that unknown reaches the
+/// verdict on that entry, through the unknown's solve, and no other (#13214).
+#[test]
+fn what_braces_tie_to_an_unknown_below_reaches_the_verdict_on_the_entry_given_it() {
+    let output = accepted(&format!(
+        "{LEAF}structure def Mid {{ param k : Length = auto   constraint k >= 1mm   \
+         param q : Length = 1mm   \
+         sub ys : Keyed<Leaf> {{ \"a\" => {{ t = k }} \"b\" => {{ t = q }} }}   \
+         forall e in self.ys: constraint e.t <= 7mm }}\n\
+         structure def Top {{ param u : Length = auto   constraint u >= 1mm   \
+         sub m : Mid {{ constraint k >= self.u }} }}\n"
+    ));
+    let at_m = inputs_at(reach(affects(&output, "Top"), &member("u")), &[step("m")]);
+    assert_eq!(at_m.constraints, [whole(0), on(1, "a")]);
+    assert_eq!(at_m.braces_constraints, constraints(&[0]));
 }

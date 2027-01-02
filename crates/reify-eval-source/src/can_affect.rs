@@ -12,10 +12,11 @@
 //! block over a keyed collection verdict by verdict (#13237), and each
 //! instance one level below it reaches: whole, where the source can affect
 //! the instance's existence or the pass cannot see what it is given, and
-//! otherwise with the inputs it reaches there, that instance's own
-//! constraints those inputs reach, what the instance's braces read of the
-//! table's instance that it can affect (#13156), and the constraints those
-//! braces write. A definition's own table also records the deep summaries a
+//! otherwise with the inputs it reaches there, what the instance's braces read
+//! of the table's instance that it can affect (#13156), the constraints those
+//! braces write, and that instance's own constraints it can affect: by those
+//! inputs, or by what the braces give the solve of one of the instance's own
+//! unknowns (#13214). A definition's own table also records the deep summaries a
 //! problem cannot read from its children: for each instance one level below, which
 //! of its inputs some link inside it reads together at any depth; each
 //! objective's terms and what it reads directly; each guard's sources, and
@@ -45,15 +46,14 @@
 //! what each source reaches directly one level below, and `gap_places`
 //! lists where a gap can start and what can affect each such place.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
 use reify_core::{PathName, PathStep};
 
 use crate::affect_closures::{AffectClosures, BelowInstance};
 use crate::affect_sources::{
-    Claim, SourceOrder, Sources, VerdictSources, claims, named_sources, ordered, verdicts_holding,
-    writer_reads,
+    Claim, SourceOrder, Sources, VerdictSources, claims, ordered, verdicts_holding, writer_reads,
 };
 use crate::argument_reads::argument_reads;
 use crate::by_handed::ByHanded;
@@ -159,11 +159,15 @@ fn own_record<'d>(
     let definition = form.definition;
     let frame = Frame::own(form);
     let verdicts = closures.table_verdicts(frame, &definition.members, None);
-    let through: Vec<VerdictSources> = verdicts
-        .iter()
-        .map(|verdict| closures.verdict_through_solves(form, verdict))
+    let through = closures.verdicts_of(form);
+    let below: Vec<Below<'d>> = closures
+        .below_instances(form)
+        .into_iter()
+        .map(|instance| Below {
+            verdicts: closures.verdicts_below(form, &instance),
+            instance,
+        })
         .collect();
-    let below = closures.below_instances(form);
     let mut order = closures.own_sources_of(form).clone();
     order.extend(
         forms
@@ -179,7 +183,7 @@ fn own_record<'d>(
             .iter()
             .map(|source| {
                 let verdicts = if closures.is_input(definition, source) {
-                    &through
+                    through
                 } else {
                     &verdicts
                 };
@@ -192,6 +196,7 @@ fn own_record<'d>(
             .collect(),
         below_ties: below
             .iter()
+            .map(|below| &below.instance)
             .filter_map(|instance| {
                 let classes = classes_record(closures, instance.target?);
                 (!classes.is_empty()).then(|| BelowTies {
@@ -202,6 +207,7 @@ fn own_record<'d>(
             .collect(),
         below_given: below
             .iter()
+            .map(|below| &below.instance)
             .filter(|instance| !instance.given_to_solves.is_empty())
             .map(|instance| BelowGiven {
                 steps: instance.steps.clone(),
@@ -232,7 +238,7 @@ fn own_record<'d>(
 fn instances_below_record<'d>(
     inside: &Inside<'d>,
     form: Form<'d>,
-    below: &[BelowInstance<'d>],
+    below: &[Below<'d>],
     order: &SourceOrder,
 ) -> Vec<InstanceBelow> {
     let mut joined: IndexMap<&[PathStep], Held> = IndexMap::new();
@@ -247,6 +253,7 @@ fn instances_below_record<'d>(
             objectives_read_directly_by: ordered(&held.read, order),
             braces_objectives: below
                 .iter()
+                .map(|below| &below.instance)
                 .filter(|instance| instance.steps == steps)
                 .filter_map(|instance| Some((instance.declaration?, &instance.braces_terms)))
                 .flat_map(|(declaration, objectives)| {
@@ -279,7 +286,7 @@ fn braces_record<'d>(
     let term_frame = LetFrame::braces(target.definition, table, writer);
     let verdicts = closures.table_verdicts(frame, table, None);
     let terms = closures.table_terms(frame, term_frame, table, None);
-    let mut sources = named_sources(target.definition);
+    let mut sources = closures.own_sources_of(target).clone();
     sources.extend(
         forms
             .handed_of(target.definition)
@@ -549,15 +556,15 @@ fn numbered(
 
 /// What `source` can affect, of the verdicts `verdicts` and the instances
 /// below `below`.
-fn reach_of(source: &Source, verdicts: &[VerdictSources], below: &[BelowInstance]) -> Reach {
+fn reach_of(source: &Source, verdicts: &[VerdictSources], below: &[Below<'_>]) -> Reach {
     Reach {
         constraints: verdicts_holding(verdicts, source),
         below: below
             .iter()
-            .filter_map(|instance| {
-                let reached = reached_at(source, instance)?;
+            .filter_map(|below| {
+                let reached = reached_at(source, below)?;
                 Some(BelowReach {
-                    steps: instance.steps.clone(),
+                    steps: below.instance.steps.clone(),
                     reached,
                 })
             })
@@ -565,15 +572,22 @@ fn reach_of(source: &Source, verdicts: &[VerdictSources], below: &[BelowInstance
     }
 }
 
-/// How `source` reaches `instance`; `None` where it does not.
-fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
+/// An instance one level below, with what can affect each verdict of its own
+/// constraints in its owner's terms.
+struct Below<'d> {
+    instance: BelowInstance<'d>,
+    verdicts: Vec<VerdictSources>,
+}
+
+/// How `source` reaches the instance `below`; `None` where it does not.
+fn reached_at(source: &Source, below: &Below<'_>) -> Option<Reached> {
+    let Below { instance, verdicts } = below;
     if instance.whole.contains(source) {
         return Some(Reached::Whole);
     }
     let mut inputs = Names::default();
     let mut handed: Vec<HandedPath> = Vec::new();
-    let mut constraints = BTreeSet::new();
-    for (input, sources, reach) in &instance.inputs {
+    for (input, sources) in &instance.inputs {
         if sources.contains(source) {
             match input {
                 Source::Member(parameter) => {
@@ -582,7 +596,6 @@ fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
                 Source::Handed(path) => handed.push(path.clone()),
                 Source::Auto(_) | Source::Writer(_) => continue,
             }
-            constraints.extend(reach.iter().cloned());
         }
     }
     handed.sort();
@@ -603,7 +616,7 @@ fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
             inputs,
             handed,
             writer,
-            constraints: constraints.into_iter().collect(),
+            constraints: verdicts_holding(verdicts, source),
             braces_constraints,
         })
     })
