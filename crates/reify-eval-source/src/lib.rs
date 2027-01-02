@@ -108,6 +108,7 @@ mod uses;
 mod value_member_reads;
 mod written_auto;
 mod written_members;
+mod written_subs;
 
 use std::path::Path;
 

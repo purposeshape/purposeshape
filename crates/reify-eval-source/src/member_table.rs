@@ -59,6 +59,7 @@ use crate::unit::{
 };
 use crate::unit_id::UnitId;
 use crate::written_auto::is_auto;
+use crate::written_subs::WrittenSubs;
 
 /// One member of a definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -488,6 +489,8 @@ pub(crate) struct LoweredTable {
     /// The assignments its subs' and keyed entries' braces repeat, warned of
     /// once every table is lowered.
     pub(crate) repeated_assignments: RepeatedAssignments,
+    /// The source text of the subs and keyed entries its own text writes.
+    pub(crate) written_subs: WrittenSubs,
 }
 
 /// The table of `definition`, declared in `module`, whose existing-compile
@@ -548,6 +551,7 @@ pub(crate) fn lower_definition<'p, 'm>(
         argument_names: ArgumentNames::default(),
         path_arguments: PathArguments::default(),
         repeated_assignments: RepeatedAssignments::default(),
+        written_subs: WrittenSubs::default(),
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
@@ -626,6 +630,7 @@ pub(crate) fn lower_purpose<'p, 'm>(
         argument_names: ArgumentNames::default(),
         path_arguments: PathArguments::default(),
         repeated_assignments: RepeatedAssignments::default(),
+        written_subs: WrittenSubs::default(),
         diagnostics,
     };
     let mut members: Vec<Member> = purpose
@@ -737,6 +742,12 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
     /// holds.
     fn under_guard(&self) -> bool {
         !self.guards.is_empty()
+    }
+
+    /// Whether the members are written in the definition's own text, in no
+    /// braces and no port's body.
+    fn in_own_text(&self) -> bool {
+        self.braces.is_none() && self.port.is_none()
     }
 
     /// The guards a member written here with `guard` of its own is under:
@@ -1029,6 +1040,7 @@ struct Lowering<'l> {
     argument_names: ArgumentNames,
     path_arguments: PathArguments,
     repeated_assignments: RepeatedAssignments,
+    written_subs: WrittenSubs,
     diagnostics: &'l mut Vec<Diagnostic>,
 }
 
@@ -1070,6 +1082,7 @@ impl<'l> Lowering<'l> {
             argument_names: self.argument_names,
             path_arguments: self.path_arguments,
             repeated_assignments: self.repeated_assignments,
+            written_subs: self.written_subs,
         }
     }
 
@@ -1448,9 +1461,11 @@ impl<'l> Lowering<'l> {
         } else {
             (Vec::new(), Vec::new(), None)
         };
+        if written.in_own_text() {
+            self.written_subs.record(sub, written.names);
+        }
         if instance.is_some()
-            && written.braces.is_none()
-            && written.port.is_none()
+            && written.in_own_text()
             && let Some(target) = recursion_target(&declared.declared_type)
         {
             self.sub_edges.push(SubEdge {
@@ -1739,6 +1754,9 @@ impl<'l> Lowering<'l> {
                 continue;
             }
             first_spans.insert(entry.key.as_str(), entry.span);
+            if written.in_own_text() {
+                self.written_subs.record_entry(sub, entry, written.names);
+            }
             let instance = WrittenInstance::of_entry(sub, entry);
             let (arguments, braces) = self.written_instance(&instance, written, own);
             entries.push(KeyedEntry {

@@ -90,6 +90,7 @@ pub(crate) fn finish<'p, 'm>(
             argument_names,
             path_arguments,
             repeated_assignments,
+            written_subs: _,
         } = table;
         subject_checks.extend(checks);
         used.push(uses::uses(
