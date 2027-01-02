@@ -232,6 +232,61 @@ fn a_path_that_brings_an_instance_brings_its_constraint_to_the_one_it_ends_at() 
     }
 }
 
+/// A constraint of a port's body is the instance's, guarded or not, and an
+/// instance that a `let` of a port's body, a guard, a count or a placement makes
+/// is listed nowhere. A call of a function of lengths makes none there either.
+#[test]
+fn every_line_of_a_definition_may_bring_a_constraint() {
+    const PORT: &str = "port inlet : in Flow { param d : Length = 2mm";
+    for (lines, expected) in [
+        (format!("{PORT}   constraint self.t <= 6mm }}"), true),
+        (
+            format!("{PORT}   constraint self.t <= 6mm where self.t > 1mm }}"),
+            true,
+        ),
+        (format!("{PORT}   let h = Held(t: self.t) }}"), true),
+        (
+            "where Held(t: t).t > 1mm { param y : Length = 1mm }".to_owned(),
+            true,
+        ),
+        (
+            "sub xs : List<Plain>   constraint xs.count == (if Held(t: t).t > 1mm then 1 else 2)"
+                .to_owned(),
+            true,
+        ),
+        (
+            "sub s : Plain at transform3(orient_identity(), vec3(Held(t: t).t, 0mm, 0mm))"
+                .to_owned(),
+            true,
+        ),
+        (format!("{PORT} }}"), false),
+        (format!("{PORT}   let h = twice(self.t) }}"), false),
+        (
+            "where twice(t) > 1mm { param y : Length = 1mm }".to_owned(),
+            false,
+        ),
+        (
+            "sub xs : List<Plain>   constraint xs.count == (if twice(t) > 1mm then 1 else 2)"
+                .to_owned(),
+            false,
+        ),
+        (
+            "sub s : Plain at transform3(orient_identity(), vec3(twice(t), 0mm, 0mm))".to_owned(),
+            false,
+        ),
+        ("maximize Held(t: t).t".to_owned(), false),
+    ] {
+        let output = accepted(&format!(
+            "{DEFINITIONS}trait Flow {{ param d : Length }}\n\
+             structure def X {{ param t : Length = 1mm   {lines} }}\n\
+             structure def Top {{ param a : Length = 1mm   sub o : X {{ t = self.a }} }}\n"
+        ));
+        let recorded = &affects(&output, "Top").instances_below;
+        let o = listed_once(recorded, &[step("o")], &lines);
+        assert_eq!(o.may_hold_constraint, expected, "{lines}");
+    }
+}
+
 /// The braces of one keyed entry are that entry's alone.
 #[test]
 fn a_braces_constraint_is_in_the_entry_it_is_written_for() {

@@ -11,8 +11,11 @@ use reify_ir::Value;
 use crate::ordered_answers::{decision_in_either_order, mm};
 use crate::scenario_builders::with_an_undecided_inner;
 
-/// Every structure stands before the functions, which the compile asks.
-const DEFINITIONS: &str = "structure def LeafD { param t : Length = 1mm }\n\
+/// Every structure stands before the functions, which the compile asks. Each
+/// `X…` but `XPort` and `XRanks` may hold a constraint by a line of its own that
+/// is none of its constraints, its subs and its `let`s.
+const DEFINITIONS: &str = "trait Flow { param d : Length }\n\
+     structure def LeafD { param t : Length = 1mm }\n\
      structure def Within { param t : Length = 1mm  constraint t <= 9mm }\n\
      structure def Both { param t : Length = 1mm  maximize t  sub h : Within { t = self.t } }\n\
      structure def Held { param t : Length = 1mm  constraint t <= 6mm }\n\
@@ -23,6 +26,19 @@ const DEFINITIONS: &str = "structure def LeafD { param t : Length = 1mm }\n\
      structure def TakesList { param ds : List<Held> }\n\
      structure def TakesGoal { param d : Goal }\n\
      structure def Wrap { sub g : Goal }\n\
+     structure def XConstrained { param e : Length = 1mm  port inlet : in Flow { param d : \
+     Length = 2mm  constraint self.e <= 6mm } }\n\
+     structure def XGuarded { param e : Length = 1mm  port inlet : in Flow { param d : Length \
+     = 2mm  constraint self.e <= 6mm where self.e > 1mm } }\n\
+     structure def XLet { param e : Length = 1mm  port inlet : in Flow { param d : Length = \
+     2mm  let h = Held(t: self.e) } }\n\
+     structure def XGuard { param e : Length = 1mm  where Held(t: e).t > 1mm { param y : \
+     Length = 1mm }  maximize e }\n\
+     structure def XCount { param e : Length = 1mm  sub xs : List<LeafD>  constraint \
+     xs.count == (if Held(t: e).t > 1mm then 1 else 2)  maximize e }\n\
+     structure def XPort { param e : Length = 1mm  port inlet : in Flow { param d : Length = \
+     2mm } }\n\
+     structure def XRanks { param e : Length = 1mm  maximize Held(t: e).t }\n\
      structure def LetTwice { param t : Length = 1mm  let l = twice(t)  maximize l }\n\
      fn mkh(v : Length) -> Held { Held(t: v) }\n\
      fn mkholder(h : Held) -> HolderReq { HolderReq(d: h) }\n\
@@ -146,5 +162,31 @@ fn a_path_that_brings_no_instance_turns_no_value_down() {
         ("sub o : TakesGoal", "o.d = self.g", "let g = Goal(t: 2mm)"),
     ] {
         assert_decided(&guarded(line), &format!("p = self.u  {given}"), top);
+    }
+}
+
+// Reproduces review:13325:3f8ef66f4d32 (spec 1 "Counts", 2.1).
+/// A constraint in a port's body, guarded or not, and one of an instance that a
+/// `let` of a port's body, a guard or a count makes, is inside the sub, though
+/// no list of the pass names it.
+#[test]
+fn a_constraint_a_definitions_lines_hide_turns_the_value_down() {
+    for definition in ["XConstrained", "XGuarded", "XLet", "XGuard", "XCount"] {
+        let line = format!("sub o : {definition} {{ e = self.p }}");
+        assert_turned_down(&guarded(&line), "p = self.u", "");
+    }
+}
+
+/// A port with no constraint hides none. An objective's expression may make an
+/// instance that holds one, which no summary counts: in a sub, and in the
+/// instance's own body.
+#[test]
+fn a_port_with_no_constraint_and_an_objective_that_makes_an_instance_turn_no_value_down() {
+    for line in [
+        "sub o : XPort { e = self.p }",
+        "sub o : XRanks { e = self.p }",
+        "maximize Held(t: self.p).t",
+    ] {
+        assert_decided(&guarded(line), "p = self.u", "");
     }
 }
