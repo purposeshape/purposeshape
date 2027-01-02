@@ -11,8 +11,8 @@ use std::num::NonZeroU64;
 
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Event, Fingerprint, Hash128,
-    Input, InputKey, Kind, KindId, Outcome, OutsideFailure, Path, Previous, Priority, Produced, Ref,
-    Request, Snapshot, Step, Store, Substitution, Turn,
+    Input, InputKey, Kind, KindId, Outcome, OutsideFailure, Path, Previous, Priority, Produced,
+    Ref, Request, Snapshot, Step, Store, Substitution, Turn,
 };
 
 use crate::narrowing_host;

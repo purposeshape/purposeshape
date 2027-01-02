@@ -7,9 +7,9 @@
 //! step stored on the chain is followed with the outside engine this
 //! core's resource of that type states (contract 5.1), as a lookup follows
 //! it; where this core states none for it, the chain reaches no result.
-//! Where that result is claimed deterministic, each child the chain
-//! declared is to be declared so in the snapshot too, since what it read
-//! of the child is the snapshot's answer there (contract 7.1).
+//! Where the result a chain ends at is claimed deterministic, each child
+//! the chain declared must be declared so in the snapshot too, since what
+//! the chain read of it is the snapshot's answer there (contract 7.1).
 //! Facts about paths that are never stored, and answers a view-opener's
 //! records give, get no verdict.
 
@@ -110,10 +110,11 @@ fn declared(
 
 /// Follows the store `through` gives from the recipe of the node at
 /// `key`, declared `declaration`, to the result filed at the chain's end,
-/// and compares it, after the children setting, with `entry`, and each
-/// child the chain declared, where the result is claimed deterministic,
-/// with what the index has it declared as. A section step moves on with the engine `through` gives for its resource; with
-/// none, the chain reaches no result.
+/// and compares it, after the children setting, with `entry`; and, where
+/// it is claimed deterministic, compares each child the chain declared with
+/// what `index` has it declared as. A section step moves on with the engine
+/// `through` gives for its resource; with none, the chain reaches no
+/// result.
 fn follow(
     key: NodeKey,
     entry: &Entry,
