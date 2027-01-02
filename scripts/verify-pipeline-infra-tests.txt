@@ -1480,7 +1480,11 @@ scripts/occt-touching-crates.txt    tests/infra/test_verify_scope_record.sh
 # Task 6909: the spec-coupling scenarios stage this note as the prose doc that
 # stays docs-only beside the spec, so a docs-lane rename or delete of it must
 # still run the member (test_narrow_merge_gate_policy.py's docs-read check B).
+# Task 6077: that member creates the note when it is absent, so it passes on a
+# rename or a delete; test_verify_docs_readers.sh, which requires every doc
+# registered in this map to be tracked, is the one that reds.
 docs/notes/conformance-scope-boundary-draft.md    tests/infra/test_verify_scope_record.sh
+docs/notes/conformance-scope-boundary-draft.md    tests/infra/test_verify_docs_readers.sh
 tests/infra/harness-layout-lib.sh    tests/infra/test_verify_narrowing_selection.sh
 scripts/verify-pipeline-infra-tests.txt    tests/infra/test_verify_narrowing_selection.sh
 

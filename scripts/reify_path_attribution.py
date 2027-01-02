@@ -89,7 +89,7 @@ COMPILED_DOC_READERS: Mapping[str, DocReaders] = MappingProxyType({
     "docs/reify-language-spec.tombstones": DocReaders(seeds=frozenset({"reify-spec-conformance"})),
     "docs/prds/v0_6/units-length-gate-completion.md": DocReaders(unioned=frozenset({"reify-cli"})),
     "docs/prds/kernel-seam-contracts.md": DocReaders(unioned=frozenset({"reify-audit"})),
-    "docs/notes/old-evaluation-core-hold.toml": DocReaders(unioned=frozenset({"reify-audit"})),
+    "docs/notes/old-evaluation-core-hold.toml": DocReaders(seeds=frozenset({"reify-audit"})),
     "docs/prds/struct-ctor-field-type-conformance.capability-manifest.md": DocReaders(
         unioned=frozenset({"reify-audit"})
     ),
