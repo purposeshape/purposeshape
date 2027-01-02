@@ -243,11 +243,11 @@ fn instances_below_record<'d>(
             steps: steps.to_vec(),
             may_hold_constraint: held.constraint,
             objectives_read_directly_by: ordered(&held.read, order),
-            braces_terms: below
+            braces_objectives: below
                 .iter()
                 .filter(|instance| instance.steps == steps)
                 .flat_map(|instance| &instance.braces_terms)
-                .map(|sources| ordered(sources, order))
+                .map(|terms| terms.iter().map(|term| ordered(term, order)).collect())
                 .collect(),
         })
         .collect()
@@ -279,7 +279,7 @@ fn braces_record<'d>(
             .map(Source::Handed),
     );
     // By the writer's member each starts at, in its table's order.
-    let mut read = writer_reads(constraints.iter().chain(&terms));
+    let mut read = writer_reads(constraints.iter().chain(terms.iter().flatten()));
     let mut members: Vec<&PathName> = Vec::new();
     walk(&writer.members, &mut Vec::new(), &mut |member, _| {
         members.extend(&member.name);

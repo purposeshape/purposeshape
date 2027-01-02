@@ -156,12 +156,13 @@ pub struct InstanceBelow {
     /// instance a line of a definition makes on the way, which is listed
     /// nowhere, is said to hold a constraint alone.
     pub objectives_read_directly_by: Vec<Source>,
-    /// Each term of an objective the table writes in its braces, in table
-    /// order, with what can affect it in the table's own terms, what decides
-    /// whether the instance is there included (#13156): a link of the table's
-    /// sources that is inside no definition's own table, so no class of
-    /// [`TableAffects::below_ties`] holds it (leaf ψ₄ #12087).
-    pub braces_terms: Vec<Vec<Source>>,
+    /// Each objective the table writes in its braces, in table order, as what
+    /// can affect each of its terms in the table's own terms, what decides
+    /// whether the instance is there included (#13156): a term is a link of the
+    /// table's sources that is inside no definition's own table, so no class of
+    /// [`TableAffects::below_ties`] holds it (leaf ψ₄ #12087). By objective, so
+    /// that what one line can choose is read from it (leaf ψ₅ #12089).
+    pub braces_objectives: Vec<Vec<Vec<Source>>>,
 }
 
 /// An `auto` written by path in a sub's or a keyed entry's braces (`sub m
