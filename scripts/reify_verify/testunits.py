@@ -32,9 +32,10 @@ close ends the session, once, and keeps what it prints in REPORT. It reads
 the report the session then leaves, SESSION_REPORT (unitdocuments), and
 prints one closing line for each class the report names. Two queries answer
 from those counts: counts_by_step gives the ledger those of each step that
-was handed the session, and left_out_tests gives the attestation the tests
-of the programs each pass went without, which nextest's own report cannot
-hold. Until a close has ended, after one that failed, and when its report
+was handed the session: of its Rust pass, or of the infra scripts it starts,
+so two leaf loops that start one script both count it. left_out_tests gives
+the attestation the tests of the programs each pass went without, which
+nextest's own report cannot hold. Until a close has ended, after one that failed, and when its report
 cannot be counted or names other programs as left out than open vouched for,
 both answer Uncounted, with the reason; a program built after all is none of
 them.
@@ -105,15 +106,22 @@ NOT_PUT_BACK = 1
 FAILED = f"verify.sh: FAILED (exit {NOT_PUT_BACK}): test-unit cache: "
 
 
-def infra_scripts(step: Step) -> str | None:
-    """The fnmatch pattern of the repo paths of the infra scripts `step` starts; None for a step that starts none."""
+@dataclass(frozen=True)
+class InfraScripts:
+    """The infra scripts one step starts: an fnmatch pattern of their repo paths, which are their unit ids."""
+
+    pattern: str
+
+
+def infra_scripts(step: Step) -> InfraScripts | None:
+    """The infra scripts `step` starts; None for a step that starts none."""
     match step.command:
         case InfraLeafLoop(glob=glob):
-            return glob
+            return InfraScripts(glob)
         case Guarded(body=InfraCheck(script=Script(path=path))):
-            return path
+            return InfraScripts(path)
         case Guarded(body=Script(path=RUN_ALL.path)):
-            return RUN_ALL_MEMBERS
+            return InfraScripts(RUN_ALL_MEMBERS)
     return None
 
 
@@ -172,8 +180,8 @@ def open_units(
 
 class TestUnits:
     """The calls of one run's session, and whether one has opened it; between a pass's begin and its open, what begin
-    left out; and, for the two queries, which step ran which pass, what each pass went without, and the session's
-    counts."""
+    left out; and, for the two queries, the pass or the infra scripts each step was handed the session for, what each
+    pass went without, and the session's counts."""
 
     def __init__(self, env: Mapping[str, str], repo_root: Path, spawning: AbstractContextManager):
         self._env = env
@@ -184,7 +192,7 @@ class TestUnits:
         self._opening = Opening.NOT_ASKED
         self._left_out: dict[PassName, LeftOut] = {}
         self._vouched: dict[PassName, Mapping[str, frozenset[str]]] = {}
-        self._handed: dict[int, PassName] = {}
+        self._handed: dict[int, PassName | InfraScripts] = {}
         self._limits: dict[str, str | None] = {}
         self._closed = False
         self._counts: SessionCounts | Uncounted = Uncounted("the session was not closed when the run was recorded")
@@ -283,7 +291,9 @@ class TestUnits:
     def step_env(self, index: int, step: Step, env: Mapping[str, str]) -> Mapping[str, str]:
         """`env`, with the session and what the runner needs beside it when `step`, the plan's `index`th, runs a
         pass's tests or starts infra scripts."""
-        if infra_scripts(step) is not None and self._opened(env):
+        scripts = infra_scripts(step)
+        if scripts is not None and self._opened(env):
+            self._handed[index] = scripts
             return {**env, **self._session, POLICY_ENV: self._policy}
         run = pass_body(step.command)
         if not isinstance(run, NextestRun):
@@ -381,9 +391,13 @@ class TestUnits:
 
     def counts_by_step(self) -> Mapping[int, UnitCounts | Uncounted]:
         """What the session's report counts of each step that was handed the session, by the step's index."""
-        if isinstance(self._counts, Uncounted):
-            return dict.fromkeys(self._handed, self._counts)
-        return {index: self._counts.by_pass[name] for index, name in self._handed.items()}
+        counts = self._counts
+        if isinstance(counts, Uncounted):
+            return dict.fromkeys(self._handed, counts)
+        return {
+            index: counts.of_infra(handed.pattern) if isinstance(handed, InfraScripts) else counts.by_pass[handed]
+            for index, handed in self._handed.items()
+        }
 
     def left_out_tests(self) -> Mapping[PassName, int | Uncounted]:
         """How many tests the programs each pass went without hold, for the passes that went without any."""
