@@ -13,10 +13,12 @@ run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_run_all_test_units.sh.
 """
 
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +28,7 @@ REPO_ROOT = INFRA_DIR.parents[1]
 sys.path.insert(0, str(INFRA_DIR))
 
 from run_all_fixture import run_all_env, write_member  # noqa: E402
+from run_all_lib_probe import fixture_git  # noqa: E402
 from units_client_stand_in import CLIENT_VARIABLE, SESSION_VARIABLES, StandIn  # noqa: E402
 
 RUN_ALL = INFRA_DIR / "run_all.sh"
@@ -216,6 +219,54 @@ class TestWithoutTheClient(MembersCase):
 
     def test_a_client_that_does_not_exist(self):
         self.assert_runs_by_itself(**{CLIENT_VARIABLE: str(self.root / "nowhere")})
+
+
+class TestContentSkip(MembersCase):
+    """With `infra` on, run_all.sh's own content skip stands down, in the run the session is for alone."""
+
+    def skip_keys(self, infra, name):
+        """Commit member `name` in `infra`, a repository of its own, with a state ledger that holds it
+        content-clean; the ledger, and the knobs that make the content skip skip it."""
+        write_member(infra / name, "pool", PASSES)
+        for words in (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "fixture")):
+            fixture_git(infra, *words)
+        closures, ledger = self.root / f"{name}.closures", self.root / f"{name}.ledger"
+        closures.write_text(f"{name}\n", encoding="utf-8")
+        green = fixture_git(infra, "rev-parse", "HEAD").strip()
+        ledger.write_text(f"__MERGES__ 0\n{name} {green} {int(time.time())} 0\n", encoding="utf-8")
+        return ledger, {
+            "DF_VERIFY_ROLE": "merge",
+            "REIFY_RUN_ALL_CONTENT_SKIP": "1",
+            "REIFY_RUN_ALL_SKIP_STATE": str(ledger),
+            "RUN_ALL_SKIP_CLOSURES_MANIFEST": str(closures),
+        }
+
+    def setUp(self):
+        super().setUp()
+        self.stand_in = StandIn(self.root / "units-on", on=("infra",))
+
+    def test_this_runs_ledger_is_left_alone(self):
+        ledger, keys = self.skip_keys(self.infra, "test_a.sh")
+        before = ledger.read_bytes()
+        ran = self.run_all(**keys)
+        self.assert_passed(ran)
+        self.assertNotIn("content-clean", ran.stdout)
+        self.assert_calls(self.call("test_a.sh"))
+        self.assertEqual(ledger.read_bytes(), before)
+        skipped = self.run_all(session=False, **keys)
+        self.assertIn("SKIP (content-clean): test_a.sh", skipped.stdout, "the ledger held nothing to skip")
+
+    def test_a_run_inside_a_member_still_skips(self):
+        inner = self.root / "inner"
+        inner.mkdir()
+        _, keys = self.skip_keys(inner, "test_inner.sh")
+        keys["REIFY_RUN_ALL_POOL_LOCK"] = str(self.root / "inner-pool.lock")
+        words = shlex.join(["env", *(f"{name}={value}" for name, value in keys.items()), "bash", str(RUN_ALL), str(inner)])
+        self.member("test_outer.sh", text=f"{SEES}{words}\n")
+        ran = self.run_all()
+        self.assert_passed(ran)
+        self.assertIn("SKIP (content-clean): test_inner.sh", ran.stdout)
+        self.assert_calls(self.call("test_outer.sh"))
 
 
 if __name__ == "__main__":

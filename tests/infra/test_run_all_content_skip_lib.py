@@ -91,6 +91,10 @@ class ContentSkipLib(unittest.TestCase):
     def active(self, **env):
         return {"REIFY_RUN_ALL_CONTENT_SKIP": "1", "REIFY_RUN_ALL_SKIP_STATE": str(self.state), **env}
 
+    def clean_state(self):
+        """A state ledger from which the engine, active, skips test_a.sh as content-clean."""
+        self.write_state(f"__MERGES__ 0\ntest_a.sh {self.head()} {int(time.time())} 0\n")
+
     def write_state(self, text):
         self.state.parent.mkdir(parents=True, exist_ok=True)
         self.state.write_text(text, encoding="utf-8")
@@ -111,7 +115,7 @@ class ContentSkipLib(unittest.TestCase):
         # key cases carry a resolving state path over a content-clean row for
         # test_a.sh, the state test_content_clean_mapped_member_is_skipped
         # skips it from, so the missing key is the only reason nothing skips.
-        self.write_state(f"__MERGES__ 0\ntest_a.sh {self.head()} {int(time.time())} 0\n")
+        self.clean_state()
         state = {"REIFY_RUN_ALL_SKIP_STATE": str(self.state)}
         cases = {
             "knob unset": ("merge", state),
@@ -123,6 +127,46 @@ class ContentSkipLib(unittest.TestCase):
                 decisions, kept, _ = self.engine(role=role, **env)
                 self.assertEqual(decisions, [])
                 self.assertEqual(kept, ["test_a.sh", "test_b.sh"])
+
+    # ── Standing down for dark-factory's test-unit cache (task 12931) ────
+    def test_stands_down_while_the_test_cache_has_infra_on(self):
+        for on in ("infra", "rust,infra,gui"):
+            session = {"DF_VERIFY_UNITS": "/the/client", "DF_VERIFY_UNITS_ON": on}
+            for write in ("_ra_skip_state_write", "_ra_skip_state_write test_a.sh"):
+                with self.subTest(on=on, write=write):
+                    self.clean_state()
+                    before = (self.state.read_bytes(), self.state.stat().st_mtime_ns)
+                    self.assertEqual(
+                        self.engine(body=f"{ENGINE_BODY}; {write}", **self.active(**session)),
+                        ([], ["test_a.sh", "test_b.sh"], ""))
+                    self.assertEqual((self.state.read_bytes(), self.state.stat().st_mtime_ns), before)
+                    self.assertEqual([p.name for p in self.state.parent.iterdir()], [self.state.name])
+            with self.subTest(on=on, ledger="absent"):
+                shutil.rmtree(self.state.parent)
+                self.assertEqual(
+                    self.engine(body=f"{ENGINE_BODY}; _ra_skip_state_write", **self.active(**session)),
+                    ([], ["test_a.sh", "test_b.sh"], ""))
+                self.assertFalse(self.state.parent.exists())
+
+    @NEEDS_FLOCK
+    def test_skips_as_before_unless_a_session_has_infra_on(self):
+        client = {"DF_VERIFY_UNITS": "/the/client"}
+        sessions = {
+            "log mode, empty": {**client, "DF_VERIFY_UNITS_ON": ""},
+            "log mode, unset": client,
+            "other classes on": {**client, "DF_VERIFY_UNITS_ON": "rust,gui"},
+            "a class that only contains the word": {**client, "DF_VERIFY_UNITS_ON": "infrared"},
+            "no client": {"DF_VERIFY_UNITS_ON": "infra"},
+            "an empty client": {"DF_VERIFY_UNITS": "", "DF_VERIFY_UNITS_ON": "infra"},
+        }
+        for label, session in sessions.items():
+            with self.subTest(label):
+                self.clean_state()
+                decisions, kept, _ = self.engine(
+                    body=f"{ENGINE_BODY}; _ra_skip_state_write", **self.active(**session))
+                self.assertEqual(decisions[0], f"SKIP (content-clean): test_a.sh green={self.head()}")
+                self.assertEqual(kept, ["test_b.sh"])
+                self.assertEqual(self.state_lines()[0], "__MERGES__ 1")
 
     def test_unresolved_ledgers_knob_warns_and_keeps_all(self):
         plain = self.base / "plain" / "tests" / "infra"
