@@ -1017,7 +1017,6 @@ crates/reify-expr/tests/field_eval_tests.rs :: crates/reify-expr/src/calculus.rs
 crates/reify-expr/tests/field_eval_tests.rs :: value.rs:1666
 crates/reify-expr/tests/field_reductions_tests.rs :: gradient_tests.rs:69
 crates/reify-expr/tests/mul_div_runtime_truth_table.rs :: crates/reify-expr/src/lib.rs:4354
-crates/reify-expr/tests/mul_div_runtime_truth_table.rs :: lib.rs:3892
 crates/reify-expr/tests/mul_div_runtime_truth_table.rs :: lib.rs:4356
 crates/reify-expr/tests/mul_div_runtime_truth_table.rs :: lib.rs:4357
 crates/reify-expr/tests/mul_div_runtime_truth_table.rs :: lib.rs:4358
@@ -1401,8 +1400,6 @@ tests/infra/test_govtest_slice_reaper.sh :: scripts/verify.sh:2910
 tests/infra/test_govtest_slice_reaper.sh :: tests/infra/test_target_per_lane_independence.sh:74
 tests/infra/test_govtest_slice_reaper.sh :: tests/infra/test_verify_pipeline_guard.sh:599
 tests/infra/test_govtest_slice_reaper.sh :: verify.py:3492
-tests/infra/test_gui_vitest_rpc_hardening.sh :: dist/workers.d.ts:23
-tests/infra/test_gui_vitest_rpc_hardening.sh :: verify.sh:328
 tests/infra/test_heavy_filter_atoms.sh :: verify.sh:740
 tests/infra/test_heavy_filter_atoms.sh :: verify.sh:751
 tests/infra/test_host_global_unit_pinning.sh :: tests/infra/test_spec_anchor_lint.sh:1182
@@ -1480,7 +1477,6 @@ tests/infra/test_verify_test_threads.sh :: tests/infra/test_occt_gated_scope.sh:
 tests/infra/test_warm_lane_lock_guard.sh :: tests/infra/test_warm_lane_audit.sh:121
 tests/infra/test_warm_lane_lock_guard.sh :: tests/infra/test_warm_lane_disk_guard.sh:88
 tests/infra/test_warm_lane_lock_guard.sh :: tests/infra/test_warm_lane_sizing_lifecycle.sh:129
-tests/infra/test_warm_lane_pool.sh :: scripts/refresh-warm-base.sh:428
 tests/infra/test_warm_lane_pool.sh :: scripts/seed-warm-lane.sh:455
 tests/infra/test_warm_lane_pool.sh :: scripts/seed-warm-lane.sh:63
 tests/infra/test_warm_lane_pool_config.sh :: test_cargo_incremental_lane_decision.sh:25

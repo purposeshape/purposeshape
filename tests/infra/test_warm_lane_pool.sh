@@ -589,7 +589,7 @@ _b6_clone_and_refresh() {
     # names this site. (Not git-init + --base-commit HEAD: see the note at the
     # B3+B4 seed site for why re-ordering the commit would risk B7's own
     # invariant.)
-    # rc/stdout capture + refusal cleanup: see _seed_lane_capture (~line 168).
+    # rc/stdout capture + refusal cleanup: see _seed_lane_capture.
     _seed_lane_capture "B6" "$sibling_ws/target" \
         env REIFY_WARM_LANE_ALLOW_NO_BASE_COMMIT=1 \
             RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
@@ -849,7 +849,7 @@ _b11_concurrent_clone_during_flip() {
 #                      outright): NOT a 0/1 collapse, so a build that never
 #                      reports on warm_dep cannot silently read the same as
 #                      one that legitimately reports fresh:false. Mirrors B3's
-#                      tri-state idiom (_B3_DEP_FRESH, ~line 2056).
+#                      tri-state idiom (_B3_DEP_FRESH).
 # Used by BOTH the control and treatment arms so the two builds are measured
 # identically; callers copy these two outputs into their own arm-specific
 # _B13_*_FRESH / _B13_*_DEP_FRESH variables immediately after the call.
@@ -974,7 +974,7 @@ _b13_reseed_vs_resetinplace() {
     # Remove the stale lane/target first so seed's clobber guard passes.
     echo "B13: treatment — re-seed from at-head base..." >&2
     rm -rf "$_b13_stale_lane/target" 2>/dev/null || true
-    # rc/stdout capture + refusal cleanup: see _seed_lane_capture (~line 168).
+    # rc/stdout capture + refusal cleanup: see _seed_lane_capture.
     #
     # No --touch here (deliberately): the leaf delta is already committed on
     # top of the cloned base commit (see the commit above), so it is already
@@ -1787,9 +1787,8 @@ assert "HX: test_warm_lane_pool.sh stays declared host-exclusive by its pragma" 
 #     FAILS even though the clone-done marker is already present — proving
 #     the reader still holds flock -s after its copy finished. This is
 #     what the pre-#5866 B11 reader (whose subshell ended at the cp) did
-#     NOT do, and exactly what the flip's Step-6 GC
-#     (scripts/refresh-warm-base.sh:428) tests with the identical
-#     flock -n -x idiom.
+#     NOT do, and exactly what refresh-warm-base.sh's Step 6 GC
+#     (`_gc_reap_gen`) tests with the identical flock -n -x idiom.
 #   (BH3, negative control) after kill+wait teardown, the same probe
 #     SUCCEEDS — proving teardown genuinely releases the lock, so a
 #     post-drain GC still has a free lock to reap against.
@@ -2210,7 +2209,7 @@ assert "PS-RC A: unknown runner → runner-error (a typo can never silently read
     test "$_PSRC_A_UNKNOWN" = "runner-error"
 
 # ── Arm B: _passset_report_failure <class> <manifest> <rc> <runner> diagnostic
-# contract. Stderr/stdout captured SEPARATELY via the SG3 idiom (:1424):
+# contract. Stderr/stdout captured SEPARATELY via the SG3 idiom:
 # `2>&1 1>/dev/null` inside the `$( )` routes stderr into the capture and
 # discards stdout; `2>/dev/null` does the inverse. This is the byte-stability
 # guard for Block PS — a diagnostic that leaked onto stdout would corrupt the
@@ -2247,7 +2246,7 @@ assert "PS-RC B: second invocation's stderr tracks its OWN rc (rc=137, not hardc
 # prefix assignments into the environment for that call AND any subprocess
 # it forks — verified: the stub `cargo` sees them), captures stdout via
 # `$( )`, rc via `|| _RC=$?`, and stderr via a trailing `2>"$_PSRC_ERRF"` on
-# the same call (the _refresh_capture idiom, :1112-1128).
+# the same call (the _refresh_capture idiom).
 #
 # C2/C3 are "must NOT fire" controls: honest-test-failure and all-pass are
 # not build failures, so run_passset must not report them as one.
@@ -2888,7 +2887,7 @@ cp -a "$_WS_BASE/warm_leaf" "$_WS_LANE/"
 # records the 2020-01-01 mtimes and a later `git checkout -- .` does not rewrite
 # warm_dep. Re-ordering that would put B7's own stated critical invariant at
 # risk for no coverage gain.
-# rc/stdout capture + refusal cleanup: see _seed_lane_capture (~line 168).
+# rc/stdout capture + refusal cleanup: see _seed_lane_capture.
 _seed_lane_capture "B3+B4" "$_WS_LANE/target" \
     env REIFY_WARM_LANE_ALLOW_NO_BASE_COMMIT=1 \
         RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
@@ -2991,9 +2990,9 @@ assert "B4: fresh-unit count in warm lane == in-place control (path-independence
 # whole still correctly fails (via the rc asserts), but a reader scanning for
 # the FAILING line would see this one reported green right next to it. When
 # either side's rc is nonzero the comparison is skipped outright — logged,
-# not asserted — rather than reusing this file's whole-script _skip()
-# (:478), which calls test_summary and exit 0 and would abort every block
-# still to come (B6/B11/B13).
+# not asserted — rather than reusing this file's whole-script _skip(),
+# which calls test_summary and exit 0 and would abort every block still to
+# come (B6/B11/B13).
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block PS: identical test pass-set (warm vs cold) ---"
