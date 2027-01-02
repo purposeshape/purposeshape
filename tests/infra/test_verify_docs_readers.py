@@ -22,6 +22,7 @@ thin wrapper tests/infra/test_verify_docs_readers.sh.
 import json
 import subprocess
 import sys
+import tempfile
 import tomllib
 import unittest
 from collections import defaultdict
@@ -36,6 +37,9 @@ from docs_reader_census import (  # noqa: E402
     THIS_FILE as CENSUS,
     census_paths,
     crate_root,
+    docstring_lines,
+    is_comment_line,
+    named_paths,
     not_a_live_read,
     read_sites,
 )
@@ -61,6 +65,62 @@ SCRIPTS = (".ts", ".tsx", ".js", ".mjs", ".cjs")
 
 def tearDownModule():
     discard_clone()
+
+
+class CensusMatching(unittest.TestCase):
+    """docs_reader_census.py's rules for when a line names a doc, over literal lines."""
+
+    COVERED = frozenset({"docs/a.md", "docs/prds/b.toml", "ROOT.md"})
+
+    def test_every_supported_spelling_names_its_doc(self):
+        for text, doc in (
+            ('include_str!("docs/a.md")', "docs/a.md"),
+            ("see docs/a.md.", "docs/a.md"),
+            ('open("ROOT.md")', "ROOT.md"),
+            ('cat "$REPO_ROOT/docs/a.md"', "docs/a.md"),
+            ("'../../docs/a.md'", "docs/a.md"),
+            ('concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/a.md")', "docs/a.md"),
+            ("path.join(root, 'docs', 'a.md')", "docs/a.md"),
+            ('ROOT / "docs" / "prds" / "b.toml"', "docs/prds/b.toml"),
+            ('Path("docs") / "a.md"', "docs/a.md"),
+            ('root.join("docs").join("prds").join("b.toml")', "docs/prds/b.toml"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(named_paths(text, self.COVERED), {doc})
+
+    def test_a_longer_path_or_split_prose_names_no_doc(self):
+        for text in (
+            '"xdocs/a.md"',
+            '"docs/a.mdx"',
+            '"docs/a.md/b"',
+            '"docs/uncovered.md"',
+            '"docs" and "a.md"',
+            '"docs", dir, "a.md"',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(named_paths(text, self.COVERED), set())
+
+    def test_a_comment_line_is_told_by_its_files_language(self):
+        for site, text, comment in (
+            ("crates/x/src/lib.rs", "    // docs/a.md", True),
+            ("crates/x/src/lib.rs", "#[path = \"docs/a.md\"]", False),
+            ("crates/x/src/lib.rs", 'read("docs/a.md"); // why', False),
+            ("scripts/x.sh", "# docs/a.md", True),
+            ("gui/src/x.ts", " * docs/a.md", True),
+            ("gui/src/x.json", "# docs/a.md", False),
+        ):
+            with self.subTest(site=site, text=text):
+                self.assertEqual(is_comment_line(site, text), comment)
+
+    def test_only_a_docstring_is_prose_in_python(self):
+        source = (
+            '"""Module prose,\ndocs/a.md."""\n'
+            'DOC = "docs/a.md"\n'
+            'def f():\n    """docs/a.md"""\n    return "docs/a.md"\n'
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            (Path(scratch) / "x.py").write_text(source, encoding="utf-8")
+            self.assertEqual(docstring_lines(Path(scratch), "x.py"), {1, 2, 5})
 
 
 @dataclass(frozen=True)

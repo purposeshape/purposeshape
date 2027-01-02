@@ -46,8 +46,8 @@ COMMENT_MARKERS = {
 # each full stop and at its end; a cut that is a covered path is a mention.
 PATH_RUN = re.compile(r"[A-Za-z0-9_./-]+")
 # What stands between two string literals that are segments of one path: `'docs', 'x.md'`,
-# `"docs" / "x.md"` and `.join("docs").join("x.md")`.
-SEGMENT_JOINT = re.compile(r"""["'](?:\s*[,/]\s*|\s*\)\s*\.join\(\s*)["']""")
+# `"docs" / "x.md"`, `Path("docs") / "x.md"` and `.join("docs").join("x.md")`.
+SEGMENT_JOINT = re.compile(r"""["']\s*(?:,|\)?\s*/|\)\s*\.join\()\s*["']""")
 PY_DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
 # (site file glob, docs path glob) -> why that site does not read the doc's content. Both keys
