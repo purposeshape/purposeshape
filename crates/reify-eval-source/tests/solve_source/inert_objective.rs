@@ -501,6 +501,38 @@ fn a_placement_that_reads_an_unknown_spares_what_measures_a_body_handed_in() {
     ));
 }
 
+/// A line in a placed sub's braces reads the sub's bodies in the sub's own
+/// frame and its writer's in the writer's, so how the two stand is the pose.
+/// The sub's own bodies alone stand where they are, whatever the pose.
+#[test]
+fn a_placement_that_reads_an_unknown_spares_a_braces_line_over_the_writers_body() {
+    let own = "param u : Length = auto   constraint u >= 1mm   constraint u <= 9mm\n\
+               let base = box(1mm, 1mm, 1mm)";
+    let pose = "frame3(point3(self.u, 0mm, 0mm), orient_identity())";
+    let top = |braces: &str, at: &str| {
+        format!("{PLACED}structure def Top {{ {own}   sub a : P {{ {braces} }} at {at} }}")
+    };
+    let measured = "volume(union(body, self.base))";
+    for (braces, at) in [
+        (format!("minimize {measured}"), pose),
+        (format!("minimize {measured}"), "auto"),
+        (
+            "let both = union(body, self.base)   minimize volume(both)".to_string(),
+            pose,
+        ),
+    ] {
+        assert_not_inert(&top(&braces, at));
+    }
+    let constant = "frame3(point3(2mm, 0mm, 0mm), orient_identity())";
+    for (measured, at) in [(measured, constant), ("volume(body)", pose)] {
+        assert_inert(
+            &top(&format!("minimize {measured}"), at),
+            &format!("`minimize {measured}` reads no unknown:"),
+            measured,
+        );
+    }
+}
+
 /// A constant pose moves nothing an unknown could, and a length read through
 /// a placed sub reads no pose.
 #[test]
