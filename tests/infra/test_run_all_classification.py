@@ -7,8 +7,9 @@ Each tests/infra member declares its run_all.sh bucket in its own header,
 as a `# run-all-bucket: <bucket>` line in its first 20 lines. The lib owns
 the grammar: classification_unclassified <dir> names every member without
 exactly one valid pragma line, classification_bucket <bucket> <dir> lists the
-members of one bucket, and classification_stamp_bucket <bucket> <file> is the
-one writer of the line. Membership stays file-name based:
+members of one bucket, classification_member_bucket <file> prints one file's
+bucket, and classification_stamp_bucket <bucket> <file> is the one writer of
+the line. Membership stays file-name based:
 classification_discovered_set never consults a pragma.
 
 Every case goes through run_all_lib_probe.run_lib: a fresh strict bash that
@@ -294,6 +295,35 @@ class PragmaContract(unittest.TestCase):
                      "test_cpu_load_governance_deflake.sh",
                      "test_warm_lane_pool.sh"):
             self.assertIn(name, names)
+
+    def member_bucket(self, *args):
+        return run_lib(LIB, 'classification_member_bucket "$@"', *args)
+
+    def test_member_bucket_prints_the_one_valid_bucket_of_a_file(self):
+        for b in BUCKETS:
+            with self.subTest(bucket=b):
+                path = self.infra / f"{b}.sh"  # any file, not a discovered member alone
+                run_all_fixture.write_member(path, b, SHEBANG + BODY)
+                proc = self.member_bucket(path)
+                self.assertEqual((proc.returncode, proc.stdout), (0, b + "\n"), proc.stderr)
+
+    def test_member_bucket_prints_nothing_for_a_file_in_no_bucket(self):
+        texts = {
+            "none": SHEBANG + BODY,
+            "unknown": SHEBANG + pragma("poool") + BODY,
+            "duplicate": SHEBANG + pragma("pool") + pragma("pool") + BODY,
+        }
+        for label, text in texts.items():
+            with self.subTest(pragma=label):
+                proc = self.member_bucket(self.member(f"test_{label}.sh", text))
+                self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, "", ""))
+
+    def test_member_bucket_refuses_a_path_that_is_no_regular_file(self):
+        for args in ((), (self.base / "absent",), (self.infra,)):
+            with self.subTest(args=args):
+                proc = self.member_bucket(*args)
+                self.assertEqual((proc.returncode, proc.stdout), (64, ""), proc.stderr)
+                self.assertNotEqual(proc.stderr.strip(), "")
 
     # (9)
     def test_every_real_member_is_classified(self):
