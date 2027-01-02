@@ -5,8 +5,8 @@
 //! The links are those the second output's pass groups a definition's
 //! sources by (`AffectClosures::links` in reify-eval-source), taken here
 //! from what each unknown reaches for the arguments and braces the instance
-//! was given: each constraint named, own or one level below, links every
-//! unknown it counts for; an instance below reached whole links every
+//! was given: each verdict named, own or one level below, a constraint's or a
+//! forall block's on one entry, links every unknown it counts for; an instance below reached whole links every
 //! unknown reaching it whole with every unknown reaching anything inside
 //! it; each tie class of an instance below, whose inputs some link inside
 //! it reads together at any depth, links every unknown reaching one of
@@ -137,17 +137,17 @@ pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
 }
 
 /// The links among the unknowns whose reaches are `reaches`, by their
-/// positions: each constraint named, each instance below reached whole,
+/// positions: each verdict named, each instance below reached whole,
 /// and each tie class of an instance below, with the unknowns it links.
 fn links(reaches: &[&Reach], ties: &[BelowTies]) -> Vec<HashSet<usize>> {
-    let mut by_constraint: HashMap<&ConstraintName, HashSet<usize>> = HashMap::new();
+    let mut by_verdict: HashMap<&ConstraintName, HashSet<usize>> = HashMap::new();
     for (at, reach) in reaches.iter().enumerate() {
-        for constraint in &reach.constraints {
+        for verdict in &reach.constraints {
             step();
-            by_constraint.entry(constraint).or_default().insert(at);
+            by_verdict.entry(verdict).or_default().insert(at);
         }
     }
-    let mut links: Vec<HashSet<usize>> = by_constraint.into_values().collect();
+    let mut links: Vec<HashSet<usize>> = by_verdict.into_values().collect();
     // One link for each instance reached whole, however many unknowns reach
     // it so.
     let whole: HashSet<&[PathStep]> = reaches

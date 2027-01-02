@@ -347,25 +347,33 @@ fn below(reach: &Reach, relation: &ProblemRelation) -> Vec<(Vec<PathStep>, Reach
     found
 }
 
-/// The instance holding the constraint at `constraint`, and the
-/// constraint's name there: its own `/constraint[k]` or its braces'
-/// `/braces/constraint[k]`; a forall block's element is its block's.
+/// The instance holding the verdict at `constraint`, and the verdict's name
+/// there: its own `/constraint[k]` or its braces' `/braces/constraint[k]`,
+/// with the key of the entry it is about where it is a forall block's over a
+/// keyed collection; one on any other element is its block's.
 fn constraint_holder(constraint: &InstancePath) -> Option<(InstancePath, Vec<PathStep>)> {
     let mut steps = constraint.steps().to_vec();
+    let mut entry = None;
     if matches!(steps.last(), Some(PathStep::Element(_))) {
-        steps.pop();
+        entry = steps.pop().filter(names_an_entry);
     }
     let last = steps.pop()?;
     if !matches!(last, PathStep::Constraint(_)) {
         return None;
     }
-    let mut own = vec![last];
+    let mut own: Vec<PathStep> = [last].into_iter().chain(entry).collect();
     if steps.last() == Some(&PathStep::Braces) {
         steps.pop();
         own.insert(0, PathStep::Braces);
     }
     let holder = InstancePath::from_steps(constraint.root().clone(), steps).ok()?;
     Some((holder, own))
+}
+
+/// Whether `element`, of what a forall block ranges over, is a keyed entry,
+/// which the relation names the block's verdict on.
+fn names_an_entry(element: &PathStep) -> bool {
+    matches!(element, PathStep::Element(PathElement::Key(_)))
 }
 
 type PlaceMatch = Box<dyn Fn(&Place) -> bool>;
@@ -383,7 +391,9 @@ fn place_holder(place: &InstancePath) -> Option<(InstancePath, PlaceMatch)> {
 /// How many leading steps of `steps` name the instance holding the place
 /// at `steps`, and which of that instance's relation's places it is: a
 /// member by name, an element of a list read by index as the list's, a
-/// constraint, or an `auto` site. None for a place of any other kind.
+/// constraint, a forall block's verdict on a keyed entry as that entry's and
+/// on an element read by index as the block's, or an `auto` site. None for a
+/// place of any other kind.
 fn place_in(steps: &[PathStep]) -> Option<(usize, PlaceMatch)> {
     let (last, before) = steps.split_last()?;
     match last {
@@ -410,16 +420,17 @@ fn place_in(steps: &[PathStep]) -> Option<(usize, PlaceMatch)> {
                 ),
             ))
         }
-        PathStep::Element(PathElement::Index(_)) => match before.last()? {
-            PathStep::Member(collection) => {
+        PathStep::Element(element) => match before.last()? {
+            PathStep::Member(collection) if matches!(element, PathElement::Index(_)) => {
                 let collection = collection.clone();
                 Some((
                     before.len() - 1,
                     Box::new(move |held| held == &Place::Element(collection.clone())),
                 ))
             }
-            PathStep::Constraint(_) => {
-                let own = vec![before.last()?.clone()];
+            PathStep::Constraint(_) if !matches!(element, PathElement::SetMember(_)) => {
+                let entry = Some(last).filter(|last| names_an_entry(last));
+                let own: Vec<PathStep> = before.last().into_iter().chain(entry).cloned().collect();
                 Some((
                     before.len() - 1,
                     Box::new(

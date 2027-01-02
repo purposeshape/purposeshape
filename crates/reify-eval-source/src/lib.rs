@@ -156,8 +156,8 @@ pub use table_affects::{
     ArgumentReads, BelowDirectly, BelowGiven, BelowGuards, BelowReach, BelowTies, BracesObjective,
     ClaimHops, EmptyHandedPath, GapPlace, GuardAffects, HandedPath, HopGuard, HopGuards,
     InputsReached, InstanceBelow, ObjectiveAffects, PlaceAffects, Reach, Reached, ReachedDirectly,
-    Source, SourceAffects, TableAffects, TermAffects, TieClass, UnknownsRead, WriterRead,
-    WrittenValue,
+    Source, SourceAffects, TableAffects, TermAffects, TieClass, UnknownsRead, VerdictAt,
+    WriterRead, WrittenValue,
 };
 pub use table_reads::{InputRead, ReadPlace, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};

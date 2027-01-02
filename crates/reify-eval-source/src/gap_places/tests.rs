@@ -6,7 +6,9 @@ use std::path::Path;
 
 use reify_core::Severity;
 
-use crate::affects_test_support::{accepted, affects, braces_affects, name, place_sources, writer};
+use crate::affects_test_support::{
+    accepted, affects, braces_affects, name, on, place_sources, whole, writer, writer_below,
+};
 use crate::compile_entry;
 use crate::table_affects::{GapPlace, Source, TableAffects};
 
@@ -64,7 +66,7 @@ fn a_let_is_affected_by_what_it_reads() {
     assert_eq!(sources_of(bracket, &member("load")), named(&["load"]));
     assert_eq!(sources_of(bracket, &member("t")), named(&["t", "load"]));
     assert_eq!(
-        sources_of(bracket, &GapPlace::Constraint(1)),
+        sources_of(bracket, &GapPlace::Constraint(whole(1))),
         named(&["t", "load"])
     );
 }
@@ -85,7 +87,7 @@ fn an_element_read_by_index_is_affected_by_the_count() {
     assert_eq!(sources_of(form, &member("y")), named(&["n", "p"]));
     assert_eq!(sources_of(form, &member("p")), named(&["p"]));
     assert_eq!(
-        sources_of(form, &GapPlace::Constraint(2)),
+        sources_of(form, &GapPlace::Constraint(whole(2))),
         named(&["n", "p"]),
         "the verdict on `y > 0mm` is the third constraint, the count giving none"
     );
@@ -100,7 +102,10 @@ fn a_constraints_own_operation_is_a_place() {
          constraint 6 / (n - 2) >= 3 }\n",
     );
     let s = affects(&output, "S");
-    assert_eq!(sources_of(s, &GapPlace::Constraint(2)), named(&["n"]));
+    assert_eq!(
+        sources_of(s, &GapPlace::Constraint(whole(2))),
+        named(&["n"])
+    );
 }
 
 /// Specification 2.1: an own unknown's place carries what its solve is
@@ -130,9 +135,12 @@ fn a_constraint_with_no_unit_gives_every_source() {
         "a constraint not typed `Bool` is reported"
     );
     let asm = affects(&output, "Asm");
-    assert_eq!(sources_of(asm, &GapPlace::Constraint(0)), named(&["x"]));
     assert_eq!(
-        sources_of(asm, &GapPlace::Constraint(1)),
+        sources_of(asm, &GapPlace::Constraint(whole(0))),
+        named(&["x"])
+    );
+    assert_eq!(
+        sources_of(asm, &GapPlace::Constraint(whole(1))),
         named(&["x", "y", "z"])
     );
 }
@@ -149,10 +157,43 @@ fn a_braces_table_lists_its_constraints_places() {
     let braces = braces_affects(&output, "Top", "a");
     let mut expected = named(&["len"]);
     expected.insert(Source::Writer(writer("s")));
-    assert_eq!(sources_of(braces, &GapPlace::Constraint(0)), expected);
+    assert_eq!(
+        sources_of(braces, &GapPlace::Constraint(whole(0))),
+        expected
+    );
     assert!(
-        place_sources(braces, &GapPlace::Constraint(1)).is_none(),
+        place_sources(braces, &GapPlace::Constraint(whole(1))).is_none(),
         "the braces write one constraint: {:#?}",
         braces.places
     );
+}
+
+/// A forall block over a keyed collection is a place of its own, affected by
+/// what the block reads whichever entry it is at, and by nothing that only
+/// one entry is given; and so is its verdict on each entry, affected by what
+/// that entry is given too. So in an instance's own table, and in a braces
+/// table, whose sources are in the braces' terms.
+#[test]
+fn a_keyed_block_and_each_of_its_verdicts_is_a_place() {
+    let output = accepted(
+        "structure def Leaf { param t : Length = 1mm }\n\
+         structure def Top { param p : Length = 1mm   param q : Length = 1mm   \
+         param r : Length = 1mm   param c : Length = 1mm   \
+         sub xs : Keyed<Leaf> where c > 0mm { \"a\" => { t = p } \"b\" => { t = q } }   \
+         forall e in self.xs: constraint e.t <= r   \
+         sub f : Leaf { forall e in self.xs: constraint e.t <= t } }\n",
+    );
+    let at = |affects, verdict| sources_of(affects, &GapPlace::Constraint(verdict));
+    let own = affects(&output, "Top");
+    assert_eq!(at(own, whole(0)), named(&["c", "r"]));
+    assert_eq!(at(own, on(0, "a")), named(&["c", "r", "p"]));
+    assert_eq!(at(own, on(0, "b")), named(&["c", "r", "q"]));
+    let braces = braces_affects(&output, "Top", "f");
+    let common = [Source::Member(name("t")), Source::Writer(writer("xs"))];
+    assert_eq!(at(braces, whole(0)), HashSet::from(common.clone()));
+    for key in ["a", "b"] {
+        let entry = Source::Writer(writer_below("xs", Some(key), "t"));
+        let expected = common.iter().cloned().chain([entry]).collect();
+        assert_eq!(at(braces, on(0, key)), expected, "{key}");
+    }
 }

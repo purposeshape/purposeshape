@@ -216,6 +216,56 @@ fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
     );
 }
 
+/// A forall block over a keyed collection is named verdict by verdict, each
+/// by the steps its entry's verdict has: in the block's own instance and, for
+/// a block in its braces, from the instance and from the writer. The relation
+/// lists the block's own place and each entry's.
+#[test]
+fn a_keyed_block_is_named_by_its_verdict_on_each_entry() {
+    let source = "structure def Leaf { param t : Length = 1mm }\n\
+         structure def Mid { param p : Length = 1mm   let x : Length = auto   \
+         sub ys : Keyed<Leaf> { \"a\" => { t = p }   \"b\" => { t = x } }   \
+         forall e in self.ys: constraint e.t <= 7mm }\n\
+         structure def Top { let u : Length = auto   \
+         sub m : Mid { p = self.u   forall e in ys: constraint e.t <= 9mm } }\n";
+    let definitions = compiled(source);
+    let mid = problem(&definitions, "Mid", Some(("Top", "m")))
+        .expect("Mid's problem")
+        .relation;
+    let p = mid
+        .of_input(&param("p"))
+        .unwrap_or_else(|| panic!("`p` is an input: {mid:#?}"));
+    let [on_p, on_x] = ["a", "b"].map(|key| {
+        [
+            at(&format!("/constraint[0][\"{key}\"]")),
+            at(&format!("/braces/constraint[0][\"{key}\"]")),
+        ]
+    });
+    assert_eq!(counted(p), on_p);
+    assert_eq!(counted(reach_of(&mid, "x")), on_x);
+    let constraints: Vec<Vec<PathStep>> = mid
+        .places
+        .iter()
+        .filter_map(|held| match &held.place {
+            Place::Constraint(name) => Some(name.typed()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        constraints,
+        ["/constraint[0]", "/braces/constraint[0]"]
+            .into_iter()
+            .flat_map(|block| ["", "[\"a\"]", "[\"b\"]"].map(|on| at(&format!("{block}{on}"))))
+            .collect::<Vec<_>>()
+    );
+
+    let top = problem(&definitions, "Top", None).expect("Top's problem");
+    assert_eq!(
+        counted(reach_of(&top.relation, "u")),
+        on_p.map(|verdict| [vec![PathStep::Member(name("m"))], verdict].concat())
+    );
+}
+
 /// An argument its declarer gives unguarded makes no unknown, and its
 /// parameter is an input reaching what it reaches; given under a guard, the
 /// parameter is both.

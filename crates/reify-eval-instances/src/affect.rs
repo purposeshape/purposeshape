@@ -11,7 +11,8 @@
 //! or that it reaches the instance whole. A reader goes deeper through that
 //! instance's own problem, so a collection or a recursive definition stays
 //! finite. Places below the owner are named as every answer of a solve
-//! names them: a constraint by [`ConstraintName`], an unknown by
+//! names them: a constraint by [`ConstraintName`], and a forall block over a
+//! keyed collection by its verdict on each entry (#13237); an unknown by
 //! [`UnknownName`]; an instance below, which no such type names, by typed
 //! steps. A claim, an `auto` written by path (leaf ψ₄, #12087), is followed
 //! the same way, one level at a time: its writer's relation reaches the sub
@@ -152,7 +153,10 @@ pub enum Place {
     /// presence.
     Element(PathName),
     /// A constraint's own operation (a division by zero): the instance's
-    /// own `/constraint[k]`, or its braces' `/braces/constraint[k]`.
+    /// own `/constraint[k]`, or its braces' `/braces/constraint[k]`. Of a
+    /// forall block over a keyed collection, the operation of its verdict on
+    /// each entry, `/constraint[k]["a"]`, and the block itself, which is read
+    /// before its verdicts.
     Constraint(ConstraintName),
     /// An unknown with no name of its own, at its site.
     Auto(AutoSite),
@@ -229,15 +233,18 @@ pub enum Input {
     Writer(WriterRead),
 }
 
-/// What one unknown or input can affect: the constraints that count for it,
+/// What one unknown or input can affect: the verdicts that count for it,
 /// the instance's own and those one level below, and each instance below
 /// that it reaches.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Reach {
-    /// The constraints it can affect: the instance's own, then those
-    /// written in its braces, each ascending, then, for each instance below
-    /// it reaches through inputs, that instance's own and its braces'. Those
-    /// of an instance reached whole are not named: every one counts.
+    /// The verdicts it can affect: those of the instance's own constraints,
+    /// then of those written in its braces, each ascending, then, for each
+    /// instance below it reaches through inputs, of that instance's own and
+    /// its braces'. A forall block over a keyed collection is named by its
+    /// verdict on each entry it can affect; any other block by its own name,
+    /// for every verdict of it. Those of an instance reached whole are not
+    /// named: every one counts.
     pub constraints: Vec<ConstraintName>,
     /// Each instance one level below that it reaches, in table order.
     pub below: Vec<BelowReach>,

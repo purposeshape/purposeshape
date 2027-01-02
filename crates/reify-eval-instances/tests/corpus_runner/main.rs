@@ -27,6 +27,7 @@ mod evaluate_step;
 mod expectation;
 mod expected_value;
 mod flat_problem_scenarios;
+mod forall_entry_scenarios;
 mod forall_set_scenarios;
 mod gap_check;
 mod gap_relation;

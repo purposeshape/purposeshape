@@ -62,8 +62,8 @@ enum Instance {
 /// The constraints that count for a part, and the instances it reaches
 /// that could not be entered.
 pub(super) struct Counting {
-    /// Each constraint that counts for the part, by its instance and its
-    /// step there.
+    /// Each constraint that counts for the part, a block once whichever of
+    /// its verdicts do, by its instance and its step there.
     pub(super) constraints: Vec<(Vec<Step>, Step)>,
     /// Those of them that count for an unknown of the owner outside the
     /// part too.
@@ -127,16 +127,16 @@ impl<'a> Reach<'a> {
                 continue;
             };
             let relation = &entered.problem.relation;
-            let counts = entered.reach.counting(relation);
+            let counts = entered.reach.counted(relation);
             let others_count = entered
                 .others
                 .as_ref()
-                .map_or_else(Vec::new, |(others, _)| others.counting(relation));
+                .map(|(others, _)| others.counted(relation));
             for constraint in &entered.problem.constraints {
                 let name = ConstraintName::below_owner(vec![constraint.at.clone()]);
-                if counts.contains(&name) {
+                if counts.any_of(&name) {
                     counting.push((at.clone(), constraint.at.clone()));
-                    if others_count.contains(&name) {
+                    if others_count.as_ref().is_some_and(|c| c.any_of(&name)) {
                         shared.push((at.clone(), constraint.at.clone()));
                     }
                 }
