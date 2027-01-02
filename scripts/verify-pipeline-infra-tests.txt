@@ -904,6 +904,11 @@ tests/infra/run-all-classification-lib.sh    tests/infra/test_run_test_unit.sh
 tests/infra/units_client_stand_in.py    tests/infra/test_run_test_unit.sh
 tests/infra/run_all_fixture.py          tests/infra/test_run_test_unit.sh
 tests/infra/test_run_test_unit.py       tests/infra/test_run_test_unit.sh
+# Task 12931: run_all.sh's members under that prefix. run_all.sh's own test_run_all*.sh row selects this member.
+scripts/run-test-unit.sh                tests/infra/test_run_all_test_units.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_run_all_test_units.sh
+tests/infra/run_all_fixture.py          tests/infra/test_run_all_test_units.sh
+tests/infra/test_run_all_test_units.py  tests/infra/test_run_all_test_units.sh
 
 # Task 5888: the host-global systemd unit ExecStart pinning guard. The suite's
 # Part B EXTRACTS install_build_services() out of scripts/setup-dev.sh and runs
