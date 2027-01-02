@@ -1593,8 +1593,8 @@ class TestRetryAndConfirm(WholeRuns):
         seen = self.ran(stubbed("a retry", *MERGE_TEST, **MERGE, setup=session(None, eligible)))
         self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
         self.assertIn("@@REIFY_RETRY_SCOPE=failed_only@@", seen.outcome.stdout, "premise: the retry narrowed")
-        self.assertEqual(seen.call_names[-1], "close")
-        self.assertEqual(seen.call_names[:-1], ["begin", "open"] * len(MERGE_PASSES))
+        opening = "begin"  # before run_all.sh, which a merge's test run starts whether or not it names --include-infra
+        self.assertEqual(seen.call_names, [opening, *["begin", "open"] * len(MERGE_PASSES), "close"])
 
     def test_a_confirm_makes_no_call_and_its_steps_see_no_session(self):
         seen = self.ran(stubbed("a confirm", *CONFIRM, **OFFLINE, setup=session(None, confirm_state())))

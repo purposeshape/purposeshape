@@ -1,4 +1,5 @@
-"""testunits — verify's calls to dark-factory's test-unit cache around its Rust test passes (task 12929).
+"""testunits — verify's calls to dark-factory's test-unit cache around its Rust test passes (task 12929), and the
+session it hands to the steps that run tests.
 
 The cache, its rules and its contract are dark-factory's
 (plans/verify-result-cache-prd-a8-recorded-runs.md, A8.4); reify's side is
@@ -17,11 +18,15 @@ Per pass:
   pass whose left-out programs hold a test may then run none, so its
   run-args file says --no-tests=pass; otherwise it stays as naming left it,
   empty, and a run of nothing fails;
-- step_env hands the session to the pass's run step, and to no other:
-  environment.STEP_DROPPED_ENV keeps it from every step, since a verify
-  nested in one would close this run's session. The run also gets its pass,
-  its tests' shortest limit and the policy's path, which only
+- step_env hands the session to the pass's run step, with its pass, its
+  tests' shortest limit and the policy's path, which only
   .cargo/run-with-occt.sh reads, and drops before it starts anything.
+
+step_env hands the session and the policy's path to each step that starts
+infra scripts too (task 12931): a static check, a selected leaf loop and
+run_all.sh, whose scripts scripts/run-test-unit.sh starts, and keeps both from
+them. No other step gets the session: environment.STEP_DROPPED_ENV keeps it
+from all of them, since a verify nested in one would close this run's session.
 
 close ends the session, once, and keeps what it prints in REPORT. It reads
 the report the session then leaves, SESSION_REPORT (unitdocuments), and
@@ -42,10 +47,16 @@ run would go without tests nobody vouched for.
 The policy's path is the checkout's real one everywhere, since the tests may
 run at the canonical build path and the client's collector never does.
 
-Every call is made by verify's own process, not by a step's: the collector
-the first call starts ends once no process of that call's session is left,
-and each step has a session of its own (stepproc). Importing this module
-starts nothing.
+The first call has to be verify's own: the collector it starts ends once no
+process of the caller's POSIX session is left, and each step has a session of
+its own (stepproc), so one that a step's `run` started would be gone before the
+next step, and the client's session with it. Infra steps can come before every
+Rust pass, or without one. So unless a pass's begin or open has succeeded,
+step_env opens the session before the first of them, with a begin whose
+document names no program. While that has failed, infra steps are not handed
+the session and their scripts run without the cache.
+
+Importing this module starts nothing.
 """
 
 import os
@@ -56,12 +67,24 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 from reify_verify import atomicfile, knobs, nextest, programs
 from reify_verify.childproc import CallResult
 from reify_verify.diagnostics import WARNING, emit
-from reify_verify.plan import NextestRun, Step, TestUnitsBegin, TestUnitsOpen, pass_body
+from reify_verify.gatepaths import RUN_ALL, RUN_ALL_MEMBERS
+from reify_verify.plan import (
+    Guarded,
+    InfraCheck,
+    InfraLeafLoop,
+    NextestRun,
+    Script,
+    Step,
+    TestUnitsBegin,
+    TestUnitsOpen,
+    pass_body,
+)
 from reify_verify.programs import PassFiles, PassName, Program
 from reify_verify.unitdocuments import BuildAnswer, SessionCounts, Uncounted, UnitCounts, read_session_counts
 
@@ -71,13 +94,36 @@ SESSION_ENV = (CLIENT_ENV, SESSION_DIR_ENV, "DF_VERIFY_UNITS_ON")
 PASS_ENV = "REIFY_TEST_UNITS_PASS"
 LIMIT_ENV = "REIFY_TEST_UNITS_LIMIT_SECS"
 POLICY_ENV = "REIFY_TEST_UNITS_POLICY"
+INFRA_HAND_OVER = (*SESSION_ENV, POLICY_ENV)
 POLICY_FILE = "verify-units.toml"
+OPENING_DOCUMENT = f"{PassFiles.ROOT}/no-programs.json"
 REPORT = f"{PassFiles.ROOT}/test-units.txt"
 SESSION_REPORT = "report.json"
 NO_TESTS_ALLOWED = "--no-tests=pass"
 SAYS = f"{WARNING}test-unit cache: "
 NOT_PUT_BACK = 1
 FAILED = f"verify.sh: FAILED (exit {NOT_PUT_BACK}): test-unit cache: "
+
+
+def infra_scripts(step: Step) -> str | None:
+    """The fnmatch pattern of the repo paths of the infra scripts `step` starts; None for a step that starts none."""
+    match step.command:
+        case InfraLeafLoop(glob=glob):
+            return glob
+        case Guarded(body=InfraCheck(script=Script(path=path))):
+            return path
+        case Guarded(body=Script(path=RUN_ALL.path)):
+            return RUN_ALL_MEMBERS
+    return None
+
+
+class Opening(Enum):
+    """Whether a call of verify's own has opened the session: none has been asked to, one has, or the one that was
+    asked to for the infra steps failed."""
+
+    NOT_ASKED = "not asked"
+    OPEN = "open"
+    REFUSED = "refused"
 
 
 @dataclass(frozen=True)
@@ -125,8 +171,9 @@ def open_units(
 
 
 class TestUnits:
-    """The calls of one run's session; between a pass's begin and its open, what begin left out; and, for the two
-    queries, which step ran which pass, what each pass went without, and the session's counts."""
+    """The calls of one run's session, and whether one has opened it; between a pass's begin and its open, what begin
+    left out; and, for the two queries, which step ran which pass, what each pass went without, and the session's
+    counts."""
 
     def __init__(self, env: Mapping[str, str], repo_root: Path, spawning: AbstractContextManager):
         self._env = env
@@ -134,6 +181,7 @@ class TestUnits:
         self._spawning = spawning
         self._session = {name: env[name] for name in SESSION_ENV if name in env}
         self._policy = str(self._root / POLICY_FILE)
+        self._opening = Opening.NOT_ASKED
         self._left_out: dict[PassName, LeftOut] = {}
         self._vouched: dict[PassName, Mapping[str, frozenset[str]]] = {}
         self._handed: dict[int, PassName] = {}
@@ -234,7 +282,9 @@ class TestUnits:
 
     def step_env(self, index: int, step: Step, env: Mapping[str, str]) -> Mapping[str, str]:
         """`env`, with the session and what the runner needs beside it when `step`, the plan's `index`th, runs a
-        pass's tests."""
+        pass's tests or starts infra scripts."""
+        if infra_scripts(step) is not None and self._opened(env):
+            return {**env, **self._session, POLICY_ENV: self._policy}
         run = pass_body(step.command)
         if not isinstance(run, NextestRun):
             return env
@@ -247,6 +297,22 @@ class TestUnits:
             POLICY_ENV: self._policy,
             **({} if limit is None else {LIMIT_ENV: limit}),
         }
+
+    def _opened(self, env: Mapping[str, str]) -> bool:
+        """Whether a call of verify's own has opened the session; the first time none has, ask for it, and print one
+        line when it fails. A pass's later begin or open can still open it."""
+        if self._opening is Opening.NOT_ASKED:
+            self._opening = Opening.REFUSED
+            try:
+                programs.write_document(
+                    self._root / OPENING_DOCUMENT, programs.ProgramsDocument(programs.Launch((), {}), ())
+                )
+                answer = self._ask("begin", OPENING_DOCUMENT, env)
+            except OSError as error:
+                answer = f"cannot be made: {error}"
+            if isinstance(answer, str):
+                emit((f"{SAYS}begin (the infra scripts) {answer}; they run without the cache",))
+        return self._opening is Opening.OPEN
 
     def _limit(self, config: str) -> str | None:
         """The shortest limit `config` gives any test, read once; None, after one line, when it cannot be read."""
@@ -326,7 +392,7 @@ class TestUnits:
         return {name: self._counts.by_pass[name].tests_left_out for name in self._vouched}
 
     def _ask(self, call: str, document: str, env: Mapping[str, str]) -> BuildAnswer | str:
-        """The answer of begin or open to `document`, or why there is none.
+        """The answer of begin or open to `document`, which has then opened the session, or why there is none.
 
         The client runs under the ambient loader path, as a TOOL step does: it is no program of reify's."""
         env = {**env, **self._session, "LD_LIBRARY_PATH": env.get("REIFY_AMBIENT_LD_LIBRARY_PATH", "")}
@@ -337,9 +403,11 @@ class TestUnits:
         if result.returncode != 0:
             return _failure(result)
         try:
-            return BuildAnswer.from_json(result.stdout)
+            answer = BuildAnswer.from_json(result.stdout)
         except ValueError as error:
             return f"answered what cannot be read: {error}"
+        self._opening = Opening.OPEN
+        return answer
 
     def _call(self, words: tuple[str, ...], env: Mapping[str, str], secs: int) -> CallResult | str:
         """The client's finished call, or why it did not finish.
