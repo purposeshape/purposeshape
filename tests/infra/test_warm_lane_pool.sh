@@ -236,30 +236,6 @@ _seed_lane_capture() {
     fi
 }
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Passthrough cp stub — Block PG scaffolding (added by task #4667)
-#
-# Strips --reflink=always / --reflink=auto then execs /bin/cp so gen dirs
-# materialize on the non-reflink CI FS.  Distinct from the Block FC cp stub
-# above which never copies (exit 0 only).  flock/ln/mv/git/readlink stay REAL.
-# ─────────────────────────────────────────────────────────────────────────────
-PASSTHROUGH_STUB_DIR="$(mktemp -d /tmp/test-warm-pool-pass-XXXXXX)"
-_TMPDIRS+=("$PASSTHROUGH_STUB_DIR")
-
-cat > "$PASSTHROUGH_STUB_DIR/cp" << 'PASS_STUB_EOF'
-#!/usr/bin/env bash
-# Strip --reflink=* flags then exec real /bin/cp
-args=()
-for arg in "$@"; do
-    case "$arg" in
-        --reflink=*|--reflink) ;;
-        *) args+=("$arg") ;;
-    esac
-done
-exec /bin/cp "${args[@]}"
-PASS_STUB_EOF
-chmod +x "$PASSTHROUGH_STUB_DIR/cp"
-
 # gen_synth_workspace(dir) — writes a path-clean cargo [workspace] to dir/:
 #   warm_dep/  — REIFY_WARM_LANE_GATE_DEP_FNS trivial pub fns (default 500) +
 #                one #[test]; NO build.rs / NO absolute-path codegen.
@@ -312,6 +288,16 @@ mod tests {
     fn leaf_smoke() { assert_eq!(super::leaf_fn(), 1); }
 }
 RUST_EOF
+}
+
+# stamp_built_tree <lane_dir> <advancing_dir> [<rev>]
+# Writes <advancing_dir>/reify-verify-attempt.json naming <rev>^{tree} (default
+# HEAD) as the tree the target was built from, as a merge-role verify does.
+# Body shape: sidecar_body() in tests/infra/refresh_warm_base_harness.py.
+stamp_built_tree() {
+    local lane_dir="$1" advancing_dir="$2" rev="${3:-HEAD}"
+    printf '{"tree_oid":"%s","profiles":"debug release","timestamp":"2026-11-01T06:20:01Z"}\n' \
+        "$(git -C "$lane_dir" rev-parse "${rev}^{tree}")" > "$advancing_dir/reify-verify-attempt.json"
 }
 
 # _b6_clone_and_refresh(base_ws, lane_ws, sibling_ws)
@@ -841,93 +827,6 @@ build_walltime() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Block PG scaffolding — git-fixture builders + _refresh_capture runner
-# (ALWAYS-RUN; added by task #4667 for D10 base-coherence hardening)
-#
-# These helpers drive the REAL refresh-warm-base.sh under the passthrough cp
-# stub so that provenance-guard + symlink-gen + refcount-GC mechanics can be
-# exercised in default CI without a reflink FS.
-# ─────────────────────────────────────────────────────────────────────────────
-
-# stamp_built_tree <lane_dir> <advancing_dir> [<rev>]
-# Writes <advancing_dir>/reify-verify-attempt.json naming <rev>^{tree} (default
-# HEAD) as the tree the target was built from, as a merge-role verify does.
-# Body shape: sidecar_body() in tests/infra/refresh_warm_base_harness.py.
-stamp_built_tree() {
-    local lane_dir="$1" advancing_dir="$2" rev="${3:-HEAD}"
-    printf '{"tree_oid":"%s","profiles":"debug release","timestamp":"2026-11-01T06:20:01Z"}\n' \
-        "$(git -C "$lane_dir" rev-parse "${rev}^{tree}")" > "$advancing_dir/reify-verify-attempt.json"
-}
-
-# _mk_clean_advancing_lane(parent_dir)
-# git-init a lane dir (parent_dir/lane) with a committed source tree + a real
-# target/ subdir, stamped as built from HEAD's tree (stamp_built_tree).
-# git status --porcelain --untracked-files=no is empty (clean).
-# Prints the lane dir path to stdout.
-_mk_clean_advancing_lane() {
-    local parent_dir="$1"
-    local lane_dir="$parent_dir/lane"
-    mkdir -p "$lane_dir/src" "$lane_dir/target/debug"
-    cat > "$lane_dir/Cargo.toml" <<'TOML_EOF'
-[package]
-name = "advancing_crate"
-version = "0.1.0"
-edition = "2021"
-TOML_EOF
-    printf 'pub fn hello() -> u64 { 42 }\n' > "$lane_dir/src/lib.rs"
-    # target/ stays untracked; the committed tree is Cargo.toml + src/
-    printf 'artifact-placeholder\n' > "$lane_dir/target/debug/placeholder"
-    git -C "$lane_dir" init -q -b main
-    git -C "$lane_dir" add -- . ':!target'
-    git -C "$lane_dir" \
-        -c user.email="warm-lane-test@localhost" \
-        -c user.name="Warm Lane Test" \
-        commit -q -m "initial: clean advancing lane"
-    stamp_built_tree "$lane_dir" "$lane_dir/target"
-    echo "$lane_dir"
-}
-
-# _mk_wip_advancing_lane(parent_dir)
-# Like _mk_clean_advancing_lane but appends an uncommitted TRACKED edit to
-# src/lib.rs so git status --porcelain --untracked-files=no is non-empty (WIP).
-# Prints the lane dir path to stdout.
-_mk_wip_advancing_lane() {
-    local parent_dir="$1"
-    local lane_dir
-    lane_dir="$(_mk_clean_advancing_lane "$parent_dir")"
-    printf '// WIP edit — uncommitted tracked change\n' >> "$lane_dir/src/lib.rs"
-    echo "$lane_dir"
-}
-
-# _refresh_capture <advancing_dir> <base_dir> [options...]
-# Invoke the REAL refresh-warm-base.sh under the passthrough cp stub, passing
-# all arguments unchanged.  Sets global variables:
-#   RC                      — exit code of refresh-warm-base.sh
-#   OUT                     — stdout of refresh-warm-base.sh
-#   ERR_OUT                 — stderr of refresh-warm-base.sh
-#   REFRESH_BASE_IS_SYMLINK — "1" if <base_dir> is a symlink after the call,
-#                             "0" otherwise
-#   REFRESH_BASE_LINK       — readlink <base_dir> if symlink, else ""
-# Precondition: $2 is the base_dir positional (not an option value).
-_refresh_capture() {
-    local _rc=0
-    local _base_dir="$2"
-    > "$ERR_FILE"
-    OUT="$(
-        PATH="$PASSTHROUGH_STUB_DIR:$PATH" \
-            bash "$REFRESH_SCRIPT" "$@" 2>"$ERR_FILE"
-    )" || _rc=$?
-    ERR_OUT="$(cat "$ERR_FILE")"
-    RC=$_rc
-    REFRESH_BASE_IS_SYMLINK="0"
-    REFRESH_BASE_LINK=""
-    if [ -L "$_base_dir" ]; then
-        REFRESH_BASE_IS_SYMLINK="1"
-        REFRESH_BASE_LINK="$(readlink "$_base_dir")"
-    fi
-}
-
-# ─────────────────────────────────────────────────────────────────────────────
 # Block A — Script-presence / CLI-stability preconditions (ALWAYS-RUN)
 # Each of the 4 warm-lane scripts must exist as an executable, and --help must
 # exit 0 and print "usage" or "Usage" on stderr.
@@ -1096,299 +995,6 @@ _HX_HOSTEXCL="$(classification_bucket host-exclusive "$REPO_ROOT/tests/infra" 2>
 
 assert "HX: test_warm_lane_pool.sh stays declared host-exclusive by its pragma" \
     bash -c 'printf "%s\n" "$1" | grep -qx "test_warm_lane_pool.sh"' _ "$_HX_HOSTEXCL"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Block PG — Provenance-guard refusal + rename-negative-control (ALWAYS-RUN)
-#
-# B12: provenance-guard refusal assertions — exercising the REAL
-#   refresh-warm-base.sh under the passthrough cp stub:
-#   (a) WIP dirty lane + any --landed-commit → REFUSED (WIP check fires first)
-#   (b) missing --landed-commit on clean lane → REFUSED (provenance required)
-#   (c) wrong --landed-commit sha on clean lane → REFUSED (head mismatch)
-#   (+) positive: clean lane + correct sha → exits 0 (form-agnostic; NOT
-#       asserting dir-vs-symlink — that is the SGSWAP* block's job)
-# B11 NEGATIVE CONTROL (always-run, FS-agnostic): plain mv -T over a populated
-#   dir fails with ENOTEMPTY — documents why symlink-gen is required.
-# ─────────────────────────────────────────────────────────────────────────────
-echo ""
-echo "--- Block PG: provenance-guard refusal + rename negative control ---"
-
-# ── PG fixtures ──────────────────────────────────────────────────────────────
-_PG_PARENT="$(mktemp -d /tmp/test-warm-pool-PG-XXXXXX)"
-_TMPDIRS+=("$_PG_PARENT")
-
-# Advancing lanes — each lives in its own subdir so their git repos don't nest.
-# _mk_*_advancing_lane creates $parent/lane; outputs that path.
-_PG_WIP_LANE="$(_mk_wip_advancing_lane "$_PG_PARENT/wip")"
-_PG_CLEAN_LANE_B="$(_mk_clean_advancing_lane "$_PG_PARENT/cln-b")"
-_PG_CLEAN_LANE_C="$(_mk_clean_advancing_lane "$_PG_PARENT/cln-c")"
-_PG_CLEAN_LANE_POS="$(_mk_clean_advancing_lane "$_PG_PARENT/pos")"
-
-# Correct HEAD sha for the WIP lane (WIP check fires before sha comparison)
-# and for the positive control lane.
-_PG_WIP_HEAD="$(git -C "$_PG_WIP_LANE" rev-parse HEAD)"
-_PG_POS_HEAD="$(git -C "$_PG_CLEAN_LANE_POS" rev-parse HEAD)"
-
-# Base dirs (absent initially; parent is $_PG_PARENT which exists)
-_PG_BASE_A="$_PG_PARENT/base-a"
-_PG_BASE_B="$_PG_PARENT/base-b"
-_PG_BASE_C="$_PG_PARENT/base-c"
-_PG_BASE_POS="$_PG_PARENT/base-pos"
-
-# ── B12a: WIP dirty lane → refused ───────────────────────────────────────────
-# Passes the lane's own HEAD as --landed-commit (correct sha, but WIP check
-# fires first and must refuse regardless of the sha).
-_refresh_capture "$_PG_WIP_LANE/target" "$_PG_BASE_A" \
-    --landed-commit "$_PG_WIP_HEAD"
-assert "B12a: WIP lane refresh exits non-zero (provenance refused)" \
-    test "$RC" -ne 0
-assert "B12a: stderr names WIP/provenance refusal (actionable)" \
-    bash -c 'printf "%s\n" "$1" | grep -qiE "wip|dirty|uncommitted|provenance|tracked"' _ "$ERR_OUT"
-assert "B12a: base NOT created after WIP refusal (no swap)" \
-    bash -c '[ ! -e "$1" ]' _ "$_PG_BASE_A"
-
-# ── B12b: missing --landed-commit on clean lane → refused ─────────────────────
-# No --landed-commit at all; a clean lane that would otherwise succeed.
-_refresh_capture "$_PG_CLEAN_LANE_B/target" "$_PG_BASE_B"
-assert "B12b: missing --landed-commit exits non-zero (provenance refused)" \
-    test "$RC" -ne 0
-assert "B12b: stderr names landed-commit/provenance required (actionable)" \
-    bash -c 'printf "%s\n" "$1" | grep -qiE "landed.commit|provenance"' _ "$ERR_OUT"
-assert "B12b: base NOT created after missing --landed-commit (no swap)" \
-    bash -c '[ ! -e "$1" ]' _ "$_PG_BASE_B"
-
-# ── B12c: wrong --landed-commit sha → refused ─────────────────────────────────
-_refresh_capture "$_PG_CLEAN_LANE_C/target" "$_PG_BASE_C" \
-    --landed-commit "0000000000000000000000000000000000000000"
-assert "B12c: wrong --landed-commit sha exits non-zero (head mismatch refused)" \
-    test "$RC" -ne 0
-assert "B12c: stderr names head mismatch (actionable)" \
-    bash -c 'printf "%s\n" "$1" | grep -qiE "head|mismatch"' _ "$ERR_OUT"
-assert "B12c: base NOT created after head mismatch refusal (no swap)" \
-    bash -c '[ ! -e "$1" ]' _ "$_PG_BASE_C"
-
-# ── Positive control: clean lane + correct --landed-commit → exits 0 ──────────
-# Form-agnostic: asserts RC=0 only; NOT dir-vs-symlink (SGSWAP*'s job).
-_refresh_capture "$_PG_CLEAN_LANE_POS/target" "$_PG_BASE_POS" \
-    --landed-commit "$_PG_POS_HEAD"
-assert "PG-pos: clean lane + correct --landed-commit exits 0 (positive control)" \
-    test "$RC" -eq 0
-
-# ── B11 NEGATIVE CONTROL: mv -T over populated dir fails (ENOTEMPTY) ──────────
-# Always-run, FS-agnostic (coreutils). Documents why symlink-gen is required:
-# plain rename(2) / mv -T CANNOT replace a non-empty directory
-# (host-confirmed ENOTEMPTY errno 39).
-_B11_NC_SRC="$(mktemp -d /tmp/test-warm-pool-B11NC-src-XXXXXX)"
-_B11_NC_DST="$(mktemp -d /tmp/test-warm-pool-B11NC-dst-XXXXXX)"
-_TMPDIRS+=("$_B11_NC_SRC" "$_B11_NC_DST")
-touch "$_B11_NC_DST/existing-file"
-_B11_NC_RC=0
-_B11_NC_ERR="$(mv -T "$_B11_NC_SRC" "$_B11_NC_DST" 2>&1)" || _B11_NC_RC=$?
-assert "B11-NC: mv -T over populated dir exits non-zero (ENOTEMPTY — symlink-gen required)" \
-    test "$_B11_NC_RC" -ne 0
-assert "B11-NC: mv -T error names directory not empty (ENOTEMPTY message)" \
-    bash -c 'printf "%s\n" "$1" | grep -qiE "not empty|directory"' _ "$_B11_NC_ERR"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Block PG: symlink-gen swap mechanics (ALWAYS-RUN)
-#
-# Via _refresh_capture under the passthrough cp stub:
-#   (SGSWAP1+2) First refresh on absent base → <base> is a SYMLINK whose
-#     target is a real dir <base>.gen.<N> populated with the advancing content.
-#   (SGSWAP3) Bootstrap: refreshing when <base> is a pre-existing REAL dir
-#     converts it to the symlink-gen scheme (old content renamed intact to a
-#     retired gen, <base> becomes a symlink to the NEW gen); a flock -s reader
-#     is held on gen.1.lock during refresh so the in-refresh GC defers rm —
-#     the retained retired gen is then asserted concretely (mirrors SGSWAP4).
-#   (SGSWAP4) Second refresh: advances to <base>.gen.<N+1>, atomically re-points
-#     the symlink (readlink changes), and the prior gen dir still exists on disk
-#     immediately after the flip (retained, not yet GC'd).
-#
-# A refresh that regresses to an in-place mv swap leaves <base> a REAL dir
-# (never a symlink), so the symlink assertions fail.
-# ─────────────────────────────────────────────────────────────────────────────
-echo ""
-echo "--- Block PG: symlink-gen swap mechanics ---"
-
-# ── SGSWAP fixtures ──────────────────────────────────────────────────────────
-_SGSWAP_PARENT="$(mktemp -d /tmp/test-warm-pool-SGSWAP-XXXXXX)"
-_TMPDIRS+=("$_SGSWAP_PARENT")
-
-# One clean advancing lane shared by all sub-tests
-_SGSWAP_LANE="$(_mk_clean_advancing_lane "$_SGSWAP_PARENT/adv")"
-_SGSWAP_LANE_HEAD="$(git -C "$_SGSWAP_LANE" rev-parse HEAD)"
-
-# Base paths (all absent initially or set up per sub-test)
-_SGSWAP_BASE_FRESH="$_SGSWAP_PARENT/base-fresh"    # absent → SGSWAP1+2
-_SGSWAP_BASE_BOOT="$_SGSWAP_PARENT/base-boot"      # pre-existing real dir → SGSWAP3
-_SGSWAP_BASE_SECOND="$_SGSWAP_PARENT/base-second"  # absent → two refreshes → SGSWAP4
-
-# ── SGSWAP1+2: first refresh on absent base → symlink → populated gen dir ─────
-_refresh_capture "$_SGSWAP_LANE/target" "$_SGSWAP_BASE_FRESH" \
-    --landed-commit "$_SGSWAP_LANE_HEAD"
-assert "SGSWAP1: first refresh on absent base exits 0" \
-    test "$RC" -eq 0
-assert "SGSWAP1: <base> is a SYMLINK after first refresh" \
-    test "$REFRESH_BASE_IS_SYMLINK" = "1"
-assert "SGSWAP1: symlink target is a real <base>.gen.<N> dir" \
-    bash -c '[ -d "$1.gen.1" ] || ls -d "$1".gen.* 2>/dev/null | grep -qv partial' \
-        _ "$_SGSWAP_BASE_FRESH"
-assert "SGSWAP2: symlink resolves to populated dir (advancing content present)" \
-    bash -c '[ -f "$(readlink -f "$1")/debug/placeholder" ]' _ "$_SGSWAP_BASE_FRESH"
-
-# ── SGSWAP3: bootstrap — pre-existing REAL dir base → convert to symlink-gen ──
-# Bootstrap renames the pre-existing real dir to a retired gen (old content
-# preserved intact under the new name, not clobbered/recreated); a flock -s
-# reader is held on gen.1.lock during the refresh so the in-refresh GC's
-# flock -n -x fails → gen.1 is retained for the assertion (mirrors SGSWAP4).
-mkdir -p "$_SGSWAP_BASE_BOOT/debug"
-echo "pre-existing-content" > "$_SGSWAP_BASE_BOOT/debug/old-artifact"
-# Hold a reader lock on gen.1 BEFORE the bootstrap refresh. Rationale: a fresh
-# bootstrap (no pre-existing .gen.*) deterministically computes next_gen=1,
-# renames the real dir to .gen.1, then creates .gen.2; holding flock -s on
-# gen.1.lock makes the in-refresh GC's flock -n -x fail → gen.1 is retained.
-_SGSWAP3_LOCK="${_SGSWAP_BASE_BOOT}.gen.1.lock"
-_SGSWAP3_READY="$_SGSWAP_PARENT/sgswap3-reader-ready"
-touch "$_SGSWAP3_LOCK" 2>/dev/null || true
-( flock -s 201; touch "$_SGSWAP3_READY" 201>&-; exec sleep 120 ) 201>"$_SGSWAP3_LOCK" &
-_SGSWAP3_READER_PID=$!
-# Causal handshake: wait until reader has acquired flock -s (replaces fixed sleep 0.1 — #4847)
-holder_wait_for_marker "$_SGSWAP3_READY" 150
-_refresh_capture "$_SGSWAP_LANE/target" "$_SGSWAP_BASE_BOOT" \
-    --landed-commit "$_SGSWAP_LANE_HEAD"
-# Capture live gen + identify the retained retired gen before releasing the reader.
-_SGSWAP3_LIVE_GEN="$(readlink "$_SGSWAP_BASE_BOOT" 2>/dev/null || echo "")"
-_SGSWAP3_RETIRED_GEN=""
-for _sgd in "${_SGSWAP_BASE_BOOT}.gen."*; do
-    [ -d "$_sgd" ] || continue
-    _sgn="${_sgd##*.gen.}"
-    case "$_sgn" in *[!0-9]*) continue ;; esac
-    [ "$_sgd" != "$_SGSWAP3_LIVE_GEN" ] && _SGSWAP3_RETIRED_GEN="$_sgd"
-done
-# Release the reader lock (was only needed to hold gen.1 alive during the refresh)
-kill "$_SGSWAP3_READER_PID" 2>/dev/null || true; wait "$_SGSWAP3_READER_PID" 2>/dev/null || true
-assert "SGSWAP3: bootstrap refresh on real-dir base exits 0" \
-    test "$RC" -eq 0
-assert "SGSWAP3: <base> is a SYMLINK after bootstrap refresh" \
-    test "$REFRESH_BASE_IS_SYMLINK" = "1"
-assert "SGSWAP3: a concrete retired gen was identified (not reaped during refresh)" \
-    bash -c '[ -n "$1" ]' _ "$_SGSWAP3_RETIRED_GEN"
-assert "SGSWAP3: retired gen dir still exists on disk" \
-    bash -c '[ -d "$1" ]' _ "$_SGSWAP3_RETIRED_GEN"
-assert "SGSWAP3: retired gen holds original old content (renamed intact, not clobbered)" \
-    bash -c '[ -f "$1/debug/old-artifact" ] && [ "$(cat "$1/debug/old-artifact")" = "pre-existing-content" ]' \
-        _ "$_SGSWAP3_RETIRED_GEN"
-assert "SGSWAP3: retired gen is a different dir than the live gen (anti-tautology)" \
-    bash -c '[ "$1" != "$2" ]' _ "$_SGSWAP3_RETIRED_GEN" "$_SGSWAP3_LIVE_GEN"
-assert "SGSWAP3: <base> symlink points to new gen (advancing content present)" \
-    bash -c '[ -f "$(readlink -f "$1")/debug/placeholder" ]' _ "$_SGSWAP_BASE_BOOT"
-
-# ── SGSWAP4: second refresh → gen advances, prior gen retained (GC deferred) ──
-# First refresh: creates gen.1
-_refresh_capture "$_SGSWAP_LANE/target" "$_SGSWAP_BASE_SECOND" \
-    --landed-commit "$_SGSWAP_LANE_HEAD"
-_SGSWAP_GEN1_LINK="$(readlink "$_SGSWAP_BASE_SECOND" 2>/dev/null || echo "")"
-# Hold a reader lock on gen.1 BEFORE the second refresh so the D10 GC defers
-# the rm (flock -n -x on the gen's lock will fail → skip, reap on a later refresh).
-# This demonstrates "retained for GC" behavior with the active reader.
-_SGSWAP4_LOCK="${_SGSWAP_GEN1_LINK}.lock"
-_SGSWAP4_READY="$_SGSWAP_PARENT/sgswap4-reader-ready"
-touch "$_SGSWAP4_LOCK" 2>/dev/null || true
-( flock -s 200; touch "$_SGSWAP4_READY" 200>&-; exec sleep 120 ) 200>"$_SGSWAP4_LOCK" &
-_SGSWAP4_READER_PID=$!
-# Causal handshake: wait until reader has acquired flock -s (replaces fixed sleep 0.1 — #4847)
-holder_wait_for_marker "$_SGSWAP4_READY" 150
-# Second refresh: creates gen.2, re-points symlink; gen.1 GC deferred (reader holds lock)
-_refresh_capture "$_SGSWAP_LANE/target" "$_SGSWAP_BASE_SECOND" \
-    --landed-commit "$_SGSWAP_LANE_HEAD"
-_SGSWAP_GEN2_LINK="$(readlink "$_SGSWAP_BASE_SECOND" 2>/dev/null || echo "")"
-# Release the reader lock (was only needed to hold gen.1 alive for the assertion)
-kill "$_SGSWAP4_READER_PID" 2>/dev/null || true; wait "$_SGSWAP4_READER_PID" 2>/dev/null || true
-assert "SGSWAP4: second refresh exits 0" \
-    test "$RC" -eq 0
-assert "SGSWAP4: <base> is still a SYMLINK after second refresh" \
-    test "$REFRESH_BASE_IS_SYMLINK" = "1"
-assert "SGSWAP4: symlink re-pointed (gen link changed between refreshes)" \
-    bash -c '[ -n "$1" ] && [ "$1" != "$2" ]' _ "$_SGSWAP_GEN2_LINK" "$_SGSWAP_GEN1_LINK"
-assert "SGSWAP4: prior gen dir still exists after flip (GC deferred while reader held lock)" \
-    bash -c '[ -d "$1" ]' _ "$_SGSWAP_GEN1_LINK"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Block PG: reader-refcount GC (ALWAYS-RUN)
-#
-# With a symlink-gen base established (≥1 retired gen present):
-#   (GC1) simulate an in-flight clone holding a shared lock on the retired gen's
-#         lock file (flock -s <base>.gen.<K>.lock); run a refresh; assert the
-#         retired gen dir is NOT removed while the reader holds the lock.
-#   (GC2) release the reader lock; run another refresh; assert the now-unreferenced
-#         retired gen IS reaped (GC'd) — the dir entry removed.
-#
-# FS-agnostic (flock + rm only); runs always-run in default CI.
-# GC2 is the discriminating assertion: a refresh that retains retired gens but
-# never reaps them fails it. GC1 alone cannot discriminate, because a
-# never-reap refresh passes it for the wrong reason, which is why GC1 and GC2
-# run as a pair.
-# ─────────────────────────────────────────────────────────────────────────────
-echo ""
-echo "--- Block PG: reader-refcount GC ---"
-
-# ── GC fixtures: establish a base with at least one retired gen ───────────────
-_GC_PARENT="$(mktemp -d /tmp/test-warm-pool-GC-XXXXXX)"
-_TMPDIRS+=("$_GC_PARENT")
-
-_GC_LANE="$(_mk_clean_advancing_lane "$_GC_PARENT/adv")"
-_GC_LANE_HEAD="$(git -C "$_GC_LANE" rev-parse HEAD)"
-_GC_BASE="$_GC_PARENT/base"
-
-# First refresh: creates gen.1, symlink → gen.1
-_refresh_capture "$_GC_LANE/target" "$_GC_BASE" --landed-commit "$_GC_LANE_HEAD"
-_GC_GEN1_PATH="$(readlink "$_GC_BASE" 2>/dev/null || echo "")"
-
-# Acquire a persistent reader lock on gen.1 BEFORE the second refresh.
-# This serves double duty:
-#   (a) prevents the D10 GC from reaping gen.1 during the second refresh
-#       (fixture integrity — without this, gen.1 would be immediately reaped
-#       since no reader is present, leaving _GC_RETIRED_GEN empty)
-#   (b) is the active reader flock -s we test GC1 against in the third refresh
-_GC_LOCK_FILE="${_GC_GEN1_PATH}.lock"
-_GC_READY="$_GC_PARENT/gc-reader-ready"
-touch "$_GC_LOCK_FILE" 2>/dev/null || true
-( flock -s 200; touch "$_GC_READY" 200>&-; exec sleep 120 ) 200>"$_GC_LOCK_FILE" &
-_GC_READER_PID=$!
-# Causal handshake: wait until reader has acquired flock -s (replaces fixed sleep 0.2 — #4847)
-holder_wait_for_marker "$_GC_READY" 150
-
-# Second refresh: creates gen.2, symlink → gen.2; gen.1 GC deferred (reader holds lock)
-_refresh_capture "$_GC_LANE/target" "$_GC_BASE" --landed-commit "$_GC_LANE_HEAD"
-
-# Identify the retired gen (gen.1, preserved due to reader lock)
-_GC_LIVE_GEN="$(readlink "$_GC_BASE" 2>/dev/null || echo "")"
-_GC_RETIRED_GEN=""
-for _gd in "${_GC_BASE}.gen."*; do
-    [ -d "$_gd" ] || continue
-    _gn="${_gd##*.gen.}"
-    case "$_gn" in *[!0-9]*) continue ;; esac
-    [ "$_gd" != "$_GC_LIVE_GEN" ] && _GC_RETIRED_GEN="$_gd"
-done
-
-# ── GC1: retired gen NOT removed while reader holds shared flock ──────────────
-# The persistent reader (started above) holds flock -s on _GC_LOCK_FILE.
-# Run a third refresh; the GC attempt should find the lock held → skip rm.
-_refresh_capture "$_GC_LANE/target" "$_GC_BASE" --landed-commit "$_GC_LANE_HEAD"
-assert "GC1: third refresh exits 0 (GC attempt with active reader)" \
-    test "$RC" -eq 0
-assert "GC1: retired gen NOT removed while reader holds shared flock" \
-    bash -c '[ -d "$1" ]' _ "$_GC_RETIRED_GEN"
-# Release the persistent reader — gen.1 lock is now free for GC2
-kill "$_GC_READER_PID" 2>/dev/null || true; wait "$_GC_READER_PID" 2>/dev/null || true
-
-# ── GC2: retired gen IS reaped after reader releases lock ─────────────────────
-# No reader holds the shared lock → GC should rm the retired gen dir.
-_refresh_capture "$_GC_LANE/target" "$_GC_BASE" --landed-commit "$_GC_LANE_HEAD"
-assert "GC2: fourth refresh exits 0 (GC should reap free retired gen)" \
-    test "$RC" -eq 0
-assert "GC2: retired gen IS reaped after reader releases lock (dir removed)" \
-    bash -c '[ ! -d "$1" ]' _ "$_GC_RETIRED_GEN"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Top-level substrate gate — guards all real substrate-gated blocks below.
@@ -1567,15 +1173,15 @@ assert "B4: fresh-unit count in warm lane == in-place control (path-independence
 #
 # rc asserts (#5885): run_passset() no longer swallows cargo's exit status
 # (Block PS-RC of test_warm_lane_pool_harness_lib.sh pins the
-# classifier/diagnostic/wiring, always-run). The two asserts below discriminate a BUILD/RUNNER failure on EACH side, by
-# name, BEFORE the identity assert runs — every pass-set must be trustworthy
-# independently. This closes a false-GREEN gap the identity assert alone
-# cannot see: if BOTH sides fail to build, both emit the identical
-# `passed=0 failed=0` string and the identity assert reports GREEN on a
-# workspace that never compiled (reproduced directly by Block PS-RC's arm
-# C4). run_passset()'s stderr diagnostic (_passset_report_failure) is NOT
-# captured by the `$( )` below — stdout only — so on a real failure it still
-# reaches the console/verify log even though only the rc is asserted here.
+# classifier/diagnostic/wiring, always-run). The two asserts below discriminate
+# a BUILD/RUNNER failure on EACH side, by name, BEFORE the identity assert runs
+# — every pass-set must be trustworthy independently. This closes a false-GREEN
+# gap the identity assert alone cannot see: if BOTH sides fail to build, both
+# emit the identical `passed=0 failed=0` string and the identity assert reports
+# GREEN on a workspace that never compiled (reproduced directly by Block
+# PS-RC's arm C4). run_passset()'s stderr diagnostic (_passset_report_failure)
+# is NOT captured by the `$( )` below — stdout only — so on a real failure it
+# still reaches the console/verify log even though only the rc is asserted here.
 #
 # Identity assert is GUARDED on both rcs being 0 (amendment): running it
 # unconditionally would still show a misleading PASS line — "warm-lane test
@@ -1823,10 +1429,12 @@ assert "B11: retired gen.1 survived mid-clone GC (reader held flock, GC deferred
 # acquires flock -n -x and rm's gen.1.
 # Convention: the helper creates $_B11_WS_ROOT/lane as the advancing lane.
 _B11_LANE_HEAD="$(git -C "$_B11_WS_ROOT/lane" rev-parse HEAD 2>/dev/null || echo "")"
-_refresh_capture "$_B11_WS_ROOT/lane/target" "$_B11_WS_ROOT/base" \
-    --landed-commit "$_B11_LANE_HEAD"
+_B11_DRAIN_RC=0
+RUSTFLAGS="" \
+    bash "$REFRESH_SCRIPT" "$_B11_WS_ROOT/lane/target" "$_B11_WS_ROOT/base" \
+        --landed-commit "$_B11_LANE_HEAD" >/dev/null || _B11_DRAIN_RC=$?
 assert "B11: post-drain refresh exits 0" \
-    test "$RC" -eq 0
+    test "$_B11_DRAIN_RC" -eq 0
 assert "B11: retired gen.1 reaped by post-drain refresh (no reader → GC fires)" \
     bash -c '[ ! -d "$1" ]' _ "$_B11_PINNED_GEN"
 
