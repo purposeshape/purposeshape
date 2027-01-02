@@ -15,16 +15,19 @@
 //!
 //! Not followed: a structural query other than `cost(…)` over one, a read of
 //! a presence, a forall block's element, a purpose's subject, a port, an
-//! instance or a collection read whole, a sub declared more than once, a value a branch or a function value chooses, a parameter
-//! several guarded arguments are written for, an argument under a guard over
-//! a default written `auto`, a unit the compile could not finish, and a
-//! definition inside itself.
+//! instance or a collection read whole, a sub declared more than once, a
+//! value a branch or a function value chooses, a parameter several guarded
+//! arguments are written for, an argument under a guard over a default
+//! written `auto`, a unit the compile could not finish, and a definition
+//! inside itself.
 //!
 //! A geometry value read through a sub written with `at`, or handed to one,
 //! is placed by its pose (geometry-on-the-core 5.5, Q5 and Q22), so the pose
-//! is read too. A pose that reads an unknown, or is one (`at auto`), is not
-//! followed: the affect pass has no placement, so nothing would say that the
-//! line can choose it. One that reads parameters alone gives those
+//! is read too. So it is where the sub's braces read one of its writer's:
+//! that one and the sub's own stand in two frames, the pose between them. A
+//! pose that reads an unknown, or is one (`at auto`), is not followed: the
+//! affect pass has no placement, so nothing would say that the line can
+//! choose it. One that reads parameters alone gives those
 //! ([`Reads::placed_by`]).
 
 use std::collections::{HashMap, HashSet};
@@ -782,7 +785,8 @@ impl<'a, 'd> Reading<'a, 'd> {
     }
 
     /// Reads the placement of each sub from `of` down to `place`, where a
-    /// geometry value written in `of`'s sub is handed to `place` now.
+    /// geometry value written in `of`'s sub is handed to `place` now, or one
+    /// of its writer's is read there.
     fn handed_down(&mut self, place: PlaceId, of: PlaceId) {
         let mut at = place;
         while let Held::Sub { by, written } = self.places[at].held.clone() {
@@ -1062,7 +1066,8 @@ impl<'a, 'd> Reading<'a, 'd> {
             (ReferenceRoot::Instance, Frame::Own(place) | Frame::Braces(place)) => {
                 self.steps(place, steps);
             }
-            (ReferenceRoot::Writer, Frame::Braces(_)) => {
+            (ReferenceRoot::Writer, Frame::Braces(place)) => {
+                self.handed_down(place, place);
                 self.steps(self.text_of(frame), steps);
             }
             _ => self.lost(),
