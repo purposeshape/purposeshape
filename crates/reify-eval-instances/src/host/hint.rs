@@ -9,7 +9,8 @@
 //! kept beside the snapshot, since a line is source text, which no node reads
 //! (contract 3.1). What the instance is given is not in its definition's
 //! text: an unknown a path handed in from further out gives a value, or
-//! claims, is not decided below, so it is left out.
+//! claims, is not decided below, so it is left out. Nor is what is there: an
+//! unknown of what is absent is none of this design's, so it is left out too.
 
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ use reify_eval_source::{Claim, ConstraintReads, HandedPath};
 use crate::affect::Input;
 use crate::core_seam::Read;
 use crate::host::demand::{self, DemandError};
-use crate::host::{Host, Loaded};
+use crate::host::{Host, HostAnswer, Loaded};
 use crate::instance::PresentInstance;
 use crate::problem::Problem;
 use crate::verdict::{Verdict, VerdictState};
@@ -109,17 +110,44 @@ impl Host {
                 Input::Parameter(_) | Input::Writer(_) => false,
             })
         };
-        let unknowns: Vec<HintedUnknown> = reads
-            .unknowns
-            .iter()
-            .filter(|unknown| !given(&unknown.at))
-            .map(|unknown| HintedUnknown {
-                at: [writer.steps(), &unknown.at].concat(),
-                decided_in: unknown.decided_in.clone(),
-                claim: unknown.claim.clone(),
-            })
-            .collect();
+        let mut unknowns = Vec::new();
+        for unknown in reads.unknowns.iter().filter(|unknown| !given(&unknown.at)) {
+            if !self.is_absent(loaded, &writer, &unknown.at)? {
+                unknowns.push(HintedUnknown {
+                    at: [writer.steps(), &unknown.at].concat(),
+                    decided_in: unknown.decided_in.clone(),
+                    claim: unknown.claim.clone(),
+                });
+            }
+        }
         Ok((!unknowns.is_empty()).then_some(HintAnswer { unknowns }))
+    }
+
+    /// Whether the cell at `at` below the instance `writer` of `loaded`, or
+    /// what holds it on the way, is absent. `at` passes through a value by
+    /// its cell alone, as a reader writes it. Where it is not settled what is
+    /// there, nothing is said to be absent.
+    fn is_absent(
+        &mut self,
+        loaded: &Loaded,
+        writer: &InstancePath,
+        at: &[PathStep],
+    ) -> Result<bool, DemandError> {
+        let mut below = Vec::new();
+        for step in at {
+            below.push(step.clone());
+            // Braces are no node: what they declare is.
+            if *step == PathStep::Braces {
+                continue;
+            }
+            match self.answer(loaded, &below_of(writer, below.iter().cloned()))? {
+                HostAnswer::Absent => return Ok(true),
+                HostAnswer::Present => {}
+                HostAnswer::Value(_) => below.push(PathStep::Open(None)),
+                _ => return Ok(false),
+            }
+        }
+        Ok(false)
     }
 
     /// The instance at `path` of `loaded`, where there is one.

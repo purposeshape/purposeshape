@@ -275,3 +275,59 @@ fn a_path_that_holds_no_such_verdict_has_no_hint() {
         assert_eq!(found, None, "`{at}`");
     }
 }
+
+/// An unknown of what is not there is no unknown of the design, and a claim
+/// would not change the verdict, so it is left out: one of an absent sub, of
+/// a sub below one, of an entry of an absent collection, of an element past a
+/// list's count, of an absent value, and one declared under a guard that does
+/// not hold. Under a guard that holds each is listed.
+#[test]
+fn an_unknown_of_what_is_absent_is_not_named() {
+    let parts = "structure def Leaf { param t : Length = auto   constraint t >= 3mm   \
+                 constraint t <= 9mm }\n\
+                 structure def Mid { sub leaf : Leaf }\n\
+                 structure def Part { param there : Bool   \
+                 where there { param t : Length = auto   constraint t >= 3mm } }\n";
+    for (held, read, unknown) in [
+        ("sub b : Leaf where on", "b.t", "b.t"),
+        ("sub b : Mid where on", "b.leaf.t", "b.leaf.t"),
+        (
+            "sub b : Keyed<Leaf> where on { \"k\" => {} }",
+            "b[\"k\"].t",
+            "b[\"k\"].t",
+        ),
+        (
+            "sub b : List<Leaf>   constraint self.b.count == (if on then 2 else 1)",
+            "b[1].t",
+            "b[1].t",
+        ),
+        ("let b = Leaf() where on", "b.t", "b/open.t"),
+        ("let b = Mid() where on", "b.leaf.t", "b/open.leaf.t"),
+        ("sub b : Part { there = self.on }", "b.t", "b.t"),
+    ] {
+        for on in [true, false] {
+            let source = format!(
+                "{parts}structure def Asm {{ param on : Bool = {on}   param load : Length\n\
+                 sub a : Leaf   {held}\n\
+                 constraint self.a.t + self.{read} >= load }}\n"
+            );
+            let unknowns = ["Asm.a.t".to_string(), format!("Asm.{unknown}")];
+            let unknowns: Vec<&str> = unknowns.iter().map(String::as_str).collect();
+            let unknowns = &unknowns[..if on { 2 } else { 1 }];
+            let at = "Asm/constraint[0]";
+            let found = hint(&source, unknowns, at, undetermined);
+            let found = texts("Asm", found);
+            let named: Vec<&str> = found
+                .iter()
+                .filter_map(|text| text.split(' ').next())
+                .collect();
+            let other = format!("Asm.{read}");
+            let expected = if on {
+                vec!["Asm.a.t", &other]
+            } else {
+                vec!["Asm.a.t"]
+            };
+            assert_eq!(named, expected, "{source}");
+        }
+    }
+}
