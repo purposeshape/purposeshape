@@ -73,7 +73,7 @@ parent's failure down; no family's kind panics)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '122dd9b55b90671f4083d1ac5b503e34349c2576'
+blob = '5ef70c3a2d8471c22b5c77961079015bc76b1468'
 what = '''
 `Indexes::open_view` (a view's index, its level, what it supposes),
 `Index::supposed`, `level`, `parent`, `opener`, `Indexes::opener_runs_in`,
@@ -82,7 +82,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/entry.rs'
-blob = '09fae2779dbd481640e3c04018781a5eba50adca'
+blob = '704c47be145adab5218218cf122f8a6126871993'
 what = '''
 since #12070, out of `index.rs`: `Entry::supposed` (`Supposed`);
 `Entry::outside`, what an inherited opener's views read outside them, kept

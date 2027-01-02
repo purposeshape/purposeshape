@@ -104,6 +104,13 @@ pub enum Rederived {
     /// declared it there: the chain is in conflict with itself and cannot
     /// be followed.
     ChildConflict { step: Step },
+    /// The stored chain declares the child at `step` otherwise than the
+    /// snapshot has it declared, so the answer told rests on the answer of
+    /// a child declared otherwise than its own. Told only of a result
+    /// claimed deterministic: a run that claims nothing may declare its
+    /// child otherwise than one before it, and the child keeps the answer
+    /// it has (contract 7.1).
+    ChildDeclaredOtherwise { step: Step },
 }
 
 /// How a run proved false what its kind owes of its result (contract 5.6).

@@ -133,7 +133,7 @@ a section step too, which holds no thing'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '122dd9b55b90671f4083d1ac5b503e34349c2576'
+blob = '5ef70c3a2d8471c22b5c77961079015bc76b1468'
 what = '''
 `Indexes::prune` and `Index::unkeep` (a settled entry survives the end of its
 request until its index is pruned); since #12070 `Indexes::let_go_kept` (the

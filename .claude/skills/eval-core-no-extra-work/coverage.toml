@@ -197,7 +197,7 @@ keeping steps it took (`Cost`), which keep nothing more'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = 'e8925f85efdab89ce84a5e1fad967c5dcc3ef2ca'
+blob = '2def1905b874c699648aa30945bff591512e197e'
 what = '''
 `Walk::decide` (since #11515 every dirty entry re-checked in its turn but a
 child its parent's run declared, `declared_by_its_parent`, decision D4, the
@@ -205,16 +205,22 @@ costly steps left to `Executor::withheld`; before it, reader-first; a kept
 reader that declared the entry, by `Entry::declared_child` in `index.rs` since
 #10576; since #11524 it also returns what it looked at, `Looked`: the readers,
 each an index entry touched, and the entries and recorded reads examined, each
-a bookkeeping step, which changes no decision)'''
+a bookkeeping step, which changes no decision); since #13379 it defers a child
+to its declarer also where something above what that declarer read before the
+child may still change that (`as_it_was`), so the declarer is re-checked with
+its other children, none of them looked up or run'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/entry.rs'
-blob = '09fae2779dbd481640e3c04018781a5eba50adca'
+blob = '704c47be145adab5218218cf122f8a6126871993'
 what = '''
 `Entry::declared_child` (in `index.rs` until #12070 moved it here), which
 `Walk::decide` calls for its reader-first test since #10576: a node one step
 below an answer, at a step its run declared, is a child it declared;
-`Entry::engines` (since #12077), which decides no reuse of its own'''
+`Entry::engines` (since #12077), which decides no reuse of its own;
+`Entry::may_change_beyond` and the mark `may_change_from_above` it reads (since
+#13379), by which `Walk::as_it_was` tells whether something above an entry may
+change it'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/counters.rs'

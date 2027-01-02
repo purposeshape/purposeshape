@@ -14,8 +14,13 @@
 //! it, or if its declarer read nothing before it that is not as it was;
 //! otherwise it is deferred to its declarer. For that test an inherited
 //! entry not reached yet counts as it was only below the frontier, the
-//! least key of the entry decided on and of those being worked on: one
-//! above it may yet change.
+//! least key of the entry decided on and of those being worked on, since
+//! one above it may yet change; and, while another entry is still to be
+//! settled, only where nothing above it may change it. A run that declared
+//! it or the way down to it may, and so may one that declared, directly or
+//! through others, something it read: what a node at or under a child a run
+//! declared reads of its declaration links nothing (contract 4.4, 7.1), so
+//! it can lie below that run's node (`Entry::may_change_from_above`).
 //! A re-check reads the entry's recorded reads again, in order: all as they
 //! were confirms it, and the first that differs answers it again. A child's
 //! read of its own declaration also differs where it is now declared
@@ -56,6 +61,7 @@ use std::mem;
 use std::sync::Arc;
 
 use crate::content::Content;
+use crate::declared_children::RunDeclarers;
 use crate::entry::{Entry, Order, Place, read_keys};
 use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::Index;
@@ -395,20 +401,26 @@ impl Walk {
             if node == path {
                 return (true, examined);
             }
-            if !self.as_it_was(node, frontier, index) {
+            if !self.as_it_was(node, reader, frontier, index) {
                 return (false, examined);
             }
         }
         (false, examined)
     }
 
-    /// Whether the node at `path` is, as far as the walk knows, as it was
-    /// inherited: answered alike, or inherited, neither dirty, deferred nor
-    /// being worked on, and with its key below `frontier`. Every entry an
-    /// edit is yet to change lies above some entry dirty or worked on, so
-    /// an entry below the frontier that none of those is will stay as it
-    /// was.
-    fn as_it_was(&self, path: PathId, frontier: Order, index: &Index) -> bool {
+    /// Whether the node at `path`, which the entry inherited at `reader`
+    /// read, is, as far as the walk knows, as it was inherited: answered
+    /// alike, or inherited and never to change. An inherited entry will not
+    /// where it is neither dirty, deferred nor being worked on, its key is
+    /// below `frontier`, and nothing above it may change it while another
+    /// entry is unsettled. Links go down in the order, so an edit is yet to
+    /// reach such an entry only from a node above it whose run declared the
+    /// way down to it, or to what it read (contract 4.4, 7.1). `reader` is
+    /// no such node: what decided what it declared stands before this read
+    /// among its own, and was examined already. A run that declared the way
+    /// down to `reader` is: the reads of `reader` cover none of what
+    /// decided that.
+    fn as_it_was(&self, path: PathId, reader: PathId, frontier: Order, index: &Index) -> bool {
         let unsettled = self.altered.contains(&path)
             || self.deferred.contains(&path)
             || self.working.contains(&path);
@@ -416,9 +428,22 @@ impl Walk {
             return false;
         }
         match index.unconfirmed(path) {
-            Some(entry) => !self.dirty.contains(&path) && entry.order() < frontier,
+            Some(entry) => {
+                let from_above = entry.may_change_beyond(&RunDeclarers::default(), reader);
+                !self.dirty.contains(&path)
+                    && entry.order() < frontier
+                    && (!from_above || self.nothing_else_unsettled())
+            }
             None => index.entry(path).is_some(),
         }
+    }
+
+    /// Whether no entry is still to be settled but the one decided on,
+    /// which `next` took from the dirty ones. A deferred entry counts for
+    /// nothing here: `defer` made its readers and back readers dirty, so no
+    /// entry left clean rests on it.
+    fn nothing_else_unsettled(&self) -> bool {
+        self.dirty.is_empty() && self.working.is_empty()
     }
 
     /// Whether the entry at `path` is deferred: it waits for a reader to
