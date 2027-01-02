@@ -33,7 +33,7 @@ use crate::made_reads::{MadeDefinition, MadeValue, made_value, read_steps, refer
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
 use crate::reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot};
-use crate::table_walk::{Written, definitions_by_name, walk, written_instances};
+use crate::table_walk::{Holder, Written, definitions_by_name, walk, written_instances};
 use crate::unit::{Argument, ArgumentScope, Unit, Units};
 use crate::unit_id::UnitId;
 
@@ -69,6 +69,10 @@ impl Line<'_> {
 pub(crate) struct LineBraces<'d> {
     /// The sub or keyed entry they are the braces of.
     pub(crate) written: Written<'d>,
+    /// Which declaration of that instance it is: how many write the same
+    /// one before it in the definition's table, in two branches or from two
+    /// traits, those with no braces and those the table rejects counted.
+    pub(crate) declaration: usize,
     /// The guards that sub is under, its own included.
     guards: Vec<UnitId>,
 }
@@ -86,14 +90,19 @@ impl<'d> LineBraces<'d> {
 pub(crate) fn lines(definition: &Definition) -> Vec<Line<'_>> {
     let mut all = Vec::new();
     table_lines(definition, &definition.members, None, &mut all);
+    let mut declared: HashMap<Holder, usize> = HashMap::new();
     walk(
         &definition.members,
         &mut Vec::new(),
         &mut |member, enclosing| {
             for written in written_instances(member) {
+                let before = declared.entry(written.holder.clone()).or_default();
+                let declaration = *before;
+                *before += 1;
                 if let Some(table) = written.braces {
                     let braces = LineBraces {
                         written,
+                        declaration,
                         guards: guards_of(member, enclosing),
                     };
                     table_lines(definition, table, Some(&braces), &mut all);

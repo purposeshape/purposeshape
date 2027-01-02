@@ -61,7 +61,7 @@ pub(crate) fn reports<'d>(
             continue;
         }
         let clauses = |named| {
-            let clauses = clauses(&below, named, definition, subs, reads);
+            let clauses = clauses(&below, named, &line, subs, reads);
             clauses.join("; ")
         };
         let span = definition.units.get(unit).span;
@@ -174,19 +174,20 @@ enum Named {
     ByItsPath,
 }
 
-/// What `below`, unknowns decided below a line of `definition`, are decided
-/// by, and how to claim them, a clause for each sub they are under and for
-/// each that no line claims, in the order first read.
+/// What `below`, unknowns decided below `line`, are decided by, and how the
+/// definition that writes it, whose subs are written as `subs`, would claim
+/// them: a clause for each sub they are under and for each that no line
+/// claims, in the order first read.
 fn clauses(
     below: &[&UnknownRead<'_>],
     names: Named,
-    definition: &Definition,
+    line: &Line<'_>,
     subs: &WrittenSubs,
     reads: &DirectReads<'_>,
 ) -> Vec<String> {
     let mut clauses: Vec<Clause<'_>> = Vec::new();
     for unknown in below {
-        match Way::to(&unknown.at, definition, subs, reads) {
+        match Way::to(&unknown.at, line, subs, reads) {
             Way::No(why) => clauses.push(Clause::Unclaimable {
                 decided: decided(&place_text(&unknown.at), unknown),
                 why,

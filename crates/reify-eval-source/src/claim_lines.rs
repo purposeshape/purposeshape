@@ -15,12 +15,12 @@ use reify_core::{DefinitionName, InstancePath, PathElement, PathName, PathStep};
 
 use crate::decided_below::{Claim, ConstraintReads, DecidedBelow, Unclaimable};
 use crate::definition_list::{Definition, DefinitionForm};
-use crate::direct_reads::{DirectReads, LineBraces, UnknownRead, lines};
+use crate::direct_reads::{DirectReads, Line, LineBraces, UnknownRead, lines};
 use crate::hop_declarations::declared;
 use crate::member_kind::MemberKind;
-use crate::member_table::{CollectionMember, DeclaredType};
+use crate::member_table::{CollectionMember, DeclaredType, MemberTable};
 use crate::path_arguments::Declaration;
-use crate::table_walk::named;
+use crate::table_walk::{Holder, named};
 use crate::written_subs::{Form, WrittenSub, WrittenSubs};
 
 /// The unknowns among `unknowns` that are decided below the instance at
@@ -35,8 +35,8 @@ pub(crate) fn decided_below<'r, 'd>(
     })
 }
 
-/// The way `definition`, whose subs are written as `subs`, could claim an
-/// unknown below it.
+/// The way the definition that writes a line could claim an unknown decided
+/// below the line.
 pub(crate) enum Way<'s> {
     /// In the sub, or the keyed entry, the unknown is under, which writes it
     /// as `written`.
@@ -50,70 +50,49 @@ pub(crate) enum Way<'s> {
 }
 
 impl<'s> Way<'s> {
-    /// The way to claim the unknown at `at`, steps below an instance of
-    /// `definition` as the walk of `reads` gives them.
+    /// The way to claim the unknown at `at`, decided below `line`, in the
+    /// definition that writes it, whose subs are written as `subs`. `at` is
+    /// by steps below an instance of that definition, as the walk of `reads`
+    /// gives them.
     pub(crate) fn to(
         at: &[PathStep],
-        definition: &Definition,
+        line: &Line<'_>,
         subs: &'s WrittenSubs,
         reads: &DirectReads<'_>,
     ) -> Self {
-        let (under, key) = match at {
-            [PathStep::Member(_), PathStep::Element(element), ..] => (&at[..2], Some(element)),
-            _ => (&at[..1], None),
+        let hop = match &line.braces {
+            // What is decided below a line in braces is below the instance
+            // they are written for.
+            Some(braces) => FirstHop {
+                holder: braces.written.holder.clone(),
+                declaration: braces.declaration,
+                target: braces.written.target,
+            },
+            None => match FirstHop::of(at, &line.definition.members) {
+                Ok(hop) => hop,
+                Err(why) => return Self::No(why),
+            },
         };
-        let [PathStep::Member(first), ..] = under else {
-            panic!("an unknown below is read through a member: {at:?}");
-        };
-        let members = named(&definition.members, first);
-        let member = members
-            .first()
-            .unwrap_or_else(|| panic!("`{}` is read through the member", first.as_str()));
-        let target = match (member.kind, &member.collection, key) {
-            (MemberKind::Sub, _, None) => &member.declared_type,
-            (_, Some(CollectionMember::Keyed(_)), Some(PathElement::Key(_))) => {
-                &member.declared_type
-            }
-            (MemberKind::Collection, ..) => {
-                return Self::No(Unclaimable::Collection {
-                    collection: place_text(&at[..1]),
-                });
-            }
-            _ => {
-                let parameter = match &at[1..] {
-                    [PathStep::Member(parameter)] if !member.parameter => Some(parameter.clone()),
-                    _ => None,
-                };
-                return Self::No(Unclaimable::Value {
-                    value: place_text(&at[..1]),
-                    parameter,
-                });
-            }
-        };
-        if let Some(why) = blocked(at, under.len(), target, reads) {
+        let under = hop.holder.steps();
+        if let Some(why) = blocked(at, under.len(), hop.target, reads) {
             return Self::No(why);
         }
-        let key = key.and_then(|element| match element {
-            PathElement::Key(key) => Some(key.as_str()),
-            _ => None,
-        });
-        let sub = subs.get(first.as_str(), key).unwrap_or_else(|| {
+        let sub = subs.get(&hop.holder, hop.declaration).unwrap_or_else(|| {
             panic!(
-                "`{}` writes the sub `{}` once in its own text, where a read of it is followed",
-                definition.name.name().as_str(),
-                first.as_str()
+                "a single sub of a definition, or a keyed entry, has a text with a body to \
+                 split, recorded as its table lists it: {}",
+                place_text(&under)
             )
         });
-        let written = place_text(&at[under.len()..]);
         if sub.form() == Form::Call && at.len() > under.len() + 1 {
             return Self::No(Unclaimable::Call {
-                sub: place_text(under),
+                sub: place_text(&under),
             });
         }
         Self::In {
             sub,
-            under: under.to_vec(),
-            written,
+            written: place_text(&at[under.len()..]),
+            under,
         }
     }
 
@@ -125,6 +104,71 @@ impl<'s> Way<'s> {
     }
 }
 
+/// The sub or keyed entry an unknown is under, in the text that claims it.
+struct FirstHop<'d> {
+    holder: Holder,
+    /// Which declaration of that instance, as [`LineBraces::declaration`]
+    /// counts them.
+    declaration: usize,
+    target: &'d DeclaredType,
+}
+
+impl<'d> FirstHop<'d> {
+    /// Where the unknown at `at`, read by a line of the text of `members`, is
+    /// claimed; why nowhere, where it is in no single sub and no keyed entry.
+    fn of(at: &[PathStep], members: &'d MemberTable) -> Result<Self, Unclaimable> {
+        let [PathStep::Member(first), inside @ ..] = at else {
+            panic!("what is below an instance is read through a member of it: {at:?}");
+        };
+        let named = named(members, first);
+        let member = match &named[..] {
+            [only] => *only,
+            // The walk reads on through a sub or a collection only where
+            // nothing else has its name, so it went through a value.
+            several => several
+                .iter()
+                .find(|member| is_value(member.kind))
+                .unwrap_or_else(|| panic!("`{}` was read through a value", first.as_str())),
+        };
+        let key = match (member.kind, &member.collection, inside) {
+            (MemberKind::Sub, ..) => None,
+            (
+                _,
+                Some(CollectionMember::Keyed(_)),
+                [PathStep::Element(PathElement::Key(key)), ..],
+            ) => Some(key.clone()),
+            (MemberKind::Collection, ..) => {
+                return Err(Unclaimable::Collection {
+                    collection: place_text(&at[..1]),
+                });
+            }
+            _ => {
+                let parameter = match inside {
+                    [PathStep::Member(parameter)] if !member.parameter => Some(parameter.clone()),
+                    _ => None,
+                };
+                return Err(Unclaimable::Value {
+                    value: place_text(&at[..1]),
+                    parameter,
+                });
+            }
+        };
+        Ok(Self {
+            holder: Holder {
+                sub: first.clone(),
+                key,
+            },
+            declaration: 0,
+            target: &member.declared_type,
+        })
+    }
+}
+
+/// Whether a member of the kind `kind` holds a value the walk reads into.
+fn is_value(kind: MemberKind) -> bool {
+    matches!(kind, MemberKind::Cell | MemberKind::GeometryMember)
+}
+
 /// The sub `sub` with `written` claimed in it, each as [`Way::In`] gives it.
 pub(crate) fn line(sub: &WrittenSub, written: &[&str]) -> String {
     sub.claiming(written)
@@ -132,7 +176,9 @@ pub(crate) fn line(sub: &WrittenSub, written: &[&str]) -> String {
 }
 
 /// What stops a path into an instance of `target`, which holds the steps of
-/// `at` from `from` on, before the parameter it would end at.
+/// `at` from `from` on, before the parameter it would end at. The walk that
+/// gave `at` went into each instance on the way, so each has a definition,
+/// which declares the name the next step goes on in.
 fn blocked(
     at: &[PathStep],
     from: usize,
@@ -142,15 +188,15 @@ fn blocked(
     let inside = |name: &DefinitionName| {
         reads
             .definition(name)
-            .unwrap_or_else(|| panic!("`{}` was read into", name.name().as_str()))
+            .unwrap_or_else(|| panic!("the walk went into `{}`", name.name().as_str()))
     };
     let DeclaredType::Definition(name) = target else {
-        panic!("a sub that was read into declares a definition: {target:?}");
+        panic!("the walk went into the sub, so its definition resolved: {target:?}");
     };
     let mut holder = inside(name);
     for end in from..at.len() {
         let PathStep::Member(name) = &at[end] else {
-            panic!("a hop that is no collection is a member: {at:?}");
+            panic!("a collection's element is not gone past, and every other hop is a member");
         };
         let declared = declared(&holder.members, name.as_str());
         if end + 1 == at.len() {
@@ -160,27 +206,39 @@ fn blocked(
             });
         }
         let place = || place_text(&at[..=end]);
-        holder = match declared.members.first() {
-            Some(Declaration::Sub(next)) => inside(next),
-            Some(Declaration::PrivateSub) => {
+        let hop = match &declared.members[..] {
+            [only] => only,
+            // As in [`FirstHop::of`]: a name declared more than once was read
+            // through a value.
+            several => several
+                .iter()
+                .find(|hop| matches!(hop, Declaration::Let | Declaration::NotASub(_)))
+                .unwrap_or_else(|| panic!("`{}` was read through a value", place())),
+        };
+        holder = match hop {
+            Declaration::Sub(next) => inside(next),
+            Declaration::PrivateSub => {
                 return Some(Unclaimable::PrivateSub {
                     sub: place(),
                     of: holder.name.clone(),
                 });
             }
-            Some(Declaration::Collection(_)) => {
+            Declaration::Collection(_) => {
                 return Some(Unclaimable::Collection {
                     collection: place(),
                 });
             }
-            Some(Declaration::Let | Declaration::NotASub(_)) => {
+            Declaration::Let | Declaration::NotASub(_) => {
                 return Some(Unclaimable::Value {
                     value: place(),
                     parameter: None,
                 });
             }
-            Some(Declaration::Unresolved) | None => {
-                panic!("`{}` was read into", place())
+            Declaration::Unresolved => {
+                panic!(
+                    "the walk went into `{}`, so its definition resolved",
+                    place()
+                )
             }
         };
     }
@@ -209,7 +267,7 @@ pub(crate) fn of_constraints<'d>(
             let reader = reader.unwrap_or_default();
             let read = reads.of_line(&line);
             let unknowns: Vec<DecidedBelow> = decided_below(&read.unknowns, &reader)
-                .map(|unknown| judged(unknown, definition, subs, reads))
+                .map(|unknown| judged(unknown, &line, subs, reads))
                 .collect();
             let number = u64::try_from(line.number).expect("a table's count is a u64");
             let own = braces.into_iter().chain([PathStep::Constraint(number)]);
@@ -221,18 +279,18 @@ pub(crate) fn of_constraints<'d>(
         .collect()
 }
 
-/// `unknown`, decided below a line of `definition`, whose subs are written
-/// as `subs`, with the line that would claim it alone.
+/// `unknown`, decided below `line`, with the line that would claim it alone
+/// in the definition that writes `line`, whose subs are written as `subs`.
 fn judged(
     unknown: &UnknownRead<'_>,
-    definition: &Definition,
+    line: &Line<'_>,
     subs: &WrittenSubs,
     reads: &DirectReads<'_>,
 ) -> DecidedBelow {
     DecidedBelow {
         at: unknown.at.clone(),
         decided_in: unknown.decided_in.clone(),
-        claim: Way::to(&unknown.at, definition, subs, reads).claim(),
+        claim: Way::to(&unknown.at, line, subs, reads).claim(),
     }
 }
 

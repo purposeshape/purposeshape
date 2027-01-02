@@ -12,66 +12,63 @@
 //! It is kept beside the lowered table, not on [`crate::Member`]: a sub's
 //! text is no part of the content results are keyed by.
 
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
+use std::collections::{HashMap, HashSet};
 
-use reify_ast::{ColonBody, KeyedSubMemberEntry, SubDecl, SubForm};
-use reify_core::SourceSpan;
+use reify_ast::{ColonBody, SubDecl, SubForm};
+use reify_core::{PathKey, SourceSpan};
 
-use crate::module_context::ModuleContext;
+use crate::module_context::{ModuleContext, identifier};
+use crate::table_walk::Holder;
 
 /// What stands between two items of a body written on one line.
 const BETWEEN: &str = "   ";
 
-/// The subs and keyed entries of one definition's own text, each by its name
-/// and, for an entry, its key. One written in braces or in a port's body is
-/// not among them.
+/// The subs and keyed entries of one definition's own text. One written in
+/// braces or in a port's body is not among them.
 #[derive(Debug, Default)]
 pub(crate) struct WrittenSubs {
-    /// `None` where the definition writes the name, or the key, more than
-    /// once (in two branches): no one text is the sub's.
-    by_name: BTreeMap<(String, Option<String>), Option<WrittenSub>>,
+    /// For each instance the text writes, its declarations in table order,
+    /// into branches, one in each of two branches or a trait's beside the
+    /// definition's own: the order [`crate::table_walk::written_instances`]
+    /// gives them over a walk of the table, one the table rejects counted.
+    /// `None` for a form with no body to split.
+    by_holder: HashMap<Holder, Vec<Option<WrittenSub>>>,
 }
 
 impl WrittenSubs {
-    /// Records the single sub `sub`, written in `text`. A collection has no
-    /// body of its own ([`WrittenSubs::record_entry`]), and an indexed sub
-    /// no one instance.
+    /// Records the sub `sub`, written in `text`, the declarations before it
+    /// recorded already: a list writes no instance, a keyed sub one for each
+    /// entry, the first of a key written again, and any other form one.
     pub(crate) fn record(&mut self, sub: &SubDecl, text: &ModuleContext<'_>) {
-        if let Some(written) = WrittenSub::of(sub, text.source(sub.span)) {
-            self.insert((sub.name.clone(), None), written);
-        }
-    }
-
-    /// Records the entry `entry` of the keyed sub `collection`, written in
-    /// `text`.
-    pub(crate) fn record_entry(
-        &mut self,
-        collection: &SubDecl,
-        entry: &KeyedSubMemberEntry,
-        text: &ModuleContext<'_>,
-    ) {
-        let written = WrittenSub::of_entry(text.source(entry.span));
-        self.insert((collection.name.clone(), Some(entry.key.clone())), written);
-    }
-
-    fn insert(&mut self, at: (String, Option<String>), written: WrittenSub) {
-        match self.by_name.entry(at) {
-            Entry::Vacant(free) => {
-                free.insert(Some(written));
+        match &sub.form {
+            SubForm::Collection { .. } => {}
+            SubForm::Colon {
+                body: Some(ColonBody::Keyed(entries)),
+                ..
+            } => {
+                let mut keys = HashSet::new();
+                for entry in entries.iter().filter(|entry| keys.insert(&entry.key)) {
+                    let key = PathKey::new(entry.key.as_str());
+                    let written = WrittenSub::of_entry(text.source(entry.span));
+                    self.insert(sub, Some(key), Some(written));
+                }
             }
-            Entry::Occupied(mut taken) => {
-                taken.insert(None);
+            SubForm::Instantiation { .. } | SubForm::Colon { .. } | SubForm::Derived(_) => {
+                self.insert(sub, None, WrittenSub::of(sub, text.source(sub.span)));
             }
         }
     }
 
-    /// The sub `name`, or the entry `key` of the keyed sub `name`, where the
-    /// definition writes it once.
-    pub(crate) fn get(&self, name: &str, key: Option<&str>) -> Option<&WrittenSub> {
-        self.by_name
-            .get(&(name.to_string(), key.map(str::to_string)))?
-            .as_ref()
+    fn insert(&mut self, sub: &SubDecl, key: Option<PathKey>, written: Option<WrittenSub>) {
+        let sub = identifier(&sub.name);
+        let declarations = self.by_holder.entry(Holder { sub, key }).or_default();
+        declarations.push(written);
+    }
+
+    /// The declaration numbered `declaration` of those that write the
+    /// instance `holder` names.
+    pub(crate) fn get(&self, holder: &Holder, declaration: usize) -> Option<&WrittenSub> {
+        self.by_holder.get(holder)?.get(declaration)?.as_ref()
     }
 }
 

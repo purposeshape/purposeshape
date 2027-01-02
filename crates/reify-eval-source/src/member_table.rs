@@ -1119,6 +1119,11 @@ impl<'l> Lowering<'l> {
         written: &WrittenIn<'_, '_>,
         numbering: &mut Numbering,
     ) -> Member {
+        if let MemberDecl::Sub(sub) = decl
+            && written.in_own_text()
+        {
+            self.written_subs.record(sub, written.names);
+        }
         let rejected = self.rejects(decl, written);
         let definition_scope = UnitScope {
             local: own_scope(self.scope, self.own_names, written),
@@ -1461,9 +1466,6 @@ impl<'l> Lowering<'l> {
         } else {
             (Vec::new(), Vec::new(), None)
         };
-        if written.in_own_text() {
-            self.written_subs.record(sub, written.names);
-        }
         if instance.is_some()
             && written.in_own_text()
             && let Some(target) = recursion_target(&declared.declared_type)
@@ -1754,9 +1756,6 @@ impl<'l> Lowering<'l> {
                 continue;
             }
             first_spans.insert(entry.key.as_str(), entry.span);
-            if written.in_own_text() {
-                self.written_subs.record_entry(sub, entry, written.names);
-            }
             let instance = WrittenInstance::of_entry(sub, entry);
             let (arguments, braces) = self.written_instance(&instance, written, own);
             entries.push(KeyedEntry {

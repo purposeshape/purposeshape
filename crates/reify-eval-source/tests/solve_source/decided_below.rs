@@ -316,3 +316,32 @@ fn a_sub_declared_again_by_mistake_keeps_its_own_line() {
     assert!(!errors(&output).is_empty(), "a derived sub is refused");
     assert_eq!(recorded_in(&output, "Asm"), own, "{source}");
 }
+
+/// A name that is a value and a sub is read through the value alone, as a
+/// line's first step and as a later one.
+#[test]
+fn a_value_that_shares_its_name_with_a_sub_is_no_sub() {
+    for (source, unknown) in [
+        (
+            format!(
+                "{LEAF}structure def Asm {{ sub v : Leaf   let v = Mid()\n\
+                 constraint self.v.leaf.t <= 7mm }}\n"
+            ),
+            "Asm.v.leaf.t Leaf (v is a value and a call takes no path yet; declare it as a sub to \
+             decide it here)",
+        ),
+        (
+            format!(
+                "{LEAF}structure def Two {{ sub v : Leaf   let v = Mid() }}\n\
+                 structure def Asm {{ sub m : Two   constraint self.m.v.leaf.t <= 7mm }}\n"
+            ),
+            "Asm.m.v.leaf.t Leaf (m.v is a value and a call takes no path yet; declare it as a \
+             sub to decide it here)",
+        ),
+    ] {
+        let output = accepted(Path::new("decided_below.ri"), &source);
+        assert!(!errors(&output).is_empty(), "two members named `v`");
+        let expected = owned(&[("Asm/constraint[0]", &[unknown])]);
+        assert_eq!(recorded_in(&output, "Asm"), expected, "{source}");
+    }
+}
