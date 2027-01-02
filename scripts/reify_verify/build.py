@@ -69,6 +69,7 @@ from reify_verify.plan import (
     CountedBy,
     Guarded,
     HeadStamp,
+    InfraCheck,
     InfraLeafLoop,
     Launcher,
     NodeLaneJoin,
@@ -82,6 +83,7 @@ from reify_verify.plan import (
     Selector,
     Step,
     StepKind,
+    TEST_UNIT_RUNNER,
     VITEST_CONFIRM_RECORDER,
     VitestRecorded,
     Workspace,
@@ -919,12 +921,17 @@ def _node_lane_plain(inputs: PlanInputs) -> tuple[Step, ...]:
     )
 
 
+def _infra_check_gates(checks) -> tuple[str, ...]:
+    """The gate paths of static `checks`: their scripts, and the runner that starts each."""
+    return (*(path for path, _ in checks), TEST_UNIT_RUNNER.path)
+
+
 def _infra_checks(checks, counted_by: CountedBy | None) -> tuple[Step, ...]:
     return tuple(
         _tool(
             Phase.INFRA_STATIC,
             Guarded(
-                "-f", path, Script(path, wall=wall, launcher=Launcher.BASH),
+                "-f", path, InfraCheck(Script(path, launcher=Launcher.BASH), wall),
                 f"WARNING: {Path(path).name} not found, skipping",
             ),
             path,
@@ -1084,11 +1091,11 @@ CHECK_EMITTERS = (
     Emitter("gui feature check", (GUI_CRATE_GUARD.setup.path,), _gui_feature_check),
     Emitter("node lane join", (), _node_lane_join),
     Emitter("node lane, plain", (GUI_VITEST_RUN, VITEST_CONFIRM_RECORDER), _node_lane_plain),
-    Emitter("test infra checks", tuple(path for path, _ in TEST_INFRA_CHECKS), _test_infra_checks),
-    Emitter("lint infra checks", tuple(path for path, _ in LINT_INFRA_CHECKS), _lint_infra_checks),
+    Emitter("test infra checks", _infra_check_gates(TEST_INFRA_CHECKS), _test_infra_checks),
+    Emitter("lint infra checks", _infra_check_gates(LINT_INFRA_CHECKS), _lint_infra_checks),
     Emitter("infra pool", (RUN_ALL.path,), _infra_pool),
     Emitter("narrow audit prebuild", (), _narrow_audit_prebuild),
-    Emitter("selective infra", (), _selective_infra),
+    Emitter("selective infra", (TEST_UNIT_RUNNER.path,), _selective_infra),
 )
 TEST_REGION_EMITTERS = (
     Emitter("mesh worker prebuild", (), _mesh_worker_prebuild),

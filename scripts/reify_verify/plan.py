@@ -270,12 +270,26 @@ class ArtifactAssertion:
         _refuse_single_quote("ArtifactAssertion", "error", self.error)
 
 
+TEST_UNIT_RUNNER = Script("scripts/run-test-unit.sh", launcher=Launcher.BASH)
+
+
+@dataclass(frozen=True)
+class InfraCheck:
+    """`timeout <wall> <runner> --class infra --unit <script's path> … -- <script>`: a static check, held by the
+    Guarded that tests its file. runner starts it through a test-unit cache session, if the run has one (task 12931)."""
+
+    script: Script
+    wall: str
+    runner: Script = TEST_UNIT_RUNNER
+
+
 @dataclass(frozen=True)
 class InfraLeafLoop:
     """One selective-infra leaf: every file `glob` matches, run in turn under `env` and the scrub.
 
     `scrub_prefix` is the `env -u …` text the git-env scrub seam prints;
-    `unset` names the further variables the member runs without.
+    `unset` names the further variables the member runs without; `runner`
+    starts each member, as it does an InfraCheck's script.
     """
 
     glob: str
@@ -283,6 +297,7 @@ class InfraLeafLoop:
     wall: str
     scrub_prefix: str
     unset: tuple[str, ...]
+    runner: Script = TEST_UNIT_RUNNER
 
 
 @dataclass(frozen=True)
@@ -551,6 +566,7 @@ Command = (
     | NodeLaneJoin
     | HeadStamp
     | ArtifactAssertion
+    | InfraCheck
     | InfraLeafLoop
     | NameTestPrograms
     | DescribeBegin

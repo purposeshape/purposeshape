@@ -55,7 +55,7 @@ def is_duration(text: str) -> bool:
 
 
 def duration_secs(text: str) -> int:
-    """The seconds of a DURATION knob's value, for a wait verify makes itself; `timeout` reads the others."""
+    """The seconds of a duration, for a wait verify makes itself and a limit it names; `timeout` reads the others."""
     digits = text.rstrip("smhd")
     return int(digits) * _DURATION_UNIT_SECS[text[len(digits):]]
 
