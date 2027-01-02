@@ -71,7 +71,7 @@ So a staged edit runs the workspace test pass (C6: `staged` does not narrow by d
 
 *How a reader is found, and exempted.* `tests/infra/test_verify_docs_readers.py` derives the readers from the tree: each non-comment line of Rust, TypeScript or JavaScript under `crates/`, `tree-sitter-reify/` or `gui/` that names a tracked `docs/` file. It stages each of those docs alone and fails unless the planner runs the reader, which is the reader's crate, or vitest for TypeScript. So a new read of an unregistered doc fails until the doc has a row, and a row fails once its crate stops reading the doc or the doc is gone. A mention that is no read is exempted, with its reason, in `NOT_A_LIVE_READ` in `tests/infra/docs_reader_census.py`. The derivation reads text: a path built from a variable, or reached by walking a directory, escapes it.
 
-*Renames.* A rename counts as both its paths (`ScopeDecision.touched_paths`), so renaming a registered doc away runs the tests that can no longer open it.
+*Renames.* A rename counts as both its paths (`ChangedSet.touched_paths`), so renaming a registered doc away runs the tests that can no longer open it.
 
 *The merge lane has its own list.* The narrow merge gate runs no cargo test, so there a doc compiled tests read must be forced to the full gate: by `git.merge_config_only_full_gate_globs` in `dark-factory-orchestrator.yaml`, or by `scripts/verify-pipeline-guard.sh`. `tests/infra/test_narrow_merge_gate_policy.py` holds that forcing to the same census (`docs/notes/narrow-merge-gate.md`).
 

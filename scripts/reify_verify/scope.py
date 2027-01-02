@@ -119,6 +119,20 @@ def merge_in_progress(repo_root: Path, env: Mapping[str, str]) -> bool:
 
 
 @dataclass(frozen=True)
+class ChangedSet:
+    """The primary diff's paths, a rename's destination among them, and every rename's source; neither
+    holds a .task/ path."""
+
+    files: tuple[str, ...] = ()
+    rename_sources: tuple[str, ...] = ()
+
+    @property
+    def touched_paths(self) -> tuple[str, ...]:
+        """Every path the diff adds, edits or removes: a rename is a removal plus an addition."""
+        return (*self.files, *self.rename_sources)
+
+
+@dataclass(frozen=True)
 class ScopeDecision:
     mode: Scope
     merge_base: str | None
@@ -127,8 +141,7 @@ class ScopeDecision:
     run_gui: bool
     run_occt_gate: bool
     gui_path_signal: bool
-    changed_paths: tuple[str, ...]
-    rename_sources: tuple[str, ...]
+    changed: ChangedSet
     narrow_merge_gate: bool = False
 
     def __post_init__(self):
@@ -142,14 +155,10 @@ class ScopeDecision:
                 f"ScopeDecision: gui_path_signal implies run_gui "
                 f"(gui_path_signal={self.gui_path_signal}, run_gui={self.run_gui})"
             )
-        if self.mode is Scope.ALL and (self.changed_paths or self.rename_sources):
-            raise ValueError(
-                f"ScopeDecision: scope all carries no paths (changed_paths="
-                f"{self.changed_paths!r}, rename_sources={self.rename_sources!r})"
-            )
+        if self.mode is Scope.ALL and self.touched_paths:
+            raise ValueError(f"ScopeDecision: scope all carries no paths ({self.changed!r})")
         families = (self.run_rust, self.run_gui, self.run_occt_gate, self.gui_path_signal)
-        has_paths = bool(self.changed_paths or self.rename_sources)
-        if self.widened is not None and (has_paths or not all(families)):
+        if self.widened is not None and (self.touched_paths or not all(families)):
             raise ValueError(
                 f"ScopeDecision: a request widened by {self.widened.value} runs every family "
                 f"over no paths ({self!r})"
@@ -164,8 +173,7 @@ class ScopeDecision:
 
     @property
     def touched_paths(self) -> tuple[str, ...]:
-        """Every path the diff adds, edits or removes: a rename is a removal plus an addition."""
-        return (*self.changed_paths, *self.rename_sources)
+        return self.changed.touched_paths
 
     @classmethod
     def wide(cls, resolved: ResolvedScope, widened: Widening | None) -> "ScopeDecision":
@@ -178,12 +186,11 @@ class ScopeDecision:
             run_gui=True,
             run_occt_gate=True,
             gui_path_signal=True,
-            changed_paths=(),
-            rename_sources=(),
+            changed=ChangedSet(),
         )
 
     @classmethod
-    def narrow_merge_gate_over(cls, resolved: ResolvedScope, changed: "ChangedSet") -> "ScopeDecision":
+    def narrow_merge_gate_over(cls, resolved: ResolvedScope, changed: ChangedSet) -> "ScopeDecision":
         """The narrow merge gate: every check family off whatever the delta holds; the delta's
         paths stay, for the infra selection."""
         return cls(
@@ -194,8 +201,7 @@ class ScopeDecision:
             run_gui=False,
             run_occt_gate=False,
             gui_path_signal=False,
-            changed_paths=changed.files,
-            rename_sources=changed.rename_sources,
+            changed=changed,
             narrow_merge_gate=True,
         )
 
@@ -208,23 +214,10 @@ class ScopeDecision:
             "run_gui": int(self.run_gui),
             "run_occt_gate": int(self.run_occt_gate),
             "gui_path_signal": int(self.gui_path_signal),
-            "changed_paths": list(self.changed_paths),
-            "rename_sources": list(self.rename_sources),
+            "changed_paths": list(self.changed.files),
+            "rename_sources": list(self.changed.rename_sources),
             "narrow_merge_gate": int(self.narrow_merge_gate),
         }
-
-
-@dataclass(frozen=True)
-class ChangedSet:
-    """The primary diff's paths, a rename's destination among them, and every rename's source; neither
-    holds a .task/ path."""
-
-    files: tuple[str, ...]
-    rename_sources: tuple[str, ...]
-
-    @property
-    def classified(self) -> tuple[str, ...]:
-        return (*self.files, *self.rename_sources)
 
 
 @dataclass(frozen=True)
@@ -382,7 +375,7 @@ def _basename(path: str) -> str:
 
 @dataclass(frozen=True)
 class ScopeFacts:
-    """What decide_scope reads about the classified paths; None = not gathered."""
+    """What decide_scope reads about the touched paths; None = not gathered."""
 
     paths: Mapping[str, PathFacts]
     occt_declared: frozenset[str] | None
@@ -392,9 +385,9 @@ class ScopeFacts:
 def gather_facts(
     mode: Scope, changed: ChangedSet, repo_root: Path, env: Mapping[str, str]
 ) -> tuple[ScopeFacts, tuple[str, ...]]:
-    """PathFacts for every classified path in one pass; the OCCT set only if a crate path
+    """PathFacts for every touched path in one pass; the OCCT set only if a crate path
     seeds, and the fixture coupling only if a path is a prd-gate fixture (PRD D6)."""
-    paths = {path: attribute(path) for path in changed.classified}
+    paths = {path: attribute(path) for path in changed.touched_paths}
     occt_declared = None
     coupling = None
     warnings: list[str] = []
@@ -427,7 +420,7 @@ EVERYTHING = Signals(rust=True, gui=True, gate=True)
 
 def decide_scope(resolved: ResolvedScope, changed: ChangedSet, facts: ScopeFacts) -> ScopeDecision:
     """The check families the changed paths need: an OR over one classification per path."""
-    signals = reduce(Signals.__or__, (_classify(path, facts) for path in changed.classified), NOTHING)
+    signals = reduce(Signals.__or__, (_classify(path, facts) for path in changed.touched_paths), NOTHING)
     rust = signals.rust or GUI_EVENT_CHANNELS in changed.rename_sources
     return ScopeDecision(
         mode=resolved.mode,
@@ -437,8 +430,7 @@ def decide_scope(resolved: ResolvedScope, changed: ChangedSet, facts: ScopeFacts
         run_gui=rust or signals.gui,
         run_occt_gate=signals.gate,
         gui_path_signal=signals.gui,
-        changed_paths=changed.files,
-        rename_sources=changed.rename_sources,
+        changed=changed,
     )
 
 
