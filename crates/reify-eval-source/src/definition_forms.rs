@@ -36,7 +36,7 @@ use crate::by_handed::ByHanded;
 use crate::constructor_sites::definition_text;
 use crate::definition_list::Definition;
 use crate::handed_in::HandedIn;
-use crate::handed_paths::{handed_paths, written_paths};
+use crate::handed_paths::{HandedPaths, written_paths};
 use crate::made_reads::{MadeDefinition, made_value};
 use crate::member_table::{DeclaredType, Member, MemberTable};
 use crate::table_affects::HandedPath;
@@ -165,8 +165,8 @@ pub(crate) struct Forms<'d> {
     by_text: HashMap<String, &'d Definition>,
     /// The definitions the program reaches, the program's first.
     reached: Vec<&'d Definition>,
-    /// The paths each definition is handed, ordered.
-    handed: HashMap<&'d DefinitionName, Vec<HandedPath>>,
+    /// The paths each definition is handed, and which may bring an instance.
+    handed: HandedPaths<'d>,
     /// Of those, the ones that replace an argument, for each definition
     /// that has any: what tells its forms apart.
     replacing: HashMap<&'d DefinitionName, BTreeSet<HandedPath>>,
@@ -193,8 +193,9 @@ impl<'d> Forms<'d> {
             .values()
             .map(|definition| (definition_text(&definition.name), *definition))
             .collect();
-        let handed = handed_paths(&definitions);
+        let handed = HandedPaths::of(&definitions);
         let replacing = handed
+            .by_definition
             .iter()
             .filter_map(|(name, paths)| {
                 let replacing: BTreeSet<HandedPath> = paths
@@ -342,7 +343,21 @@ impl<'d> Forms<'d> {
 
     /// The paths `definition` is handed, ordered.
     pub(crate) fn handed_of(&self, definition: &Definition) -> &[HandedPath] {
-        self.handed.get(&definition.name).map_or(&[], Vec::as_slice)
+        self.handed
+            .by_definition
+            .get(&definition.name)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a path `form`'s definition is handed may bring an instance to the
+    /// one it writes at `key`: the path ends at a parameter there, and an
+    /// argument written for it, further out, may make one. A keyed entry and a
+    /// connector are handed none.
+    pub(crate) fn brought_by_path(&self, form: Form<'d>, key: &BelowKey) -> bool {
+        self.handed_of(form.definition)
+            .iter()
+            .filter(|path| path.below().is_none() && BelowKey::sub(path.first()) == *key)
+            .any(|path| self.handed.bringing.contains(path))
     }
 
     /// The forms the instance `written`, which `member` of `definition`

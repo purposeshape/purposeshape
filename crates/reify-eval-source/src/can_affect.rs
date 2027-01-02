@@ -25,23 +25,29 @@
 //! records where an undetermined verdict's cause can start, and what can
 //! affect each such place ([`crate::gap_places`], leaf γ₂ #11837), and, for
 //! each `auto` it writes by path, each hop's guard tests with what can affect
-//! each in its own terms (leaf ψ₄ #12087). What each unknown's own solve is
+//! each in its own terms (leaf ψ₄ #12087). And it records of each instance one
+//! level below whether a constraint may be inside it, at any depth, and which
+//! of the table's sources an objective inside reads directly
+//! ([`crate::inside`], introduced by #13325). What each unknown's own solve is
 //! given, and the tie classes of the definition's own inputs, stay in the
 //! settled closures: the pass reads them there when it records an owner, and
 //! nothing reads a copy.
 //!
 //! This is the top of the pass's layers, each a crate-level module that
 //! imports only those below it: `definition_forms` lists each definition's forms
-//! and what each writes for the instances below it, `affect_sources` names a
-//! form's sources, `affect_closures` settles what can
-//! affect each thing and reads over it, `argument_reads` lists what the
+//! and what each writes for the instances below it, `below_contents` says of
+//! such an instance whether the pass lists all that is inside it,
+//! `affect_sources` names a form's sources, `affect_closures` settles what can
+//! affect each thing and reads over it, `inside` settles over that what lies
+//! inside each instance one level below, `argument_reads` lists what the
 //! values a definition writes read of unknowns, `reached_directly` lists
 //! what each source reaches directly one level below, and `gap_places`
 //! lists where a gap can start and what can affect each such place.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reify_core::PathName;
+use indexmap::IndexMap;
+use reify_core::{PathName, PathStep};
 
 use crate::affect_closures::{AffectClosures, BelowInstance};
 use crate::affect_sources::{
@@ -53,17 +59,18 @@ use crate::definition_forms::{BelowKey, Form, Forms};
 use crate::definition_list::Definition;
 use crate::gap_places::places;
 use crate::guard::Guard;
+use crate::inside::{Held, Inside};
 use crate::let_frame::LetFrame;
 use crate::member_table::MemberTable;
 use crate::names::Names;
 use crate::reached_directly::DirectRoutes;
 use crate::table_affects::{
     BelowGiven, BelowGuards, BelowReach, BelowTies, ClaimHops, GuardAffects, HandedPath,
-    InputsReached, ObjectiveAffects, Reach, Reached, Source, SourceAffects, TableAffects,
-    TermAffects, TieClass, WriterRead,
+    InputsReached, InstanceBelow, ObjectiveAffects, Reach, Reached, Source, SourceAffects,
+    TableAffects, TermAffects, TieClass, WriterRead,
 };
 use crate::table_frame::Frame;
-use crate::table_walk::{Written, braces_tables, each_braces_mut, own_units, walk};
+use crate::table_walk::{Absorb, Written, braces_tables, each_braces_mut, walk};
 use crate::unit::{Argument, ArgumentScope};
 use crate::unit_id::UnitId;
 
@@ -75,9 +82,10 @@ pub(crate) fn record(definitions: &mut [Definition], stdlib: &[Definition]) {
         let forms = Forms::of(definitions, stdlib);
         let direct = AffectClosures::settled(&forms, false);
         let closures = AffectClosures::settled(&forms, true);
+        let inside = Inside::settled(&direct);
         definitions
             .iter()
-            .map(|definition| recorded(&closures, &direct, definition))
+            .map(|definition| recorded(&closures, &direct, &inside, definition))
             .collect()
     };
     for (definition, recorded) in definitions.iter_mut().zip(recorded) {
@@ -101,11 +109,12 @@ struct Recorded {
 }
 
 /// What `definition`'s tables' sources affect, in each form of the instance
-/// a table is of; `closures` follow the edges through a solve, and `direct`
-/// leave them out.
+/// a table is of; `closures` follow the edges through a solve, and `direct`,
+/// over which `inside` is settled, leave them out.
 fn recorded<'d>(
     closures: &AffectClosures<'_, 'd>,
     direct: &AffectClosures<'_, 'd>,
+    inside: &Inside<'d>,
     definition: &'d Definition,
 ) -> Recorded {
     assert!(
@@ -131,7 +140,7 @@ fn recorded<'d>(
         .collect();
     Recorded {
         own: forms.by_handed(definition, forms.of_definition(definition), |form| {
-            own_record(closures, direct, form)
+            own_record(closures, direct, inside, form)
         }),
         braces,
     }
@@ -141,6 +150,7 @@ fn recorded<'d>(
 fn own_record<'d>(
     closures: &AffectClosures<'_, 'd>,
     direct: &AffectClosures<'_, 'd>,
+    inside: &Inside<'d>,
     form: Form<'d>,
 ) -> TableAffects {
     let forms = closures.forms();
@@ -204,23 +214,43 @@ fn own_record<'d>(
             direct,
             &order,
         ),
-        braces_terms: below
-            .iter()
-            .flat_map(|instance| &instance.braces_terms)
-            .map(|sources| ordered(sources, &order))
-            .collect(),
         guards: guards_record(closures, frame, &definition.members, [], &order),
         braces_guards: braces_guards_record(closures, form, &order),
         arguments: argument_reads(direct, form, &order),
         places: places(closures, frame, &definition.members, &order, &claims),
-        instances_below: below.iter().fold(Vec::new(), |mut listed, instance| {
-            if !listed.contains(&instance.steps) {
-                listed.push(instance.steps.clone());
-            }
-            listed
-        }),
+        instances_below: instances_below_record(inside, form, &below, &order),
         claims,
     }
+}
+
+/// Each instance one level below `form`, once, in table order: what lies
+/// inside it, and the terms of its braces, as `below` lists them; each in
+/// `form`'s sources, listed in `order`. Two declarations of one name are one
+/// instance, which may hold what either does.
+fn instances_below_record<'d>(
+    inside: &Inside<'d>,
+    form: Form<'d>,
+    below: &[BelowInstance<'d>],
+    order: &SourceOrder,
+) -> Vec<InstanceBelow> {
+    let mut joined: IndexMap<&[PathStep], Held> = IndexMap::new();
+    for (steps, held) in inside.below(form) {
+        joined.entry(steps).or_default().absorb(held);
+    }
+    joined
+        .into_iter()
+        .map(|(steps, held)| InstanceBelow {
+            steps: steps.to_vec(),
+            may_hold_constraint: held.constraint,
+            objectives_read_directly_by: ordered(&held.read, order),
+            braces_terms: below
+                .iter()
+                .filter(|instance| instance.steps == steps)
+                .flat_map(|instance| &instance.braces_terms)
+                .map(|sources| ordered(sources, order))
+                .collect(),
+        })
+        .collect()
 }
 
 /// What the sources of the braces table `written` affect, which `writer`
@@ -268,7 +298,6 @@ fn braces_record<'d>(
         below_ties: Vec::new(),
         below_given: Vec::new(),
         objectives: objectives_record(closures, frame, term_frame, table, direct, &sources),
-        braces_terms: Vec::new(),
         guards: guards_record(
             closures,
             frame,
@@ -374,7 +403,7 @@ fn guard_sources<'d>(closures: &AffectClosures<'_, 'd>, form: Form<'d>, index: u
     });
     match found.and_then(|guard| guard.unit) {
         Some(unit) => closures.units_sources(frame, [unit], None, None),
-        None => closures.everything(frame),
+        None => closures.everything(frame, None),
     }
 }
 
@@ -401,11 +430,7 @@ fn objectives_record<'d>(
                 sources: ordered(&sources, order),
             })
             .collect();
-        let units = enclosing.iter().copied().chain(own_units(member));
-        let mut read = direct.units_sources(frame, units, None, None);
-        if member.unit.is_none() {
-            read.extend(closures.everything(frame));
-        }
+        let read = direct.objective_sources(frame, member, enclosing, None);
         found.push(ObjectiveAffects {
             terms,
             reads_directly: ordered(&read, order),
@@ -431,7 +456,7 @@ fn guards_record<'d>(
     guards.extend(guards_in_braces(arguments));
     numbered(guards, order, |unit| match unit {
         Some(unit) => closures.units_sources(frame, [unit], None, None),
-        None => closures.everything(frame),
+        None => closures.everything(frame, None),
     })
 }
 
@@ -464,7 +489,7 @@ fn braces_guards_record<'d>(
                     order,
                     |unit| match unit {
                         Some(unit) => closures.units_sources(frame, [unit], None, Some(&below.key)),
-                        None => closures.everything(Frame::own(form)),
+                        None => closures.everything(Frame::own(form), None),
                     },
                 );
                 if !guards.is_empty() {

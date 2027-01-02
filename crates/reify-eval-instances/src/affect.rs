@@ -47,11 +47,6 @@ pub struct ProblemRelation {
     pub inputs: Vec<InputAffects>,
     /// Each objective, in the problem's order.
     pub objectives: Vec<ObjectiveRelation>,
-    /// What can affect each term of an objective the instance writes in the
-    /// braces of an instance below: that instance's objective, which the
-    /// problem does not list, but whose term the inputs and unknowns it
-    /// names meet in (leaf ψ₄ #12087), and which so links its unknowns.
-    pub braces_terms: Vec<Affectors>,
     /// The groups its unknowns fall into, every guard and count taken as
     /// "present if" (specification 1, "Group"), ordered by their first
     /// unknown.
@@ -64,11 +59,10 @@ pub struct ProblemRelation {
     /// what can affect it: the definition table's places, then the
     /// constraints its braces write.
     pub places: Vec<PlaceRelation>,
-    /// Each instance one level below the problem's instance, by typed steps
-    /// as [`BelowReach::steps`] names it, in table order, whether or not
-    /// anything reaches it: below an instance reached whole, every one is
-    /// reached (leaf γ₂ #11837).
-    pub instances_below: Vec<Vec<PathStep>>,
+    /// Each instance one level below the problem's instance, in table order,
+    /// whether or not anything reaches it: below an instance reached whole,
+    /// every one is reached (leaf γ₂ #11837).
+    pub instances_below: Vec<InstanceBelow>,
     /// Each instance one level below, by the steps [`BelowReach::steps`]
     /// names it by, whose braces give a solve of its own something they read
     /// of the problem's instance, with what (#13156).
@@ -125,6 +119,25 @@ impl ProblemRelation {
             .find(|given| &given.input == input)
             .map(|given| &given.reach)
     }
+}
+
+/// An instance one level below the problem's, and what the source says lies
+/// inside it (introduced by #13325), named as the relation names everything:
+/// what a walk that cannot enter the instance knows of it ([`crate::unread`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InstanceBelow {
+    /// By typed steps, as [`BelowReach::steps`] names it; a list collection,
+    /// by its own.
+    pub steps: Vec<PathStep>,
+    /// Whether it, or any element of it, may hold a constraint, at any depth.
+    pub may_hold_constraint: bool,
+    /// What an objective inside it, at any depth, reads directly.
+    pub objectives_read_directly_by: Affectors,
+    /// What can affect each term of an objective the problem's instance
+    /// writes in its braces: that instance's objective, which the problem does
+    /// not list, but whose term the inputs and unknowns it names meet in (leaf
+    /// ψ₄ #12087), and which so links its unknowns.
+    pub braces_terms: Vec<Affectors>,
 }
 
 /// A place where an undetermined verdict's cause can start (PRD 5.3, leaf
@@ -310,6 +323,13 @@ pub struct Affectors {
 }
 
 impl Affectors {
+    /// These and `others`, one that both name named twice.
+    pub(crate) fn joined(mut self, others: &Affectors) -> Self {
+        self.unknowns.extend(others.unknowns.iter().cloned());
+        self.inputs.extend(others.inputs.iter().cloned());
+        self
+    }
+
     /// Whether no unknown it names is among `unknowns`, so that nothing of
     /// that group can affect what it is the affectors of.
     pub(crate) fn names_none_of(&self, unknowns: &HashSet<&UnknownName>) -> bool {

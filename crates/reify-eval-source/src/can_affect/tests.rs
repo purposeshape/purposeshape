@@ -756,9 +756,14 @@ fn a_braces_objective_is_affected_by_what_decides_whether_its_sub_is_there() {
          sub other : Plain where self.r > 5mm { maximize self.p } }\n\
          structure def Top { sub m : Mid { p = 6mm   r = 6mm } }\n",
     );
+    let below: Vec<_> = affects(&output, "Mid")
+        .instances_below
+        .iter()
+        .map(|below| (below.steps.clone(), below.braces_terms.clone()))
+        .collect();
     assert_eq!(
-        affects(&output, "Mid").braces_terms,
-        vec![sources(&["p", "r"])]
+        below,
+        vec![(vec![step("other")], vec![sources(&["p", "r"])])]
     );
     let classes: Vec<Vec<&str>> = affects(&output, "Top")
         .below_ties
@@ -1149,7 +1154,11 @@ fn every_instance_one_level_below_is_listed_whether_or_not_a_source_reaches_it()
          constraint xs.count == 2   let k = 5mm }\n",
     );
     let holder = affects(&output, "Holder");
-    let listed = &holder.instances_below;
+    let listed: Vec<&Vec<PathStep>> = holder
+        .instances_below
+        .iter()
+        .map(|below| &below.steps)
+        .collect();
     let made_at = |steps: &[PathStep], at: &str| {
         matches!(
             steps,
@@ -1158,7 +1167,7 @@ fn every_instance_one_level_below_is_listed_whether_or_not_a_source_reaches_it()
     };
     for at in ["b", "xs"] {
         assert!(
-            listed.contains(&vec![step(at)]),
+            listed.contains(&&vec![step(at)]),
             "Holder lists [{at}]: {listed:#?}"
         );
     }

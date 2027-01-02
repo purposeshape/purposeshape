@@ -36,7 +36,8 @@ use reify_eval_source::{BelowTies, Source, TableAffects, TieClass, link_groups};
 
 use super::by_source::BySource;
 use crate::affect::{
-    Affectors, BelowReach, Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup,
+    BelowReach, Input, InstanceBelow, ObjectiveRelation, Reach, Reached, UnknownAffects,
+    UnknownGroup,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::problem::{GuardAt, Problem};
@@ -52,9 +53,9 @@ pub(super) struct Listed<'a> {
     /// What each of them reaches, in the same order.
     pub(super) unknowns: &'a [UnknownAffects],
     pub(super) objectives: &'a [ObjectiveRelation],
-    /// What can affect each term of an objective the instance writes in the
-    /// braces of an instance below.
-    pub(super) braces_terms: &'a [Affectors],
+    /// The instances below, each with what can affect each term of an
+    /// objective the instance writes in its braces.
+    pub(super) instances_below: &'a [InstanceBelow],
     /// The relation of the definition's own table.
     pub(super) own: &'a TableAffects,
     /// The relation of the braces its declarer wrote, where it wrote them.
@@ -79,7 +80,12 @@ pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
         .iter()
         .flat_map(|objective| &objective.terms)
         .map(|term| &term.affected_by)
-        .chain(listed.braces_terms)
+        .chain(
+            listed
+                .instances_below
+                .iter()
+                .flat_map(|below| &below.braces_terms),
+        )
         .map(|affected_by| {
             affected_by
                 .unknowns

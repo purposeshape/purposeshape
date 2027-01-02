@@ -25,6 +25,7 @@ mod argument_texts;
 mod assembled_unit;
 mod auto_anchors;
 mod auto_placement;
+mod below_contents;
 mod braces;
 mod braces_let_types;
 mod by_handed;
@@ -54,6 +55,7 @@ mod handed_in;
 mod handed_paths;
 mod hop_declarations;
 mod inherited_members;
+mod inside;
 mod instance_making;
 pub mod let_frame;
 mod link_groups;
@@ -143,7 +145,7 @@ pub use sub_placement::{At, AutoParameter, WrittenAuto};
 pub use table_affects::{
     ArgumentReads, BelowDirectly, BelowGiven, BelowGuards, BelowReach, BelowTies, ClaimHops,
     EmptyHandedPath, GapPlace, GuardAffects, HandedPath, HopGuard, HopGuards, InputsReached,
-    ObjectiveAffects, PlaceAffects, Reach, Reached, ReachedDirectly, Source, SourceAffects,
+    InstanceBelow, ObjectiveAffects, PlaceAffects, Reach, Reached, ReachedDirectly, Source, SourceAffects,
     TableAffects, TermAffects, TieClass, UnknownsRead, WriterRead, WrittenValue,
 };
 pub use table_reads::{InputRead, ReadPlace, Readable, TableReads, UnlistedUnknown, WrittenReads};

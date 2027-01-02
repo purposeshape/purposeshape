@@ -18,52 +18,80 @@
 //! candidate is a suffix of a written path, so the affect pass that reads
 //! it ([`crate::affect_closures`]) still settles.
 //!
+//! Beside them stand the paths that may bring an instance: those an argument
+//! written for which may make one ([`HandedPaths::bringing`], #13325). The mark
+//! goes by the path's text, as the paths do, so a definition copied under
+//! another name has the original's. A definition of the same shape that is
+//! given no such argument has it too, which errs to an instance being there.
+//!
 //! This is every path some instance of a definition of that shape may be
 //! handed. Which of them one instance is handed, where that decides which
 //! of the definition's arguments hold, is its form
 //! ([`crate::definition_forms`]), which takes them from [`written_paths`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use reify_core::DefinitionName;
 
 use crate::definition_list::Definition;
 use crate::hop_declarations::next_definitions;
 use crate::table_affects::HandedPath;
-use crate::table_walk::{walk, written_instances};
+use crate::table_walk::{argument_units, walk, written_instances};
 use crate::unit::PathArgument;
 
-/// The paths each definition of `definitions` is handed, each ordered; a
-/// definition handed none is not listed.
-pub(crate) fn handed_paths<'d>(
-    definitions: &HashMap<&'d DefinitionName, &'d Definition>,
-) -> HashMap<&'d DefinitionName, Vec<HandedPath>> {
-    let candidates = candidates(definitions);
-    definitions
-        .values()
-        .filter_map(|definition| {
-            let handed: Vec<HandedPath> = candidates
-                .iter()
-                .filter(|path| resolves(definitions, definition, path))
-                .cloned()
-                .collect();
-            (!handed.is_empty()).then_some((&definition.name, handed))
-        })
-        .collect()
+/// What the arguments written by path in a program hand its definitions.
+pub(crate) struct HandedPaths<'d> {
+    /// The paths each definition is handed, each ordered; a definition handed
+    /// none is not listed.
+    pub(crate) by_definition: HashMap<&'d DefinitionName, Vec<HandedPath>>,
+    /// Of every path written and each it continues as, those that may bring an
+    /// instance: an argument written for one, or its guard, may make one.
+    pub(crate) bringing: BTreeSet<HandedPath>,
+}
+
+impl<'d> HandedPaths<'d> {
+    /// Of the arguments written in the tables of `definitions`.
+    pub(crate) fn of(definitions: &HashMap<&'d DefinitionName, &'d Definition>) -> Self {
+        let candidates = candidates(definitions);
+        let by_definition = definitions
+            .values()
+            .filter_map(|definition| {
+                let handed: Vec<HandedPath> = candidates
+                    .keys()
+                    .filter(|path| resolves(definitions, definition, path))
+                    .cloned()
+                    .collect();
+                (!handed.is_empty()).then_some((&definition.name, handed))
+            })
+            .collect();
+        let bringing = candidates
+            .into_iter()
+            .filter_map(|(path, brings)| brings.then_some(path))
+            .collect();
+        Self {
+            by_definition,
+            bringing,
+        }
+    }
 }
 
 /// Every path written by path in `definitions`' tables, and each path it
-/// continues as below its first hop.
-fn candidates(definitions: &HashMap<&DefinitionName, &Definition>) -> BTreeSet<HandedPath> {
-    let mut found = BTreeSet::new();
+/// continues as below its first hop, with whether an argument written for it
+/// may make an instance, looking into the functions it calls.
+fn candidates(definitions: &HashMap<&DefinitionName, &Definition>) -> BTreeMap<HandedPath, bool> {
+    let mut found = BTreeMap::new();
     for definition in definitions.values() {
         walk(&definition.members, &mut Vec::new(), &mut |member, _| {
             for written in written_instances(member) {
-                for (path, _) in written_paths(written.path_arguments) {
-                    let mut next = Some(path);
+                for argument in written.path_arguments {
+                    let brings = argument_units(&argument.argument).any(|unit| {
+                        let unit = definition.units.get(unit);
+                        unit.may_make_instances_looking_into_functions()
+                    });
+                    let mut next = path_handed(argument);
                     while let Some(path) = next {
                         next = path.below();
-                        found.insert(path);
+                        *found.entry(path).or_default() |= brings;
                     }
                 }
             }

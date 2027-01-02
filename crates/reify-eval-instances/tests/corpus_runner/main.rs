@@ -76,6 +76,7 @@ mod solve_settings;
 mod solving;
 mod state_test_scenarios;
 mod two_places;
+mod undecided_presence_scenarios;
 mod unit_content_scenarios;
 mod v6_probe;
 mod validity;

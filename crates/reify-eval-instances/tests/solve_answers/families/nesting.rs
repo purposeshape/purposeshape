@@ -19,6 +19,13 @@
 //!   that is another unknown whose own solve answered 'no value fits' or
 //!   'not unique' is one the part's unknowns can affect": that candidate is
 //!   turned down.
+//! - "an objective in a sub that is there for an inner answer not unique"
+//!   and "... that is there at one outer value alone": 2.1 turns a candidate
+//!   down for a constraint that counts, and the sub holds none; and 2.2, "A
+//!   rank that cannot compare", for its term, which has no value there for a
+//!   cause the part can affect (#13325). The inner unknown is written `auto`
+//!   with its list, since an objective's sense is read from its holder's
+//!   problem, which is of undetermined presence in a level of its own.
 //! - "two levels of nesting": 2.4 over three owners.
 //! - "the outer unknown passed inside an expression": 2.2, "Used. ...
 //!   passed inside an expression such as `t = u * 2`", for a constraint.
@@ -36,6 +43,7 @@
 //!   judged only through the outer level.
 
 use crate::case::Case;
+use crate::definition::Sense::Maximize;
 use crate::design::Literal::{self, Int};
 
 const ZERO_TO_TWO: [Literal; 3] = [Int(0), Int(1), Int(2)];
@@ -80,6 +88,29 @@ pub fn what_the_inner_solve_answers() -> Vec<Case> {
         .unknown("Asm", "u", "Asm.u", &ZERO_TO_TWO)
         .unknown("Asm.a", "k", "Asm.a.k", &[Int(0), Int(1), Int(2)])
         .equality("Asm.a/constraint[0]"),
+        Case::new(
+            "an objective in a sub that is there for an inner answer not unique",
+            "Asm",
+            "structure def Goal { param t : Int   maximize t }\n\
+             structure def Inner { param p : Int   pub let k : Int = auto   \
+             where k > 0 { sub o : Goal { t = p } } }\n\
+             structure def Asm { let u : Int = {u}   sub a : Inner { p = u }   \
+             constraint u <= 1   {goal} }",
+        )
+        .unknown("Asm", "u", "Asm.u", &ZERO_TO_TWO)
+        .below("Asm.a.k", &ZERO_TO_TWO)
+        .goal("maximize u", &["u"], Maximize),
+        Case::new(
+            "an objective in a sub that is there at one outer value alone",
+            "Asm",
+            "structure def Down { param t : Int   minimize (1 - t * 2) * (t + 1) }\n\
+             structure def Inner { param p : Int   pub let k : Int = auto   \
+             constraint k >= 2 where p == 0   constraint k <= 2 where p == 0   \
+             where k > 0 { sub o : Down { t = p } } }\n\
+             structure def Asm { let u : Int = {u}   sub a : Inner { p = u } }",
+        )
+        .unknown("Asm", "u", "Asm.u", &ZERO_TO_TWO)
+        .below("Asm.a.k", &ZERO_TO_TWO),
     ]
 }
 

@@ -313,7 +313,7 @@ fn below(reach: &Reach, relation: &ProblemRelation) -> Vec<(Vec<PathStep>, Reach
         return relation
             .instances_below
             .iter()
-            .map(|steps| (steps.clone(), Reach::Whole))
+            .map(|below| (below.steps.clone(), Reach::Whole))
             .collect();
     };
     let reaches = relation

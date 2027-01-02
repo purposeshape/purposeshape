@@ -165,46 +165,42 @@ impl PartReach {
             PartReach::Whole => return terms.map(|(at, _)| at).collect(),
             PartReach::Moving { unknowns, inputs } => (unknowns, inputs),
         };
+        // The two halves of [`PartReach::uses_term`], the first asked of all
+        // the terms at once.
         let mut used = index.terms_affected_by(unknowns, inputs);
-        // A part that moves no input, as every one at the owner, uses no
-        // term through an answer. That is part of the answer, not only of
-        // its cost: asked for no input, `moves_an_answer` would still say
-        // yes for an unknown whose place the relation does not list.
-        if !inputs.is_empty() {
-            let through_an_answer = terms.filter(|(_, term)| {
-                Self::moves_an_answer(inputs, index.relation(), &term.affected_by)
-            });
-            used.extend(through_an_answer.map(|(at, _)| at));
-        }
+        let through_an_answer = terms
+            .filter(|(_, term)| self.moves_an_answer(index.relation(), &term.affected_by))
+            .map(|(at, _)| at);
+        used.extend(through_an_answer);
         used.into_iter().collect()
     }
 
-    /// Whether one of `inputs`, those a part moves, at least one, can affect
-    /// the answer of an unknown of the instance whose relation is `relation`
-    /// that `affectors` names: where the relation lists what can affect that
-    /// unknown's place, which follows it through its solve, it names such an
-    /// input; an unknown whose place it does not list counts, for where it
-    /// cannot tell, it counts.
-    fn moves_an_answer(
-        inputs: &[Input],
-        relation: &ProblemRelation,
-        affectors: &Affectors,
-    ) -> bool {
-        debug_assert!(!inputs.is_empty(), "a part that moves no input moves none");
+    /// Whether the part uses a term `affectors` can affect, of an objective
+    /// the instance whose relation is `relation` holds, or writes in the
+    /// braces of an instance below: the one rule [`PartReach::uses`] is of.
+    pub(crate) fn uses_term(&self, relation: &ProblemRelation, affectors: &Affectors) -> bool {
+        self.meets(affectors) || self.moves_an_answer(relation, affectors)
+    }
+
+    /// Whether an input the part moves can affect the answer of an unknown of
+    /// the instance whose relation is `relation` that `affectors` names:
+    /// where the relation lists what can affect that unknown's place, which
+    /// follows it through its solve, it names such an input; an unknown whose
+    /// place it does not list counts, for where it cannot tell, it counts. A
+    /// part that moves no input, as every one at the owner, moves no answer,
+    /// an unlisted place's included; nor does [`PartReach::Whole`] name one,
+    /// which meets every affector already.
+    fn moves_an_answer(&self, relation: &ProblemRelation, affectors: &Affectors) -> bool {
+        let (_, inputs) = self.moved();
+        if inputs.is_empty() {
+            return false;
+        }
         affectors.unknowns.iter().any(|unknown| {
             let place = held(unknown.steps())
                 .filter(|(holder, _)| holder.is_empty())
                 .and_then(|(_, place)| relation.place(&place));
             place.is_none_or(|affected| affected.inputs.iter().any(|input| holds(inputs, input)))
         })
-    }
-
-    /// Whether the part reads `objective`, of the instance whose relation
-    /// lists it, directly: every objective for [`PartReach::Whole`];
-    /// otherwise where its `reads_directly` names an unknown or an input the
-    /// part moves (specification 1, "Reads directly").
-    pub(crate) fn reads_directly(&self, objective: &ObjectiveRelation) -> bool {
-        self.meets(&objective.reads_directly)
     }
 
     /// Each instance one level below the instance whose relation is
@@ -400,9 +396,17 @@ impl DirectReach {
     /// The unknowns that read `objective`, of the instance whose relation
     /// lists it, directly, in the part's order.
     pub(crate) fn read_directly_by(&self, objective: &ObjectiveRelation) -> Vec<UnknownName> {
+        self.reading(&objective.reads_directly)
+    }
+
+    /// The unknowns that read directly an objective whose own direct reads, at
+    /// the instance, are `read` (specification 1, "Reads directly"), in the
+    /// part's order: each that reaches one of them directly, and each that
+    /// reaches the instance whole.
+    pub(crate) fn reading(&self, read: &Affectors) -> Vec<UnknownName> {
         self.each
             .iter()
-            .filter(|(_, reach)| reach.reads_directly(objective))
+            .filter(|(_, reach)| reach.meets(read))
             .map(|(unknown, _)| unknown.clone())
             .collect()
     }
@@ -452,7 +456,7 @@ fn every_below_whole(relation: &ProblemRelation) -> ReachedBelow {
     relation
         .instances_below
         .iter()
-        .map(|steps| (steps.clone(), PartReach::Whole))
+        .map(|below| (below.steps.clone(), PartReach::Whole))
         .collect()
 }
 
