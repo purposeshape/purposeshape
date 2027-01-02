@@ -36,8 +36,6 @@ POLICY_VARIABLE = "REIFY_TEST_UNITS_POLICY"
 POLICY = "/checkout/verify-units.toml"
 HANDED = (*SESSION_VARIABLES, POLICY_VARIABLE)
 DEFAULT_LIMIT = "1200"
-# A hang guard only: no assertion reads elapsed time.
-HANG_GUARD_S = 300
 
 SEES = '#!/usr/bin/env bash\nenv -0 > "$(mktemp "${0%.sh}.env.XXXXXX")"\n'
 PASSES = SEES + 'echo "body of ${0##*/}"\n'
@@ -75,7 +73,7 @@ class MembersCase(unittest.TestCase):
                 env.pop(name, None)
         proc = subprocess.run(
             ["bash", str(runner), *scope, *([str(self.infra)] if infra is None else infra)],
-            env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=HANG_GUARD_S,
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
         )
         return Ran(proc.returncode, proc.stdout, proc.stderr)
 

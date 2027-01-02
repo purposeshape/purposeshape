@@ -1657,6 +1657,7 @@ class TestInfraScriptsRunThroughTheRunner(MergePlan):
         with self.assertRaises(ValueError):
             Step(StepKind.TOOL, Phase.INFRA_STATIC, check, None, None)
 
+
 class TestMeshWorkerPrebuild(unittest.TestCase):
     """The worker the tests spawn is built, with its faults, before the test region's first pass,
     unless the caller already names one."""

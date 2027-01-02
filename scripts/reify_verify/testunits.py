@@ -35,10 +35,10 @@ from those counts: counts_by_step gives the ledger those of each step that
 was handed the session: of its Rust pass, or of the infra scripts it starts,
 so two leaf loops that start one script both count it. left_out_tests gives
 the attestation the tests of the programs each pass went without, which
-nextest's own report cannot hold. Until a close has ended, after one that failed, and when its report
-cannot be counted or names other programs as left out than open vouched for,
-both answer Uncounted, with the reason; a program built after all is none of
-them.
+nextest's own report cannot hold. Until a close has ended, after one that
+failed, and when its report cannot be counted or names other programs as left
+out than open vouched for, both answer Uncounted, with the reason; a program
+built after all is none of them.
 
 No call can fail the run (A8 R1): a call that fails, is late or answers what
 this module does not know prints one line, and everything is built and run.
