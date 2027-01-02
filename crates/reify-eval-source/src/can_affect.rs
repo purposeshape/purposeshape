@@ -607,4 +607,7 @@ fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
 }
 
 #[cfg(test)]
+mod forall_tests;
+
+#[cfg(test)]
 mod tests;

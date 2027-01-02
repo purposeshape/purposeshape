@@ -1,6 +1,7 @@
+use std::collections::HashSet;
 use std::str::FromStr;
 
-use reify_core::{InstancePath, PathElement, PathName, PathStep};
+use reify_core::{InstancePath, PathElement, PathKey, PathName, PathStep};
 use reify_eval_core::Ref;
 use reify_eval_source::MemberKind;
 use reify_ir::Value;
@@ -851,6 +852,30 @@ fn the_part_walk_reads_no_constraint_the_part_cannot_affect() {
                     .iter()
                     .all(|at| *at == [PathStep::Constraint(own)]),
             "{unknown}'s trials read its own constraint alone: {constraints:?}"
+        );
+    }
+}
+
+/// Of a block over a keyed collection, the walk of a part reads the verdict
+/// on each entry the part can affect, and on every one where the block's body
+/// reads what the part can affect.
+#[test]
+fn the_part_walk_reads_a_block_s_verdicts_on_the_entries_the_part_can_affect() {
+    for (given, bound, on) in [("u", "7mm", &["a"][..]), ("5mm", "u", &["a", "b"])] {
+        let read = read_by_part(&format!(
+            "structure def Leaf {{ param t : Length = 1mm }}\nstructure def Asm {{ param u : \
+             Length = auto   sub xs : Keyed<Leaf> {{ \"a\" => {{ t = {given} }}   \"b\" => {{ t = \
+             9mm }} }}   forall e in self.xs: constraint e.t <= {bound} }}\n"
+        ));
+        let read: HashSet<Vec<PathStep>> = read_for(&read, "u").into_iter().collect();
+        let expected = on.iter().map(|key| {
+            let entry = PathElement::Key(PathKey::new(*key));
+            vec![PathStep::Constraint(0), PathStep::Element(entry)]
+        });
+        assert_eq!(
+            read,
+            expected.collect(),
+            "`a` is given {given}, bound by {bound}"
         );
     }
 }

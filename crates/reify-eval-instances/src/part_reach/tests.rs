@@ -192,7 +192,7 @@ fn one_entry_s_verdict_counts_without_the_others() {
         let [whole, on_a, on_b] = [vec![block.clone()], on(&block, "a"), on(&block, "b")]
             .map(ConstraintName::below_owner);
         let part = PartReach::of_part(&[unknown("u")]);
-        assert_eq!(part.counting(&relation), [on_a.clone()]);
+        assert_eq!(part.counting(&relation), std::slice::from_ref(&on_a));
         let counted = part.counted(&relation);
         assert!(counted.any_of(&whole), "something of {block:?} counts");
         assert!(counted.verdict(&on_a) && !counted.verdict(&on_b));

@@ -801,7 +801,7 @@ pub(crate) fn below_instance<'a>(steps: impl IntoIterator<Item = &'a Step>) -> R
 
 #[cfg(test)]
 mod tests {
-    use reify_core::{PathName, PathStep};
+    use reify_core::{PathElement, PathKey, PathName, PathStep};
     use reify_eval_core::{Ref, Step};
 
     use std::sync::Arc;
@@ -1086,6 +1086,79 @@ mod tests {
         );
     }
 
+    /// A leaf with one length, which the entries of a keyed collection are.
+    const LEAF: &str = "structure def Leaf { param t : Length = 1mm }\n";
+
+    /// A block over a keyed collection counts verdict by verdict, and a group
+    /// is given an argument by the verdict: one that only an entry its
+    /// unknowns do not reach is given is not given to it.
+    #[test]
+    fn a_group_is_not_given_an_argument_only_another_entry_reads() {
+        let definitions = compiled(&format!(
+            "{LEAF}structure def Mid {{ param p : Length = 1mm   param q : Length = 1mm   \
+             let x : Length = auto   \
+             sub ys : Keyed<Leaf> {{ \"a\" => {{ t = x }}   \"b\" => {{ t = p }} }}   \
+             forall e in self.ys: constraint e.t <= q }}\n\
+             structure def Top {{ sub m : Mid {{ p = 5mm   q = 7mm }} }}\n"
+        ));
+        let own = written_problem(&definitions, "Mid", "Top", "m");
+        let x = [unknown_named(&own, "x")];
+        assert_eq!(own.inputs_given_to(&x), [Input::Parameter(name("q"))]);
+    }
+
+    /// What a block in the braces reads of their writer is given by the block:
+    /// to each group a verdict of it counts for, and to no other where one
+    /// does, though a verdict of it counts for no unknown. By the verdict, that
+    /// one would give `o.t`, which `z`'s own answer decides, to `z`'s solve.
+    #[test]
+    fn a_read_of_the_writer_is_given_to_the_groups_a_verdict_of_its_block_counts_for() {
+        let definitions = compiled(&format!(
+            "{LEAF}structure def Mid {{ let x : Length = auto   let z : Length = auto   \
+             constraint x >= 5mm   constraint z <= 8mm   \
+             sub ys : Keyed<Leaf> {{ \"a\" => {{ t = x }}   \"b\" => {{ t = 5mm }} }} }}\n\
+             structure def Top {{ sub m : Mid {{ forall e in ys: constraint e.t <= self.o.t }}   \
+             sub o : Leaf {{ t = self.m.z }} }}\n"
+        ));
+        let own = written_problem(&definitions, "Mid", "Top", "m");
+        let given_at = |member: &str| -> Vec<Ref> {
+            let group = [unknown_named(&own, member)];
+            given_reads(&own, own.inputs_given_to(&group))
+                .into_iter()
+                .map(|read| read.at)
+                .collect()
+        };
+        let o_t = [PathStep::Member(name("o")), PathStep::Member(name("t"))];
+        assert_eq!(given_at("x"), [cell_at_writer(&o_t)]);
+        assert_eq!(given_at("z"), Vec::<Ref>::new());
+    }
+
+    /// What a solve blocked by such a read names is each verdict of the block
+    /// that reads it and counts for the solve's group, or for no unknown: not
+    /// one that counts for another group alone.
+    #[test]
+    fn a_read_of_the_writer_that_fails_names_each_verdict_that_is_the_group_s() {
+        let definitions = compiled(&format!(
+            "{LEAF}structure def Two {{ let x : Length = auto   let z : Length = auto   \
+             constraint x >= 5mm   constraint z >= 5mm   \
+             sub ys : Keyed<Leaf> {{ \"a\" => {{ t = x }}   \"b\" => {{ t = z }}   \
+             \"c\" => {{ t = 5mm }} }} }}\n\
+             structure def Top {{ param s : Length = 7mm   \
+             sub m : Two {{ forall e in ys: constraint e.t <= self.s }} }}\n"
+        ));
+        let own = written_problem(&definitions, "Two", "Top", "m");
+        let read = Input::Writer(WriterRead::own(name("s")));
+        let on = |key: &str| {
+            ConstraintName::below_owner(vec![
+                step_map::braces_constraint(0),
+                step_map::element(&PathElement::Key(PathKey::new(key))),
+            ])
+        };
+        for (member, keys) in [("x", ["a", "c"]), ("z", ["b", "c"])] {
+            let group = [unknown_named(&own, member)];
+            assert_eq!(own.lines_reading(&read, &group), keys.map(on), "`{member}`");
+        }
+    }
+
     /// A name of the braces' writer that a braces constraint counting for
     /// no unknown of the problem reads is given to every group: whether an
     /// unknown reaches it through the writer's own cells is the writer's,
@@ -1194,6 +1267,34 @@ mod tests {
         let tied = root_problem(&model("b > 10mm"), "S");
         let group = [unknown_named(&tied, "a"), unknown_named(&tied, "b")];
         assert!(tied.links_read_before_trial(&group).is_empty());
+    }
+
+    /// A block over a keyed collection under a guard no unknown can affect is
+    /// one link read first, under its own name, where a verdict of it counts
+    /// for the group, however many do; and none for a group no verdict of it
+    /// counts for.
+    #[test]
+    fn a_guarded_block_is_read_once_before_the_first_trial_where_a_verdict_of_it_counts() {
+        let own = root_problem(
+            &format!(
+                "{LEAF}structure def S {{ param link : Bool = false   let a : Length = auto   \
+                 let b : Length = auto   let c : Length = auto   constraint c >= 1mm   \
+                 sub xs : Keyed<Leaf> {{ \"a\" => {{ t = a }}   \"b\" => {{ t = b }} }}   \
+                 where link {{ forall e in self.xs: constraint e.t <= 7mm }} }}\n"
+            ),
+            "S",
+        );
+        let [a, b, c] = ["a", "b", "c"].map(|member| unknown_named(&own, member));
+        let read = |group: &[UnknownName]| -> Vec<ConstraintName> {
+            own.links_read_before_trial(group)
+                .into_iter()
+                .map(|link| link.constraint)
+                .collect()
+        };
+        let block = ConstraintName::below_owner(vec![step_map::constraint(1)]);
+        assert_eq!(read(std::slice::from_ref(&a)), std::slice::from_ref(&block));
+        assert_eq!(read(&[a, b]), [block]);
+        assert_eq!(read(&[c]), []);
     }
 
     /// Finding the links a group of M joined unknowns reads first costs what

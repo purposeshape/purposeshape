@@ -89,6 +89,29 @@ fn a_constraint_that_counts_for_two_unknowns_groups_them() {
     assert_eq!(groups_of(source, "Tie"), [vec![member("a"), member("b")]]);
 }
 
+/// A forall block over a keyed collection ties nothing of itself: its verdict
+/// on an entry counts for what that entry is given, so two unknowns given to
+/// two entries are two groups, as where the two constraints are written
+/// apart. What the body reads beside the element every verdict reads, and it
+/// joins them all.
+#[test]
+fn a_block_over_keyed_entries_groups_only_what_one_verdict_reads_together() {
+    let source = |bound: &str| {
+        format!(
+            "structure def Leaf {{ param t : Length = 1mm }}\n\
+             structure def Top {{ let a : Length = auto   let b : Length = auto   \
+             let c : Length = auto   sub xs : Keyed<Leaf> {{ \"a\" => {{ t = a }}   \
+             \"b\" => {{ t = b }} }}   forall e in self.xs: constraint e.t <= {bound} }}\n"
+        )
+    };
+    let [a, b, c] = ["a", "b", "c"].map(member);
+    assert_eq!(
+        groups_of(&source("7mm"), "Top"),
+        [vec![a.clone()], vec![b.clone()], vec![c.clone()]]
+    );
+    assert_eq!(groups_of(&source("c"), "Top"), [vec![a, b, c]]);
+}
+
 /// Two owner unknowns written into one child whose inner constraint reads
 /// both inputs fall in one group, one level down and two (through the
 /// child's tie class of its inputs); written into two inputs no link reads
