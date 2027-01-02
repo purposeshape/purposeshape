@@ -5876,47 +5876,73 @@ mod tests {
     }
 
     /// BT13: on each of two successive refinements the patch weights sum to
-    /// 1, the assembled nodal forces sum to the force vector, and the
+    /// 1, each patch node carries the force times its weight and no other node
+    /// carries anything, the nodal forces sum to the force vector, and the
     /// weighted centroid stays within `radius + h` of `at` (`h` the mesh's
     /// longest tet edge).
+    ///
+    /// The interior nodes of this uniform grid all have one nodal volume, so
+    /// only the patch on the top face tells the C3 weights from equal shares.
     #[test]
     fn a_point_force_keeps_its_resultant_and_line_of_action_under_refinement() {
         let [l, w, h] = POINT_FORCE_BOX;
-        let (at, radius) = ([0.023, 0.011, 0.0047], 0.003);
+        let radius = 0.003;
         let force = [3.0, -5.0, -75.0];
-        let boundary = point_forced(at, force, radius);
-        for counts in [(24, 12, 6), (48, 24, 12)] {
-            let mesh = synthetic_cantilever_mesh(l, w, h, counts);
-            let (coords, tets) = (&mesh.coords, &mesh.tet_connectivity);
+        let interior = ([0.023, 0.011, 0.0047], false);
+        let on_the_top_face = ([0.023, 0.011, h], true);
+        for (at, unequal_volumes) in [interior, on_the_top_face] {
+            let boundary = point_forced(at, force, radius);
+            for counts in [(24, 12, 6), (48, 24, 12)] {
+                let scene = format!("{at:?} on {counts:?}");
+                let mesh = synthetic_cantilever_mesh(l, w, h, counts);
+                let (coords, tets) = (&mesh.coords, &mesh.tet_connectivity);
 
-            let patch = node_patch::patch_nodes(&boundary.point_forces[0].target, coords);
-            assert!(patch.len() > 1, "{counts:?}: the patch holds several nodes");
-            let weights = node_patch::patch_weights(coords, tets, &patch);
-            let total: f64 = weights.iter().map(|(_, weight)| weight).sum();
-            assert!((total - 1.0).abs() < 1e-12, "{counts:?}: Σw = {total}");
+                let patch = node_patch::patch_nodes(&boundary.point_forces[0].target, coords);
+                assert!(patch.len() > 1, "{scene}: the patch holds several nodes");
+                let weights = node_patch::patch_weights(coords, tets, &patch);
+                let total: f64 = weights.iter().map(|(_, weight)| weight).sum();
+                assert!((total - 1.0).abs() < 1e-12, "{scene}: Σw = {total}");
+                let shares = weights.iter().map(|&(_, weight)| weight);
+                let least = shares.clone().fold(f64::INFINITY, f64::min);
+                let most = shares.fold(0.0, f64::max);
+                assert_eq!(
+                    most > 1.5 * least,
+                    unequal_volumes,
+                    "{scene}: premise: the weights span {least} to {most}"
+                );
 
-            let mut f = vec![0.0; 3 * coords.len()];
-            boundary.assemble_point_forces(&mut f, coords, tets);
-            for (axis, component) in force.iter().enumerate() {
-                let sum: f64 = f.iter().skip(axis).step_by(3).sum();
+                let mut f = vec![0.0; 3 * coords.len()];
+                boundary.assemble_point_forces(&mut f, coords, tets);
+                for (node, nodal_force) in f.chunks_exact(3).enumerate() {
+                    let in_patch = weights.iter().find(|(loaded, _)| *loaded == node);
+                    let weight = in_patch.map_or(0.0, |&(_, weight)| weight);
+                    assert_eq!(
+                        nodal_force,
+                        force.map(|component| component * weight),
+                        "{scene}: node {node} carries {weight} of the force"
+                    );
+                }
+                for (axis, component) in force.iter().enumerate() {
+                    let sum: f64 = f.iter().skip(axis).step_by(3).sum();
+                    assert!(
+                        (sum - component).abs() <= 1e-12 * component.abs(),
+                        "{scene}: the axis-{axis} resultant is {sum}, expected {component}"
+                    );
+                }
+
+                let centroid: [f64; 3] = std::array::from_fn(|k| {
+                    weights
+                        .iter()
+                        .map(|&(node, weight)| weight * coords[node][k])
+                        .sum()
+                });
+                let offset = node_patch::distance2(&centroid, &at).sqrt();
+                let longest_edge = node_patch::max_tet_edge_length(coords, tets);
                 assert!(
-                    (sum - component).abs() <= 1e-12 * component.abs(),
-                    "{counts:?}: the axis-{axis} resultant is {sum}, expected {component}"
+                    offset <= radius + longest_edge,
+                    "{scene}: the centroid {centroid:?} is {offset} m from {at:?}"
                 );
             }
-
-            let centroid: [f64; 3] = std::array::from_fn(|k| {
-                weights
-                    .iter()
-                    .map(|&(node, weight)| weight * coords[node][k])
-                    .sum()
-            });
-            let offset = node_patch::distance2(&centroid, &at).sqrt();
-            let longest_edge = node_patch::max_tet_edge_length(coords, tets);
-            assert!(
-                offset <= radius + longest_edge,
-                "{counts:?}: the centroid {centroid:?} is {offset} m from {at:?}"
-            );
         }
     }
 
