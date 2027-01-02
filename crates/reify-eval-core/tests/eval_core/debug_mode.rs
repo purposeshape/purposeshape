@@ -1028,10 +1028,10 @@ fn told_of_a_child_declared_otherwise<const CLAIMS: bool>() -> Vec<(Path, Rederi
 #[test]
 fn a_child_settled_as_another_run_of_its_declarer_declared_it_is_told_as_a_disagreement() {
     let told = told_of_a_child_declared_otherwise::<true>();
-    let [(path, _)] = &told[..] else {
-        panic!("one disagreement, not {told:?}");
+    let [(path, Rederived::ChildDeclaredOtherwise { step })] = &told[..] else {
+        panic!("one disagreement, over a child declared otherwise, not {told:?}");
     };
-    assert_eq!(*path, toy::at("root"));
+    assert_eq!((path, step), (&toy::at("root"), &Step::named("c")));
 }
 
 /// Contract 7.1: a run that claims no determinism may declare its child

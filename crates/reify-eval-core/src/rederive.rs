@@ -7,6 +7,9 @@
 //! step stored on the chain is followed with the outside engine this
 //! core's resource of that type states (contract 5.1), as a lookup follows
 //! it; where this core states none for it, the chain reaches no result.
+//! Where that result is claimed deterministic, each child the chain
+//! declared is to be declared so in the snapshot too, since what it read
+//! of the child is the snapshot's answer there (contract 7.1).
 //! Facts about paths that are never stored, and answers a view-opener's
 //! records give, get no verdict.
 
@@ -14,7 +17,7 @@ use std::sync::Arc;
 
 use crate::content::Content;
 use crate::declaration::Declaration;
-use crate::declared_children::DeclaredChildren;
+use crate::declared_children::{ChildDeclarations, DeclaredChildren};
 use crate::engine::Engines;
 use crate::entry::Entry;
 use crate::event::Rederived;
@@ -24,9 +27,11 @@ use crate::key::{Key, Next};
 use crate::kinds::Kinds;
 use crate::limit_check;
 use crate::outcome::{Erased, Outcome};
-use crate::path_table::PathTable;
+use crate::path_table::{PathId, PathTable};
+use crate::produced::Claim;
 use crate::resolve::{DeclaredBelow, declared_below, root_declaration};
 use crate::serve;
+use crate::step::Step;
 use crate::store::{Store, Stored};
 
 /// What re-deriving an answer found.
@@ -105,8 +110,9 @@ fn declared(
 
 /// Follows the store `through` gives from the recipe of the node at
 /// `key`, declared `declaration`, to the result filed at the chain's end,
-/// and compares it, after the children setting, with `entry`. A section
-/// step moves on with the engine `through` gives for its resource; with
+/// and compares it, after the children setting, with `entry`, and each
+/// child the chain declared, where the result is claimed deterministic,
+/// with what the index has it declared as. A section step moves on with the engine `through` gives for its resource; with
 /// none, the chain reaches no result.
 fn follow(
     key: NodeKey,
@@ -127,9 +133,15 @@ fn follow(
             None => return Verdict::Disagrees(Rederived::NothingFiled),
             Some(Stored::RestedOn(_)) => return Verdict::Unchecked,
             Some(Stored::Result(result)) => {
+                let children = children.into_record();
+                if result.claim == Claim::Deterministic
+                    && let Some(step) = declared_otherwise(key.path, &children, index, paths)
+                {
+                    return Verdict::Disagrees(Rederived::ChildDeclaredOtherwise { step });
+                }
                 let found = Entry {
                     declaration: Some(declaration),
-                    children_declared: children.into_record(),
+                    children_declared: children,
                     claim: Some(result.claim),
                     asked_last_time: result.asked_last_time,
                     ..Entry::settled(result.outcome.clone(), result.content, entry.dependence)
@@ -169,6 +181,23 @@ fn follow(
         answers.record_children(&mut children);
         at = at.then(answers.wanted(), answers.contents());
     }
+}
+
+/// The first step at which the run or lookup that first declared a child of
+/// the node at `path` in `index` declared it otherwise than `children` has
+/// it. A child no run has declared there is passed by.
+fn declared_otherwise(
+    path: PathId,
+    children: &ChildDeclarations,
+    index: &Index,
+    paths: &mut PathTable,
+) -> Option<Step> {
+    let mut declared = children.iter();
+    let otherwise = declared.find(|(step, declaration)| {
+        let first = index.declared_by_run(paths.child(path, step));
+        first.is_some_and(|first| *first.declaration != **declaration)
+    });
+    otherwise.map(|(step, _)| step.clone())
 }
 
 /// Whether `entry` agrees with the answer re-derived, `outcome` of
