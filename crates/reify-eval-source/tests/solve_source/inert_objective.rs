@@ -241,6 +241,85 @@ fn an_instance_an_unknown_decides_the_presence_of_spares_it() {
     assert_eq!(constant.len(), 1, "{constant:#?}");
 }
 
+/// Whatever makes an instance, it is there by every guard over the text that
+/// makes it and by what its writer's instance is there by; made in an
+/// argument, also by what the instance given the argument is there by. Each
+/// shape is judged under a guard over an unknown, which spares the objective,
+/// and under one over a constant, which does not.
+#[test]
+fn an_unknown_over_the_text_that_makes_an_instance_spares_it() {
+    let parts = format!(
+        "{INERT}occurrence def Signal {{}}\n\
+         structure def Ends {{ port c : out Signal {{}}\n port d : in Signal {{}} }}\n\
+         fn made() -> Inert {{ Inert() }}\n\
+         structure def Holder {{ param mount : Inert }}\n\
+         structure def Mid {{ let i = Inert() }}\n\
+         structure def Deep {{ param on : Bool = true   sub h : Holder where self.on }}\n\
+         structure def Def {{ param mount : Inert = Inert() }}\n"
+    );
+    let found = |line: &str| {
+        errors(&format!(
+            "{parts}structure def Top {{ {OWN}   param k : Length = 3mm\n\
+             port a : out Signal {{}}\n port b : in Signal {{}}\n\
+             {line} }}"
+        ))
+    };
+    let guarded = [
+        // A `let`.
+        "let i = Inert() where GUARD",
+        "where GUARD { let i = Inert() }",
+        "let i = made() where GUARD",
+        // In an instance that is there by the guard.
+        "sub m : Mid where GUARD",
+        "let m = Mid() where GUARD",
+        "sub d : Def where GUARD",
+        "let h = Holder(mount: Inert()) where GUARD",
+        "where GUARD { sub ms : Keyed<Mid> { \"k\" => {} } }",
+        // In a sub's braces.
+        "sub e : Ends where GUARD { let i = Inert() }",
+        "sub e : Ends { let i = Inert() where GUARD }",
+        // In an argument, by name and by path.
+        "sub h : Holder where GUARD { mount = Inert() }",
+        "sub h = Holder(mount: Inert()) where GUARD",
+        "sub h : Holder { mount = Inert() where GUARD }",
+        "sub hs : Keyed<Holder> { \"k\" => { mount = Inert() where GUARD } }",
+        "sub p : Deep { h.mount = Inert() where GUARD }",
+        "sub p : Deep { on = GUARD   h.mount = Inert() }",
+        // A connector.
+        "where GUARD { connect a -> b : Inert {} }",
+        "sub e : Ends where GUARD { connect c -> d : Inert {} }",
+        "sub e : Ends { where GUARD { connect c -> d : Inert {} } }",
+    ];
+    let by_guard = guarded.map(|shape| {
+        let under = |guard: &str| shape.replace("GUARD", guard);
+        (under("self.u > 2mm"), under("self.k > 2mm"))
+    });
+    // A list, by its count.
+    let listed = |n: &str| {
+        format!("param n : Int = {n}   sub ms : List<Mid>   constraint self.ms.count == n")
+    };
+    let shapes = by_guard.into_iter().chain([(listed("auto"), listed("2"))]);
+    let mut wrong = Vec::new();
+    for (unknown, constant) in shapes {
+        let spared = found(&unknown);
+        if !spared.is_empty() {
+            wrong.push((unknown, spared));
+        }
+        let raised = found(&constant);
+        if !matches!(&raised[..], [error] if error.code == Some(DiagnosticCode::ObjectiveInert)) {
+            wrong.push((constant, raised));
+        }
+    }
+    let wrong: Vec<_> = wrong
+        .iter()
+        .map(|(line, errors)| {
+            let errors: Vec<_> = errors.iter().map(|error| &error.message).collect();
+            (line, errors)
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A constructor call written in another argument, and one a function's body
 /// makes, are uses.
 #[test]
