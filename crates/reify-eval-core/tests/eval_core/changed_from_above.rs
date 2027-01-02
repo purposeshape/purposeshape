@@ -12,7 +12,7 @@ use std::slice;
 
 use reify_eval_core::{Binding, Budget, Declaration, Input, InputKey, Kind, Path, Ref, Step, Turn};
 
-use crate::toy::{self, Calls, Cell, Got, Scope, Watch, Work};
+use crate::toy::{self, Calls, Cell, Got, Scope, Shape, Watch, Work};
 
 type Inputs = Vec<(InputKey, Input)>;
 
@@ -318,6 +318,34 @@ fn top_over_a_caller(
     members.with(inputs)
 }
 
+/// One core answers top on `inputs`, whose gate is let through; then `edit`
+/// is made, and f, which nothing asked for before, is demanded beside top:
+/// the box is made again for f, and its section held until the walk has
+/// gone as far as it can. Let through, top answers as a fresh core does.
+fn assert_settled_beside_a_held_box(inputs: &Inputs, edit: &[(InputKey, Input)]) {
+    let [top, f] = ["top", "f"].map(member);
+
+    let watch = Watch::default();
+    let (mut core, keeper) = toy::gated(toy::with_every_kind(), &watch);
+    let before = core.snapshot(inputs.clone());
+    let first = core.evaluate(&before, toy::demand([&top]), Budget::unlimited());
+    toy::run_through_gate(&mut core, &keeper);
+    core.take_events();
+
+    let after = toy::edited(&before, edit.to_vec());
+    let second = core.evaluate(&after, toy::demand([&f, &top]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "the box, for f");
+    toy::run_through_gate(&mut core, &keeper);
+    let told = toy::told_i64(&core.take_events(), &second, slice::from_ref(&top));
+    for request in [first, second] {
+        core.end(request);
+    }
+
+    let edited = toy::with_changed(inputs, edit);
+    let (fresh, _) = toy::fresh_on_kernel(toy::with_every_kind(), edited, &[top]);
+    assert_eq!(told, fresh);
+}
+
 /// Contract 4.4: an entry that reads what is being worked on may yet change,
 /// though nothing has made it dirty. The caller reads m, a measure of box.
 /// One edit changes the box's side, and v, which the caller's child reads;
@@ -335,28 +363,39 @@ fn a_child_is_not_settled_while_what_its_declarer_read_rests_on_a_node_being_ans
     }
     let named = [toy::named("side", 2_i64), toy::named("v", 0_i64)];
     let inputs = top_over_a_caller(members, toy::sibling(&["m"]), 5, named);
-    let [top, f] = ["top", "f"].map(member);
-
-    let watch = Watch::default();
-    let (mut core, keeper) = toy::gated(toy::with_every_kind(), &watch);
-    let before = core.snapshot(inputs.clone());
-    let first = core.evaluate(&before, toy::demand([&top]), Budget::unlimited());
-    toy::run_through_gate(&mut core, &keeper);
-    core.take_events();
-
     let edit = [toy::named("side", 3_i64), toy::named("v", 1_i64)];
-    let after = toy::edited(&before, edit.clone());
-    let second = core.evaluate(&after, toy::demand([&f, &top]), Budget::unlimited());
-    assert_eq!(core.turn(), Turn::SectionsRunning(1), "the box, for f");
-    toy::run_through_gate(&mut core, &keeper);
-    let told = toy::told_i64(&core.take_events(), &second, slice::from_ref(&top));
-    for request in [first, second] {
-        core.end(request);
-    }
+    assert_settled_beside_a_held_box(&inputs, &edit);
+}
 
-    let edited = toy::with_changed(&inputs, &edit);
-    let (fresh, _) = toy::fresh_on_kernel(toy::with_every_kind(), edited, &[top]);
-    assert_eq!(told, fresh);
+/// Contract 4.4, 7.1: a run being worked on may yet declare its child
+/// otherwise, though nothing is dirty any more. The maker sums a measure of
+/// a box, whose side stands two cells above its input, and declares its
+/// child as that sum; the caller reads the child, and top reads both calls,
+/// so the maker is inherited with its child. One edit changes the side and
+/// v, which the caller's child reads; and f, a reader of the maker that
+/// nothing asked for before, is demanded beside top, so the maker is
+/// answered again for f, and waits on the box's section while the walk
+/// decides on the caller's child. The maker's child reads nothing else, so
+/// it lies below all of them, clean, and is not as it was.
+#[test]
+fn a_child_is_not_settled_while_a_run_above_what_its_declarer_read_is_being_answered_again() {
+    let mut members = Members::default();
+    let side = members.chain("s", 2, toy::input("side"));
+    members.add("box", Declaration::new(Shape::ID).bind("side", side));
+    members.add("m", toy::measure(toy::sibling(&["box"])));
+    let maker = toy::call([toy::sibling(&["m"])], toy::input("made"));
+    members.add("maker", maker);
+    members.add("f", toy::cell_over([toy::sibling(&["maker"])]));
+    members.caller_over(Binding::Declarer(child_of("maker")), 5);
+    let both = ["caller", "maker"].map(|call| toy::sibling(&[call]));
+    members.add("top", toy::cell_over(both));
+    let inputs = members.with([
+        made_child(0),
+        toy::named("side", 2_i64),
+        toy::named("v", 0_i64),
+    ]);
+    let edit = [toy::named("side", 3_i64), toy::named("v", 1_i64)];
+    assert_settled_beside_a_held_box(&inputs, &edit);
 }
 
 /// Contract 4.4, third bullet: the inputs an unfinished walk had still to
