@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-use reify_core::{InstancePath, Severity};
-use reify_eval_source::{Claim, Definition};
+use reify_core::{Diagnostic, DiagnosticCode, InstancePath, Severity};
+use reify_eval_source::{Claim, Definition, SourceOutput};
 
 use crate::common::{accepted, entry_definition};
 
@@ -16,15 +16,28 @@ const LEAF: &str = "structure def Leaf { param t : Length = auto   param w : Len
     constraint t >= 3mm   constraint w >= 3mm }\n\
     structure def Mid { sub leaf : Leaf }\n";
 
-/// What `definition` of `source` records, each constraint as its path and
-/// each unknown as its path, the definition deciding it, and its line, or
-/// why it has none in parentheses.
-fn recorded(source: &str, definition: &str) -> Vec<(String, Vec<String>)> {
+/// A constraint's path, and for each unknown it reads the text
+/// [`recorded_in`] gives.
+type Recorded = (String, Vec<String>);
+
+/// What `definition` of `source`, which compiles, records.
+fn recorded(source: &str, definition: &str) -> Vec<Recorded> {
     let output = accepted(Path::new("decided_below.ri"), source);
-    let errors = output.diagnostics.iter();
-    let errors: Vec<_> = errors.filter(|d| d.severity == Severity::Error).collect();
+    let errors = errors(&output);
     assert!(errors.is_empty(), "{errors:#?}\n{source}");
     assert!(output.warnings.is_empty(), "{:#?}", output.warnings);
+    recorded_in(&output, definition)
+}
+
+fn errors(output: &SourceOutput) -> Vec<&Diagnostic> {
+    let all = output.diagnostics.iter();
+    all.filter(|d| d.severity == Severity::Error).collect()
+}
+
+/// What `definition` of `output` records, each constraint as its path and
+/// each unknown as its path, the definition deciding it, and its line, or
+/// why it has none in parentheses.
+fn recorded_in(output: &SourceOutput, definition: &str) -> Vec<Recorded> {
     let name = entry_definition(definition);
     let found: &Definition = output.definitions.get(&name).expect("it is defined");
     let text = |steps: &[_]| {
@@ -51,15 +64,15 @@ fn recorded(source: &str, definition: &str) -> Vec<(String, Vec<String>)> {
 /// `Asm`, of `source`'s definitions and its own `body`, records `expected`.
 fn assert_recorded(source: &str, body: &str, expected: &[(&str, &[&str])]) {
     let source = format!("{source}structure def Asm {{ {body} }}\n");
-    let recorded = recorded(&source, "Asm");
-    let expected: Vec<(String, Vec<String>)> = expected
-        .iter()
-        .map(|(at, unknowns)| {
-            let unknowns = unknowns.iter().map(ToString::to_string).collect();
-            (at.to_string(), unknowns)
-        })
-        .collect();
-    assert_eq!(recorded, expected, "{source}");
+    assert_eq!(recorded(&source, "Asm"), owned(expected), "{source}");
+}
+
+fn owned(expected: &[(&str, &[&str])]) -> Vec<Recorded> {
+    let owned = |(at, unknowns): &(&str, &[&str])| {
+        let unknowns = unknowns.iter().map(ToString::to_string).collect();
+        (at.to_string(), unknowns)
+    };
+    expected.iter().map(owned).collect()
 }
 
 #[test]
@@ -178,4 +191,128 @@ fn what_is_certain_is_listed_beside_what_is_not() {
             &["Asm.a.t Wall sub a : Wall { t = auto }"],
         )],
     );
+}
+
+/// A sub declared in two branches: a constraint in the braces of one
+/// declaration has that declaration's line, whichever of them has braces
+/// and whatever each is a sub of.
+#[test]
+fn a_constraint_in_braces_has_the_line_of_the_declaration_it_is_written_in() {
+    const AT: &str = "Asm.m/braces/constraint[0]";
+    let other = format!("{LEAF}structure def Other {{ sub part : Leaf }}\n");
+    for (then, otherwise, expected) in [
+        (
+            "sub m : Mid { constraint leaf.t <= 7mm }",
+            "sub m : Mid { constraint leaf.t <= 8mm }",
+            [
+                "Asm.m.leaf.t Leaf sub m : Mid { constraint leaf.t <= 7mm   leaf.t = auto }",
+                "Asm.m.leaf.t Leaf sub m : Mid { constraint leaf.t <= 8mm   leaf.t = auto }",
+            ]
+            .as_slice(),
+        ),
+        (
+            "sub m : Mid { constraint leaf.t <= 7mm }",
+            "sub m : Mid",
+            &["Asm.m.leaf.t Leaf sub m : Mid { constraint leaf.t <= 7mm   leaf.t = auto }"],
+        ),
+        (
+            "sub m : Mid",
+            "sub m : Mid { constraint leaf.t <= 8mm }",
+            &["Asm.m.leaf.t Leaf sub m : Mid { constraint leaf.t <= 8mm   leaf.t = auto }"],
+        ),
+        (
+            "sub m : Mid { constraint leaf.t <= 7mm }",
+            "sub m : Other { constraint part.t <= 8mm }",
+            &[
+                "Asm.m.leaf.t Leaf sub m : Mid { constraint leaf.t <= 7mm   leaf.t = auto }",
+                "Asm.m.part.t Leaf sub m : Other { constraint part.t <= 8mm   part.t = auto }",
+            ],
+        ),
+    ] {
+        let body = format!("param on : Bool = true   where on {{ {then} }} else {{ {otherwise} }}");
+        let each: Vec<&[&str]> = expected.iter().map(std::slice::from_ref).collect();
+        let expected: Vec<_> = each.into_iter().map(|unknown| (AT, unknown)).collect();
+        assert_recorded(&other, &body, &expected);
+    }
+}
+
+/// An entry's declarations are told apart by its key, not by where in its
+/// braces each stands.
+#[test]
+fn a_constraint_in_an_entry_has_the_line_of_the_entry_it_is_written_in() {
+    assert_recorded(
+        LEAF,
+        "param on : Bool = true\n\
+         where on { sub m : Keyed<Mid> { \"k\" => { constraint leaf.t <= 7mm } } } else {\n\
+         sub m : Keyed<Mid> { \"j\" => {}   \"k\" => { constraint leaf.t <= 8mm } } }",
+        &[
+            (
+                "Asm.m[\"k\"]/braces/constraint[0]",
+                &["Asm.m[\"k\"].leaf.t Leaf \"k\" => { constraint leaf.t <= 7mm   leaf.t = auto }"],
+            ),
+            (
+                "Asm.m[\"k\"]/braces/constraint[0]",
+                &["Asm.m[\"k\"].leaf.t Leaf \"k\" => { constraint leaf.t <= 8mm   leaf.t = auto }"],
+            ),
+        ],
+    );
+}
+
+/// Two traits that declare one sub.
+#[test]
+fn a_constraint_in_the_braces_of_a_traits_sub_has_that_traits_line() {
+    let source = format!(
+        "{LEAF}trait A {{ sub m : Mid {{ constraint leaf.t <= 7mm }} }}\n\
+         trait B {{ sub m : Mid {{ constraint leaf.t <= 8mm }} }}\n\
+         structure def Asm : A + B {{}}\n"
+    );
+    assert_eq!(
+        recorded(&source, "Asm"),
+        owned(&[
+            (
+                "Asm.m/braces/constraint[0]",
+                &["Asm.m.leaf.t Leaf sub m : Mid { constraint leaf.t <= 7mm   leaf.t = auto }"],
+            ),
+            (
+                "Asm.m/braces/constraint[0]",
+                &["Asm.m.leaf.t Leaf sub m : Mid { constraint leaf.t <= 8mm   leaf.t = auto }"],
+            ),
+        ])
+    );
+}
+
+/// These reports run on a source that is refused too: a second declaration
+/// of the name, one that is no sub with a text of its own included, leaves
+/// the error that refuses it and the line of the declaration read.
+#[test]
+fn a_sub_declared_again_by_mistake_keeps_its_own_line() {
+    let own = owned(&[(
+        "Asm.m/braces/constraint[0]",
+        &["Asm.m.leaf.t Leaf sub m : Mid { constraint leaf.t <= 7mm   leaf.t = auto }"],
+    )]);
+    let definitions = LEAF.replace(
+        "sub leaf : Leaf",
+        "param x : Length = 1mm   sub leaf : Leaf",
+    );
+
+    let source = format!(
+        "{definitions}structure def Asm {{ sub m : Mid {{ constraint leaf.t <= 7mm }}\n\
+         sub m : Mid {{ x = 2mm }} }}\n"
+    );
+    let output = accepted(Path::new("decided_below.ri"), &source);
+    let [error] = errors(&output)[..] else {
+        panic!("one error: {:#?}\n{source}", output.diagnostics);
+    };
+    let twice = DiagnosticCode::OneNameDeclaredTwiceInOneContext;
+    assert_eq!(error.code, Some(twice), "{error:#?}");
+    assert_eq!(recorded_in(&output, "Asm"), own, "{source}");
+
+    let source = format!(
+        "{definitions}structure def Asm {{ sub a : Leaf\n\
+         sub m = mirror of a across plane_yz {{ }}\n\
+         sub m : Mid {{ constraint leaf.t <= 7mm }} }}\n"
+    );
+    let output = accepted(Path::new("decided_below.ri"), &source);
+    assert!(!errors(&output).is_empty(), "a derived sub is refused");
+    assert_eq!(recorded_in(&output, "Asm"), own, "{source}");
 }

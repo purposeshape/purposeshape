@@ -353,6 +353,30 @@ fn each_braces_objective_is_judged_by_its_own_terms() {
     assert!(warnings[0].message.contains("write sub n"), "{warnings:#?}");
 }
 
+/// A sub declared in two branches: an objective in the braces of one
+/// declaration is reported with that declaration's line. What decides which
+/// sub is there is a parameter a writer may leave open, so each may choose.
+#[test]
+fn an_objective_in_braces_is_reported_with_its_own_declarations_line() {
+    let source = format!(
+        "{LEAF}structure def Asm {{ param on : Bool = true\n\
+         where on {{ sub m : Mid {{ minimize leaf.mass }} }} else {{\n\
+         sub m : Mid {{ minimize leaf.t }} }} }}"
+    );
+    let (errors, warnings) = reported(&source);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let messages: Vec<&str> = warnings.iter().map(|w| w.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "`minimize leaf.mass` reads what it does not choose: m.leaf.t is decided inside Leaf; \
+             to decide it here write sub m : Mid { minimize leaf.mass   leaf.t = auto }",
+            "`minimize leaf.t` reads what it does not choose: m.leaf.t is decided inside Leaf; to \
+             decide it here write sub m : Mid { minimize leaf.t   leaf.t = auto }",
+        ]
+    );
+}
+
 /// A generic's line is a line of each of its specialisations, and an
 /// inherited one of each definition that conforms: each is reported once.
 #[test]
