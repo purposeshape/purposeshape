@@ -17,8 +17,10 @@
 //! least key of the entry decided on and of those being worked on, since
 //! one above it may yet change; and, while another entry is still to be
 //! settled, only where nothing above it may change it. A run that declared
-//! it, or the way down to it, may: what it reads of its declaration links
-//! nothing (contract 4.4, 7.1), so it can lie below that run's node.
+//! it or the way down to it may, and so may one that declared, directly or
+//! through others, something it read: what a node at or under a child a run
+//! declared reads of its declaration links nothing (contract 4.4, 7.1), so
+//! it can lie below that run's node (`Entry::may_change_from_above`).
 //! A re-check reads the entry's recorded reads again, in order: all as they
 //! were confirms it, and the first that differs answers it again. A child's
 //! read of its own declaration also differs where it is now declared
@@ -413,10 +415,11 @@ impl Walk {
     /// below `frontier`, and nothing above it may change it while another
     /// entry is unsettled. Links go down in the order, so an edit is yet to
     /// reach such an entry only from a node above it whose run declared the
-    /// way down to it (contract 4.4, 7.1). `reader` is no such node: what
-    /// decided what it declared stands before this read among its own, and
-    /// was examined already. A run that declared the way down to `reader`
-    /// is: the reads of `reader` cover none of what decided that.
+    /// way down to it, or to what it read (contract 4.4, 7.1). `reader` is
+    /// no such node: what decided what it declared stands before this read
+    /// among its own, and was examined already. A run that declared the way
+    /// down to `reader` is: the reads of `reader` cover none of what
+    /// decided that.
     fn as_it_was(&self, path: PathId, reader: PathId, frontier: Order, index: &Index) -> bool {
         let unsettled = self.altered.contains(&path)
             || self.deferred.contains(&path)
@@ -426,9 +429,7 @@ impl Walk {
         }
         match index.unconfirmed(path) {
             Some(entry) => {
-                let from_above = entry
-                    .run_declarers
-                    .any_beyond(&RunDeclarers::default(), reader);
+                let from_above = entry.may_change_beyond(&RunDeclarers::default(), reader);
                 !self.dirty.contains(&path)
                     && entry.order() < frontier
                     && (!from_above || self.nothing_else_unsettled())
