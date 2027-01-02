@@ -1,5 +1,7 @@
 // Answers read-only geometric questions about existing shapes.
 #include "occt_wrapper_internal.h"
+#include "converged_gprops.h"
+#include "tight_bounds.h"
 
 // stdlib
 #include <algorithm>
@@ -130,6 +132,7 @@ gp_Vec face_outward_unit_normal(const TopoDS_Face& face, const char* who) {
         throw std::runtime_error(std::string(who) + ": face is null");
     }
 
+    // Only picks a sample point, so OCCT's fixed-order rule is enough here.
     GProp_GProps props;
     BRepGProp::SurfaceProperties(face, props);
     gp_Pnt centroid = props.CentreOfMass();
@@ -252,20 +255,18 @@ static double mesh_based_volume(const TopoDS_Shape& shape, double deflection) {
     return std::abs(volume);
 }
 
-/// The ONE site that chooses between OCCT's exact volume integral and the
+/// The ONE site that chooses between the converged volume integral and the
 /// tessellation fallback, and the only source of a volume number in this
 /// wrapper. `query_volume` and `query_volume_measurement` both delegate here,
 /// so they can never disagree about which arm ran or what it returned.
 static VolumeMeasurement compute_volume_arm(const OcctShape& shape) {
     const TopoDS_Shape& s = live_topology(shape);
-    GProp_GProps props;
-    BRepGProp::VolumeProperties(s, props);
-    const double vol = props.Mass();
+    const double vol = converged_volume_properties(s).Mass();
     // Guard is BITWISE, not a tolerance: an FP-noise volume is a measurement,
     // not an absent one. On OCCT 7.8 and 7.9.3 (mass_properties re-validated by
     // #8269) a revolution-surface solid integrates to a
     // correct non-zero volume; the shapes measured to reach the fallback are
-    // FACE-LESS COMPOUNDS (VolumeProperties integrates over faces, so a compound
+    // FACE-LESS COMPOUNDS (the volume integral sums over faces, so a compound
     // with none sums to bitwise 0.0 while ShapeType() COMPOUND is <=
     // TopAbs_SOLID), for which the tessellation arm likewise sums nothing and
     // returns 0.0 — see make_empty_compound_for_test for the measured detail.
@@ -297,18 +298,14 @@ VolumeMeasurement query_volume_measurement(const OcctShape& shape) {
 double query_area(const OcctShape& shape) {
     return wrap_occt_call("query_area", [&]() {
         const TopoDS_Shape& s = live_topology(shape);
-        GProp_GProps props;
-        BRepGProp::SurfaceProperties(s, props);
-        return props.Mass();
+        return converged_surface_properties(s).Mass();
     });
 }
 
 double query_edge_length(const OcctShape& shape) {
     return wrap_occt_call("query_edge_length", [&]() {
         const TopoDS_Shape& s = live_topology(shape);
-        GProp_GProps props;
-        BRepGProp::LinearProperties(s, props);
-        return props.Mass();
+        return converged_linear_properties(s).Mass();
     });
 }
 
@@ -873,9 +870,7 @@ double curve_curvature_at(const OcctShape& shape, double px, double py, double p
 Point3 query_centroid(const OcctShape& shape) {
     return wrap_occt_call("query_centroid", [&]() {
         const TopoDS_Shape& s = live_topology(shape);
-        GProp_GProps props;
-        BRepGProp::VolumeProperties(s, props);
-        gp_Pnt c = props.CentreOfMass();
+        gp_Pnt c = converged_volume_properties(s).CentreOfMass();
         return Point3{c.X(), c.Y(), c.Z()};
     });
 }
@@ -890,9 +885,7 @@ Point3 query_centroid(const OcctShape& shape) {
 Point3 query_face_centroid(const OcctShape& shape) {
     return wrap_occt_call("query_face_centroid", [&]() {
         const TopoDS_Shape& s = live_topology(shape);
-        GProp_GProps props;
-        BRepGProp::SurfaceProperties(s, props);
-        gp_Pnt c = props.CentreOfMass();
+        gp_Pnt c = converged_surface_properties(s).CentreOfMass();
         return Point3{c.X(), c.Y(), c.Z()};
     });
 }
@@ -903,30 +896,9 @@ static BBox bbox_corners(const Bnd_Box& box) {
     return BBox{xmin, ymin, zmin, xmax, ymax, zmax};
 }
 
-// `AddOptimal` without triangulation skips a face that has no `Geom_Surface`,
-// which would leave such a face out of the box.
-static bool every_face_has_a_surface(const TopoDS_Shape& s) {
-    for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
-        TopLoc_Location loc;
-        if (BRep_Tool::Surface(TopoDS::Face(ex.Current()), loc).IsNull()) {
-            return false;
-        }
-    }
-    return true;
-}
-
 BBox query_bbox(const OcctShape& shape) {
     return wrap_occt_call("query_bbox", [&]() {
-        const TopoDS_Shape& s = live_topology(shape);
-        Bnd_Box box;
-        if (every_face_has_a_surface(s)) {
-            BRepBndLib::AddOptimal(s, box, /*useTriangulation=*/Standard_False,
-                                   /*useShapeTolerance=*/Standard_False);
-        }
-        if (box.IsVoid()) {
-            BRepBndLib::Add(s, box);
-        }
-        return bbox_corners(box);
+        return bbox_corners(tight_box(live_topology(shape)));
     });
 }
 
@@ -1196,8 +1168,7 @@ bool geo_equiv_topo_sample(const OcctShape& a, const OcctShape& b,
 /// `query_volume_measurement`'s `tessellation_fallback` flag discriminates.
 double query_moment_of_inertia(const OcctShape& shape, double ax, double ay, double az) {
     return wrap_occt_call("query_moment_of_inertia", [&]() {
-        GProp_GProps props;
-        BRepGProp::VolumeProperties(shape.shape, props);
+        const GProp_GProps props = converged_volume_properties(shape.shape);
         gp_Ax1 axis(props.CentreOfMass(), gp_Dir(ax, ay, az));
         return props.MomentOfInertia(axis);
     });
@@ -1209,9 +1180,7 @@ double query_moment_of_inertia(const OcctShape& shape, double ax, double ay, dou
 InertiaTensor3x3 query_inertia_tensor(const OcctShape& shape, double density) {
     return wrap_occt_call("query_inertia_tensor", [&]() {
         const TopoDS_Shape& s = live_topology(shape);
-        GProp_GProps props;
-        BRepGProp::VolumeProperties(s, props);
-        gp_Mat m = props.MatrixOfInertia();
+        gp_Mat m = converged_volume_properties(s).MatrixOfInertia();
         // OCCT's MatrixOfInertia() is mathematically symmetric by construction:
         // m(i,j) and m(j,i) are computed from the same volume integral and may
         // only differ by floating-point noise.  That noise scales with the

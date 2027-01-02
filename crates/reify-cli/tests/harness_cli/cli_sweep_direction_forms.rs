@@ -15,6 +15,7 @@
 //! (revolve) and `extrude_infinite_e2e.rs` (extrude_infinite).
 
 use crate::common;
+use std::f64::consts::PI;
 use std::path::Path;
 
 fn error_lines(stderr: &str) -> Vec<&str> {
@@ -104,8 +105,8 @@ fn check_rejects_a_bare_revolve_origin_naming_the_component() {
     );
 }
 
-/// Each volume is the string the retired scalar form printed, measured on base
-/// 3876a555ba before the scalar forms were retired:
+/// Each volume is the one the retired scalar form printed, measured on base
+/// 3876a555ba before the scalar forms were retired, and is the closed form:
 /// `revolve(rectangle(20mm, 10mm), -10mm, 0mm, 0mm, 0.0, 1.0, 0.0, 1.5707963267948966rad)`,
 /// `revolve_full(rectangle(20mm, 10mm), -10mm, 0mm, 0mm, 0.0, 1.0, 0.0)`, and
 /// `extrude_infinite(circle(5mm), 0, 0, 1, "positive" | "both")` clipped by
@@ -119,17 +120,14 @@ fn eval_prints_the_volumes_the_retired_scalar_forms_printed() {
         status.success(),
         "the Direction forms must evaluate cleanly\nstdout: {stdout}\nstderr: {stderr}"
     );
-    for expected in [
-        "QuarterRevolve.v = 0.0000031415926535897933 m^3",
-        "QuarterRevolveAboutAxis.v = 0.0000031415926535897933 m^3",
-        "FullRevolve.v = 0.000012566370614359172 m^3",
-        "PositiveClip.v = 0.0000003926990816987241 m^3",
-        "SymmetricClip.v = 0.0000007853981633974481 m^3",
+    for (cell, volume) in [
+        ("QuarterRevolve.v", PI * 1e-6),
+        ("QuarterRevolveAboutAxis.v", PI * 1e-6),
+        ("FullRevolve.v", PI * 4e-6),
+        ("PositiveClip.v", PI * 1.25e-7),
+        ("SymmetricClip.v", PI * 2.5e-7),
     ] {
-        assert!(
-            stdout.lines().any(|line| line == expected),
-            "stdout must carry the exact line {expected:?}\nstdout: {stdout}\nstderr: {stderr}"
-        );
+        common::assert_prints_number(&stdout, cell, volume, "m^3");
     }
 }
 

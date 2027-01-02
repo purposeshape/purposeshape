@@ -29,8 +29,7 @@ type Outward = (usize, i8);
 const FLAT_TOL: f64 = 1e-6;
 
 /// Per-component agreement of the two kernels' shared-edge bboxes: the f32
-/// rounding of the ingested mesh coordinates (≲ 1e-9 m at 15 mm), with margin
-/// for OCCT's bounding-box residual (≤ 1e-7 m, on B-spline geometry only).
+/// rounding of the ingested mesh coordinates (≲ 1e-9 m at 15 mm), with margin.
 const EDGE_BBOX_TOL: f64 = 1e-6;
 
 const BOX_FACE_COUNT: usize = 6;

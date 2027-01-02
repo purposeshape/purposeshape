@@ -147,6 +147,21 @@ fn run_args(cwd: Option<&Path>, args: &[&str]) -> (ExitStatus, String, String) {
     (output.status, stdout, stderr)
 }
 
+/// Assert that `reify eval` printed `cell` as `expected` `unit`, up to rounding.
+#[allow(dead_code)]
+#[track_caller]
+pub fn assert_prints_number(stdout: &str, cell: &str, expected: f64, unit: &str) {
+    let (prefix, suffix) = (format!("{cell} = "), format!(" {unit}"));
+    let printed = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix)?.strip_suffix(&suffix))
+        .and_then(|number| number.parse::<f64>().ok());
+    assert!(
+        printed.is_some_and(|x| (x - expected).abs() <= 1e-12 * expected.abs()),
+        "{cell} should print {expected} {unit}, got {printed:?}\nstdout: {stdout}"
+    );
+}
+
 /// Run `reify <args...>` with arbitrary args and return `(status, stdout, stderr)`.
 ///
 /// Unlike [`run_subcommand`], which forwards exactly a `(subcommand, path)` pair,

@@ -523,9 +523,7 @@ fn make_torus_ffi_produces_correct_volume() {
     // Pappus' theorem: a torus with major radius R and minor radius r has
     // analytic volume V = 2π²·R·r². With R=20, r=5 → V = 2π²·20·25.
     // BRepPrimAPI_MakeTorus builds a genuine Geom_ToroidalSurface, so
-    // query_volume takes OCCT's analytic BRepGProp::VolumeProperties path
-    // (not the mesh fallback, which only triggers when VolumeProperties
-    // returns 0 for surfaces of revolution). The result is exact to f64
+    // query_volume integrates the surface, not a mesh. The result is exact to f64
     // rounding — measured rel_err ≈ 1.8e-16 — so a 1e-9 tolerance pins the
     // major/minor radius wiring tightly while leaving ~7 orders of margin
     // above the machine-epsilon floor for cross-platform variance.
@@ -758,8 +756,8 @@ fn ffi_wire_start_point_composite_wire_agrees_with_start_tangent() {
 ///
 /// The centre is off-origin in all three coordinates, so a dropped
 /// translation cannot pass. Area is exact — a planar face bounded by an
-/// exact `Geom_Circle`, integrated by `BRepGProp::SurfaceProperties` — so it
-/// is checked at the same 1e-6 the neighbouring FFI tests use.
+/// exact `Geom_Circle` — so it is checked at the same 1e-6 the neighbouring
+/// FFI tests use.
 #[test]
 fn ffi_make_oriented_circle_face_poses_centre_and_normal() {
     let radius = 0.004_f64;
@@ -983,9 +981,6 @@ fn default_point_on_shape_tolerance_m_pins_occt_precision_confusion() {
 /// Non-uniform scale (diag(1,1,2)) + translation (10,0,0) applied to a centered
 /// 2×2×2 box.  Analytically: corner (±1,±1,±1) → (10±1, ±1, ±2).
 /// Expected AABB: [9,11] × [-1,1] × [-2,2], each bound within 1e-6.
-/// (gtransform_shape rewrites the faces as B-splines, on which query_bbox keeps a
-/// residual of ~Precision::Confusion() ≈ 1e-7, so 1e-6 is the tightest reliable
-/// tolerance for vertex-level checks through query_bbox.)
 #[test]
 fn gtransform_shape_non_uniform_scale_and_translation_maps_aabb() {
     let shape = ffi::ffi::make_box(2.0, 2.0, 2.0).expect("make_box should succeed");
@@ -1030,9 +1025,6 @@ fn gtransform_shape_non_uniform_scale_and_translation_maps_aabb() {
 }
 
 /// Identity affine (I, 0) must leave the source AABB unchanged within 1e-6.
-/// (gtransform_shape rewrites the faces as B-splines, on which query_bbox keeps a
-/// residual of ~Precision::Confusion() ≈ 1e-7, so 1e-6 is the tightest reliable
-/// tolerance through query_bbox.)
 #[test]
 fn gtransform_shape_identity_preserves_aabb() {
     let shape = ffi::ffi::make_box(2.0, 2.0, 2.0).expect("make_box should succeed");
@@ -1352,9 +1344,7 @@ fn make_ellipse_face_ffi_swapped_axes_bbox_orientation() {
         .expect("make_ellipse_face(0.005, 0.010) should succeed");
     let bbox = ffi::ffi::query_bbox(&face).expect("query_bbox should work for ellipse face");
     // The face is centred at origin; half-extents should equal the semi-axis lengths.
-    // query_bbox errs by at most ~Precision::Confusion() ≈ 1e-7 per side, so 1e-5 is a
-    // conservative tolerance that accepts the correct orientation while rejecting the
-    // wrong one (axes differ by 2×: 0.005 vs 0.010).
+    // 1e-5 rejects the wrong orientation (axes differ by 2×: 0.005 vs 0.010).
     let x_half = (bbox.xmax - bbox.xmin) / 2.0;
     let y_half = (bbox.ymax - bbox.ymin) / 2.0;
     assert!(

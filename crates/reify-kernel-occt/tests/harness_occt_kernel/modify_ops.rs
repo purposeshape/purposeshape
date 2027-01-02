@@ -137,29 +137,42 @@ fn zone_slab_planar_face_volume_identity() {
     }
 }
 
-/// PRD G6 smoke bar: zone_slab on a curved (cylindrical) face must not fail
-/// and must return a solid with volume > 0.
+/// PRD G6: `zone_slab` takes a curved face. It extrudes the patch along the normal
+/// at the patch's first corner, which here sweeps the projected area `radius *
+/// height` of a quarter wall.
 #[test]
-fn zone_slab_curved_face_smoke() {
+fn zone_slab_of_a_curved_patch_sweeps_its_projected_area() {
+    let (radius, height, width) = (0.050, 0.030, 0.002);
     let mut kernel = OcctKernel::new();
-    // Build an open cylindrical lateral face: radius=0.050 m, height=0.030 m
-    let face_id = kernel.store_cylindrical_face_for_test(0.050, 0.030);
-    let w = 0.002_f64; // 2 mm zone width
-    let slab_h = kernel
-        .execute(&GeometryOp::ZoneSlab {
-            target: face_id,
-            width: metres(w),
-        })
-        .expect("zone_slab on curved face must not fail (PRD G6)");
-    let vol = kernel
-        .query(&GeometryQuery::Volume(slab_h.id))
-        .expect("Volume query on slab must succeed");
-    match vol {
-        Value::Real(v) => {
-            assert!(v > 0.0, "zone_slab on curved face must have volume > 0, got {v}");
-        }
-        other => panic!("expected Value::Real, got {:?}", other),
-    }
+    let wall = kernel.store_cylindrical_face_for_test(radius, height);
+    let mut build = |op| kernel.execute(&op).expect("op should build").id;
+    let size = metres(0.100);
+    let cube = build(GeometryOp::Box {
+        size_x: size,
+        size_y: size,
+        size_z: size,
+    });
+    let quadrant = build(GeometryOp::Translate {
+        target: cube,
+        dx: 0.050,
+        dy: 0.050,
+        dz: 0.0,
+    });
+    let patch = build(GeometryOp::Intersection {
+        left: wall,
+        right: quadrant,
+    });
+    let slab = build(GeometryOp::ZoneSlab {
+        target: patch,
+        width: metres(width),
+    });
+    assert_volume_near(
+        &mut kernel,
+        slab,
+        width * radius * height,
+        1e-9,
+        "quarter-wall slab",
+    );
 }
 
 // --- OffsetSolid high-level execute tests ---

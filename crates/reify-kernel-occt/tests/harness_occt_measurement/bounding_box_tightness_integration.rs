@@ -5,8 +5,8 @@
 //! conservative box from both queries.
 //!
 //! Numeric bases (task #8492's 2026-10-12 record): the tight box errs by at
-//! most ~1 ulp (4.3e-19 m) on analytic faces and keeps a ≈1e-7 m residual on a
-//! torus; the conservative box pads each extent by ~2e-7 m.
+//! most ~1 ulp (4.3e-19 m) on analytic faces, and the conservative box pads
+//! each extent by ~2e-7 m. Freeform bodies: `freeform_measurement_accuracy`.
 
 use crate::common::{BBox, bbox_of};
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, ProductRef};
@@ -16,10 +16,6 @@ use reify_test_support::quantities::metres;
 /// Many ulps of slack over the measured ~1 ulp error on analytic faces, and
 /// five orders below the 2e-7 m padding signal.
 const ANALYTIC_TOL_M: f64 = 1e-12;
-
-/// The torus keeps a ≈1e-7 m residual; plain `BRepBndLib::Add` overshoots its
-/// x/y extents by ~1e-3 m per side.
-const TORUS_TOL_M: f64 = 1e-6;
 
 /// Upper bound on the conservative box's tolerance padding of one extent.
 const MAX_PADDING_M: f64 = 1e-6;
@@ -147,14 +143,14 @@ fn bounding_box_of_a_pocketed_block_has_exact_extents() {
 }
 
 #[test]
-fn bounding_box_of_a_torus_is_within_its_residual_of_exact() {
+fn bounding_box_of_a_torus_has_exact_extents() {
     let mut kernel = OcctKernel::new();
     let h = torus_10_2(&mut kernel);
     assert_spans_within(
         "torus",
         &tight(&kernel, h),
         (0.024, 0.024, 0.004),
-        TORUS_TOL_M,
+        ANALYTIC_TOL_M,
     );
 }
 

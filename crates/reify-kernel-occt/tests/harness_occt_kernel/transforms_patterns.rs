@@ -9,10 +9,9 @@ use reify_kernel_occt::OcctKernel;
 // `mesh_aabb` (AABB of a tessellated [`Mesh`] over its flat
 // `[x0,y0,z0,x1,y1,z1,...]` vertex buffer) is shared via
 // `reify_test_support::mesh_aabb` (task 4959 dedup). Distinct from
-// `ffi::ffi::query_bbox` (which computes the exact-geometry AABB via
-// `BRepBndLib::AddOptimal`) — this reads the tessellation directly, so the
-// result is bounded by the tessellation deflection passed to
-// `OcctKernel::tessellate`, not `Precision::Confusion()`.
+// `ffi::ffi::query_bbox` (which computes the exact-geometry AABB) — this reads
+// the tessellation directly, so the result is bounded by the tessellation
+// deflection passed to `OcctKernel::tessellate`.
 use reify_test_support::mesh_aabb;
 use reify_test_support::quantities::{metres, radians};
 

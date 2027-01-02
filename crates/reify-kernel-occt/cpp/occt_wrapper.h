@@ -1030,6 +1030,9 @@ Point3 wire_start_point(const OcctShape& wire);
 
 // --- Queries ---
 
+// Volume, area, centroid and inertia are integrals converged to 1e-6 relative
+// or better; each query throws if its integral does not converge.
+
 double query_volume(const OcctShape& shape);
 
 /// `query_volume`'s number plus which arm produced it. Both functions delegate
@@ -1040,19 +1043,19 @@ VolumeMeasurement query_volume_measurement(const OcctShape& shape);
 double query_area(const OcctShape& shape);
 Point3 query_centroid(const OcctShape& shape);
 
-/// Centroid of a 2D sub-shape (TopoDS_Face), via `BRepGProp::SurfaceProperties`
-/// + `GProp_GProps::CentreOfMass`. Used by the `GeometryQuery::Centroid`
-/// dispatch when the stored `BRepKind` is `Face` (an extracted face has no
-/// enclosed volume, so volume-properties would default to the origin).
+/// Area centroid of a 2D sub-shape (TopoDS_Face). Used by the
+/// `GeometryQuery::Centroid` dispatch when the stored `BRepKind` is `Face` (an
+/// extracted face has no enclosed volume, so `query_centroid` would answer the
+/// origin).
 Point3 query_face_centroid(const OcctShape& shape);
 
-/// Tight axis-aligned box (`BRepBndLib::AddOptimal` without triangulation or
-/// shape tolerance): exact on analytic faces, a ≈1e-7 m residual on torus and
-/// B-spline faces, and independent of tessellation history. The user-visible
-/// `GeometryQuery::BoundingBox`. A shape with a face that has no surface (a
-/// triangulation-only face, as OCCT's STEP reader builds from AP242 tessellated
-/// geometry), or one `AddOptimal` leaves void, gets `query_bbox_conservative`'s
-/// box instead, read from the triangulation.
+/// Tight axis-aligned box, the user-visible `GeometryQuery::BoundingBox`. It
+/// contains the body to 1e-9 m and each side touches it, on every surface type
+/// and whatever the tessellation history; next to an edge whose curve leaves its
+/// faces, it contains the body to 1e-7 m. A shape that is not finitely trimmed
+/// (a half-space) gets `BRepBndLib::AddOptimal`'s box, or
+/// `query_bbox_conservative`'s, read from the triangulation, when a face has no
+/// surface (as OCCT's STEP reader builds from AP242 tessellated geometry).
 BBox query_bbox(const OcctShape& shape);
 
 /// Axis-aligned box guaranteed to enclose `shape`, enlarged by every
@@ -1218,7 +1221,7 @@ double query_moment_of_inertia(const OcctShape& shape, double ax, double ay, dou
 
 /// Compute the full 3×3 inertia tensor about the shape's centroid,
 /// scaled by `density` to yield mass-weighted moments (kg·m²).
-/// Uses BRepGProp::VolumeProperties + GProp_GProps::MatrixOfInertia().
+/// Throws if a volume integral does not converge.
 /// Off-diagonal pairs `(i,j)` and `(j,i)` are averaged so the returned
 /// tensor is bit-exactly symmetric (`I_ij == I_ji`).  A relative-tolerance
 /// check (1e-9 relative + 1e-12 absolute floor) guards against gross asymmetry
@@ -1300,9 +1303,8 @@ std::unique_ptr<OcctShapeVec> split_shape(
     const BooleanProgressPort& port);
 
 /// Compute the total arc length of an edge (or any 1-dimensional sub-shape)
-/// in the same length units as the shape's coordinates. Backed by
-/// `BRepGProp::LinearProperties` followed by `props.Mass()` — for edges,
-/// "mass" under the linear density is the arc length.
+/// in the same length units as the shape's coordinates, converged to 1e-6
+/// relative or better. Throws if the integral does not converge.
 double query_edge_length(const OcctShape& shape);
 
 /// Compute the unit tangent of an edge sampled at the midpoint of its

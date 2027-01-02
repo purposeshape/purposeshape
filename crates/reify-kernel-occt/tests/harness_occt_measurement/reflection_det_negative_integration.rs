@@ -42,12 +42,12 @@
 //! ([`assert_outward_wound_closed_manifold`]) actually observes it.
 //!
 //! **5. A real GTransform hazard, orthogonal to determinant sign** (test 4).
-//! `BRepBuilderAPI_GTransform` rewrites every analytic surface as a
-//! B-spline approximation: measured relative volume error vs source is
-//! +8.615e-3 (cylinder), +8.250e-3 (cone), +1.553e-3 (torus), -4.373e-4
-//! (sphere), 0 (box), and STEP loses analytic entity types (e.g. a cylinder's
-//! `CYLINDRICAL_SURFACE`/`PLANE(` counts drop to 0, replaced by
-//! `B_SPLINE_SURFACE`). This exactness loss is tracked by follow-up task
+//! `BRepBuilderAPI_GTransform` rewrites every analytic surface as an exact
+//! rational B-spline. The shape and its volume survive, but STEP loses the
+//! analytic entity types (e.g. a cylinder's `CYLINDRICAL_SURFACE`/`PLANE(`
+//! counts drop to 0, replaced by `B_SPLINE_SURFACE`). Until #13367 the volume
+//! seemed to drift by up to 8.6e-3 as well: that was the fixed-order volume
+//! integral's own error. The type loss is tracked by follow-up task
 //! **#7735**; every pinning assertion in test 4 names #7735 and states what
 //! its own failure would mean. It reproduces identically under the IDENTITY
 //! linear map `diag(1,1,1)` (det = +1, geometrically a no-op), which is the
@@ -100,7 +100,7 @@ use reify_test_support::quantities::metres;
 /// and [`GeometryOp::AffineApply`] with `linear = diag(-1,1,1)`
 /// (`gp_GTrsf` / `BRepBuilderAPI_GTransform`) — and assert that both paths
 /// yield a BRepCheck-valid, positive-volume solid whose volume matches the
-/// source within a path-specific tolerance.
+/// source.
 ///
 /// Fixtures are deliberately primitive-derived (never a boolean result: a
 /// boolean returns a COMPOUND, and `IsWatertight` hard-returns `false` for
@@ -108,13 +108,9 @@ use reify_test_support::quantities::metres;
 /// tessellated before reflecting here — pre-tessellation ordering is owned by
 /// `harness_occt`'s `gtransform_tessellation_ordering_integration`.
 ///
-/// Tolerances: `Mirror` is bit-exact against the source (measured identical
-/// to the last printed digit, e.g. cylinder 2.261946710585e-6 m³ both
-/// sides), so 1e-12 relative is used. `AffineApply` det<0 rewrites every
-/// analytic surface as a B-spline approximation; measured worst-case drift
-/// is +8.615e-3 relative (cylinder) and +8.250e-3 (cone), so 2e-2 relative
-/// (≈2.3× the measured worst case) is used — tightening this to, say, 1e-9
-/// would be a doomed assertion.
+/// Volume tolerances: `Mirror` keeps the analytic surfaces, so 1e-12 relative.
+/// `AffineApply` det<0 rewrites each one as an exact B-spline, whose volume is
+/// then integrated numerically: 1e-9 relative.
 ///
 /// (f) The reflected AABB (`GeometryQuery::ConservativeBoundingBox` via
 /// [`common::bbox_of`]) is the x-mirror of the source's:
@@ -127,7 +123,7 @@ use reify_test_support::quantities::metres;
 /// check); `AffineApply` is [`affine_bbox_tolerance`]-per-fixture, NOT a
 /// single shared bound — `ConservativeBoundingBox` computes via `BRepBndLib`'s
 /// default non-precise mode, which bounds a B-spline surface by its control polygon
-/// rather than the surface itself, and a NURBS approximation of a curved
+/// rather than the surface itself, and the NURBS form of a curved
 /// surface has a control polygon that measurably bulges outside the true
 /// envelope (measured worst case 2.105e-1 relative, on the cone) — but a
 /// FLAT surface's B-spline image is exact (measured delta 0 on the box), so
@@ -136,12 +132,9 @@ use reify_test_support::quantities::metres;
 /// scaled by each fixture's own characteristic size (the largest-magnitude
 /// source AABB component) rather than applied per-coordinate — a coordinate
 /// close to the x=0 mirror plane would make a coordinate-relative tolerance
-/// meaningless. (f) reads the conservative box, not the tight `BoundingBox`:
-/// the conservative box pads the analytic source and its B-spline image by the
-/// same tolerance, so a correct mirror matches to the last digit, while the
-/// tight box is exact on the analytic source but keeps a ≈1e-7 m residual on
-/// the B-spline faces `AffineApply` produces (measured on `box_10x20x30`:
-/// xmin delta 1.0e-7) — an asymmetry of the query, not of the reflection.
+/// meaningless. The conservative box pads the analytic source and its
+/// B-spline image by the same tolerance, so a correct mirror matches to the
+/// last digit.
 #[test]
 fn both_reflection_paths_yield_valid_positive_volume_solids() {
     let mut kernel = OcctKernel::new();
@@ -180,7 +173,7 @@ fn both_reflection_paths_yield_valid_positive_volume_solids() {
         // constant.
         for (path, target, vol_tol, bbox_tol) in [
             ("Mirror", mirrored, 1e-12, 1e-12),
-            ("AffineApply", affine, 2e-2, affine_bbox_tolerance(name)),
+            ("AffineApply", affine, 1e-9, affine_bbox_tolerance(name)),
         ] {
             // (b) positive volume under reflection.
             let v = volume_of(&kernel, target);
@@ -220,11 +213,11 @@ fn both_reflection_paths_yield_valid_positive_volume_solids() {
             // two are different-sized effects. `Mirror` is bit-exact here
             // too (measured delta 0 on all 6 fields × all 4 fixtures), so it
             // keeps the same 1e-12 relative bound. `AffineApply`'s bbox error
-            // is a SEPARATE, much coarser phenomenon than its ~8.6e-3 volume
-            // error: `GeometryQuery::ConservativeBoundingBox` computes via `BRepBndLib`'s
+            // comes from the query, not the shape:
+            // `GeometryQuery::ConservativeBoundingBox` computes via `BRepBndLib`'s
             // default (non-precise) mode, which bounds a B-spline surface by
-            // its CONTROL POLYGON rather than the surface itself — and a
-            // NURBS approximation of a circular/conical surface has a
+            // its CONTROL POLYGON rather than the surface itself — and the
+            // NURBS form of a circular/conical surface has a
             // control polygon that measurably bulges outside the true
             // envelope. See [`affine_bbox_tolerance`] for why that bound is
             // fixture-specific rather than one constant reused everywhere.
@@ -391,7 +384,7 @@ fn affine_bbox_tolerance(fixture_name: &str) -> f64 {
 /// `GeometryOp::Translate` to x>0), via the shared `CYLINDER_*` consts.
 ///
 /// Extracted so [`convex_fixtures`] and
-/// [`gtransform_path_is_lossy_unlike_setmirror`] both build the IDENTICAL
+/// [`gtransform_loses_analytic_types_but_not_volume`] both build the IDENTICAL
 /// cylinder from one call site, instead of two independently-maintained
 /// `execute` sequences that could silently drift apart (e.g. if a fixture
 /// gained a third op).
@@ -416,7 +409,7 @@ fn build_cylinder(kernel: &mut OcctKernel) -> GeometryHandleId {
 /// Mirror `target` across the x=0 (y-z) plane via [`GeometryOp::Mirror`]
 /// (`gp_Trsf::SetMirror`) — the v1 reflective-derivation lowering PRD §3.7
 /// names, and the path this module's probe finds bit-exact and
-/// analytic-preserving ([`gtransform_path_is_lossy_unlike_setmirror`]).
+/// analytic-preserving ([`gtransform_loses_analytic_types_but_not_volume`]).
 fn mirror_across_yz(kernel: &mut OcctKernel, target: GeometryHandleId) -> GeometryHandleId {
     kernel
         .execute(&GeometryOp::Mirror {
@@ -431,9 +424,9 @@ fn mirror_across_yz(kernel: &mut OcctKernel, target: GeometryHandleId) -> Geomet
 /// Apply the general dense 3×3 linear map `linear` (zero translation) to
 /// `target` via [`GeometryOp::AffineApply`] (`gp_GTrsf` /
 /// `BRepBuilderAPI_GTransform`). [`affine_reflect_x`] delegates here with
-/// `diag(-1,1,1)`; [`gtransform_path_is_lossy_unlike_setmirror`] reuses this
+/// `diag(-1,1,1)`; [`gtransform_loses_analytic_types_but_not_volume`] reuses this
 /// general form directly with the IDENTITY `diag(1,1,1)` to prove the
-/// GTransform exactness loss is determinant-independent rather than a
+/// GTransform type loss is determinant-independent rather than a
 /// reflection artifact.
 fn affine_linear(
     kernel: &mut OcctKernel,
@@ -716,7 +709,7 @@ fn reflected_brep_step_export_bakes_geometry_and_emits_no_det_negative_placement
 /// Export `id` to STEP text via an in-memory buffer:
 /// `kernel.export(id, ExportFormat::Step, &mut buf)` then
 /// `String::from_utf8(buf)`, both unwrapped with a message naming the
-/// handle. Reused by [`gtransform_path_is_lossy_unlike_setmirror`]'s
+/// handle. Reused by [`gtransform_loses_analytic_types_but_not_volume`]'s
 /// cross-path entity-count comparison.
 fn step_text(kernel: &OcctKernel, id: GeometryHandleId) -> String {
     let mut buf = Vec::<u8>::new();
@@ -823,7 +816,7 @@ fn positive_x_3d_point_count(step_text: &str) -> usize {
 
 // ---------------------------------------------------------------------------
 // Test 4 — the GTransform hazard is real but ORTHOGONAL to determinant sign:
-// analytic-geometry loss. This is the A-δ-informing payload of the probe.
+// analytic-type loss. This is the A-δ-informing payload of the probe.
 // ---------------------------------------------------------------------------
 
 /// A `BRepBuilderAPI_GTransform` hazard that a reader could otherwise
@@ -832,22 +825,21 @@ fn positive_x_3d_point_count(step_text: &str) -> usize {
 /// `GTransform`/`BRepTools_GTrsfModification` itself, not of reflection or
 /// determinant sign. It is tracked by follow-up task **#7735**.
 ///
-/// **Analytic geometry is destroyed** (fixture never tessellated).
+/// **Analytic surface types are destroyed** (fixture never tessellated).
 /// `BRepBuilderAPI_GTransform` rewrites every analytic surface (planes,
-/// cylinders, ...) as a B-spline approximation; `GeometryOp::Mirror`
-/// (`gp_Trsf::SetMirror`) does not, so analytic surface types and exact
-/// volume survive it unchanged. The four det<0 assertions pin TODAY's lossy
-/// behaviour as a hard gate, and are then repeated VERBATIM against the
-/// IDENTITY linear map `diag(1,1,1)` (det = +1, geometrically a no-op).
+/// cylinders, ...) as an exact rational B-spline, which keeps the volume;
+/// `GeometryOp::Mirror` (`gp_Trsf::SetMirror`) keeps both. The three det<0
+/// entity-count assertions pin TODAY's type loss as a hard gate, and are
+/// then repeated VERBATIM against the IDENTITY linear map `diag(1,1,1)` (det = +1, geometrically a no-op).
 /// Reproducing the hazard under the identity map is what turns "OCCT
 /// mishandles det<0" from a plausible misreading of this probe into a
 /// disproven one — precisely the distinction PRD §4's open question turns
-/// on. **If any of them FAILS (det<0 OR identity), OCCT has gotten BETTER at
+/// on. **If an entity-count assertion FAILS (det<0 OR identity), OCCT has gotten BETTER at
 /// preserving analytic geometry under GTransform: update that assertion and
 /// this module's doc (and #7735), rather than treating the failure as a
 /// regression.**
 #[test]
-fn gtransform_path_is_lossy_unlike_setmirror() {
+fn gtransform_loses_analytic_types_but_not_volume() {
     let mut kernel = OcctKernel::new();
     let cylinder = build_cylinder(&mut kernel);
 
@@ -898,7 +890,7 @@ fn gtransform_path_is_lossy_unlike_setmirror() {
          digit), got rel_err={mirrored_rel_err:e}"
     );
 
-    // AffineApply det<0 destroys analytic geometry and drifts the volume.
+    // AffineApply det<0 destroys the analytic types and keeps the volume.
     let affine_text = step_text(&kernel, affine);
     assert_eq!(
         step_entity_count(&affine_text, "CYLINDRICAL_SURFACE"),
@@ -929,20 +921,16 @@ fn gtransform_path_is_lossy_unlike_setmirror() {
     let affine_volume = volume_of(&kernel, affine);
     let affine_rel_err = (affine_volume - source_volume).abs() / source_volume;
     assert!(
-        affine_rel_err > 1e-4,
-        "AffineApply det<0 volume should differ from source by more than 1e-4 relative \
-         (measured +8.615e-3) — this is a real analytic-to-B-spline approximation loss, not \
-         noise, got rel_err={affine_rel_err:e}. Characterization pin (follow-up task #7735) \
-         — if this assertion FAILS, OCCT has gotten BETTER at preserving analytic geometry \
-         under GTransform (volume now survives intact): update this pin and this module's \
-         doc rather than treating the failure as a regression."
+        affine_rel_err < 1e-9,
+        "AffineApply det<0 should keep the volume (the B-spline is exact), got \
+         rel_err={affine_rel_err:e}"
     );
 
-    // Determinant-independence control: the SAME four assertions repeated
+    // Determinant-independence control: the SAME assertions repeated
     // against the IDENTITY linear map diag(1,1,1) (det = +1, geometrically a
     // no-op). Without this, this test would only ever have exercised det<0,
     // and "OCCT mishandles det<0" would be a plausible misreading of the
-    // four assertions above. Reproducing all four findings unchanged at
+    // assertions above. Reproducing the findings unchanged at
     // det=+1 proves this hazard belongs to GTransform itself, not to
     // reflection.
     let identity = affine_linear(
@@ -981,13 +969,7 @@ fn gtransform_path_is_lossy_unlike_setmirror() {
     let identity_volume = volume_of(&kernel, identity);
     let identity_rel_err = (identity_volume - source_volume).abs() / source_volume;
     assert!(
-        identity_rel_err > 1e-4,
-        "AffineApply IDENTITY volume should ALSO differ from source by more than 1e-4 relative \
-         (determinant-independence control: this is a GTransform analytic-to-B-spline \
-         approximation-loss artifact, not a det<0 effect), got rel_err={identity_rel_err:e}. \
-         Characterization pin (follow-up task #7735) — if this assertion FAILS, OCCT has \
-         gotten BETTER at preserving analytic geometry under GTransform (volume now survives \
-         intact): update this pin and this module's doc rather than treating the failure as a \
-         regression."
+        identity_rel_err < 1e-9,
+        "AffineApply IDENTITY should keep the volume too, got rel_err={identity_rel_err:e}"
     );
 }

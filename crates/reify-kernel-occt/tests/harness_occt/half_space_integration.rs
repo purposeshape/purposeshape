@@ -85,8 +85,8 @@ fn half_space_unit_z_normal_builds_ok() {
 ///     regardless of which side `BRepPrimAPI_MakeHalfSpace` keeps
 ///     (bottom half `z < 0` is also exactly ½·V_box).
 ///
-/// Tolerance: 1e-6·V_box. GProp::VolumeProperties is analytically exact for
-/// planar-faced solids (relative error ~ 1e-12), so 1e-6 is comfortably loose.
+/// Tolerance: 1e-6·V_box. The volume integral is exact for planar-faced solids
+/// (relative error ~ 1e-12), so 1e-6 is comfortably loose.
 ///
 /// RED until step-6.
 #[test]
