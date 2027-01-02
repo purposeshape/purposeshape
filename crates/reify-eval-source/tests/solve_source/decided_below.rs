@@ -345,3 +345,72 @@ fn a_value_that_shares_its_name_with_a_sub_is_no_sub() {
         assert_eq!(recorded_in(&output, "Asm"), expected, "{source}");
     }
 }
+
+/// A value a `let` in a sub's braces makes is named by its cell's path, and
+/// told apart from one the definition's text makes: braces hold no sub.
+#[test]
+fn an_unknown_in_a_value_braces_make_is_named_by_its_cell() {
+    const WHY: &str = "which hold no sub; declare it as a sub outside them to decide it here)";
+    assert_recorded(
+        LEAF,
+        "sub m : Mid { let v = Leaf()   constraint v.t <= 7mm }",
+        &[(
+            "Asm.m/braces/constraint[0]",
+            &[&format!(
+                "Asm.m/braces.v.t Leaf (v is a value in the braces of m, {WHY}"
+            )],
+        )],
+    );
+    assert_recorded(
+        LEAF,
+        "sub ms : Keyed<Mid> { \"k\" => { let v = Leaf()   constraint v.t <= 7mm } }",
+        &[(
+            "Asm.ms[\"k\"]/braces/constraint[0]",
+            &[&format!(
+                "Asm.ms[\"k\"]/braces.v.t Leaf (v is a value in the braces of ms[\"k\"], {WHY}"
+            )],
+        )],
+    );
+    // An alias goes on to the sub, which a line claims.
+    assert_recorded(
+        LEAF,
+        "sub m : Mid { let v = leaf   constraint v.t <= 7mm }",
+        &[(
+            "Asm.m/braces/constraint[0]",
+            &[
+                "Asm.m.leaf.t Leaf sub m : Mid { let v = leaf   constraint v.t <= 7mm   leaf.t = \
+               auto }",
+            ],
+        )],
+    );
+}
+
+/// The value is met from further out too: through an argument the braces
+/// give, and in braces below the line's own sub.
+#[test]
+fn a_value_braces_make_is_met_through_an_argument_they_give() {
+    const WHY: &str = "which hold no sub; declare it as a sub outside them to decide it here)";
+    let given = LEAF.replace("sub leaf : Leaf", "param x : Length   sub leaf : Leaf");
+    let source = format!(
+        "{given}structure def Outer {{ sub m : Mid {{ let v = Leaf()   x = v.t }} }}\n\
+         structure def Asm {{ sub o : Outer   sub m : Mid {{ let v = Leaf()   x = v.t }}\n\
+         constraint self.m.x <= 7mm   constraint self.o.m.x <= 7mm }}\n"
+    );
+    assert_eq!(
+        recorded(&source, "Asm"),
+        owned(&[
+            (
+                "Asm/constraint[0]",
+                &[&format!(
+                    "Asm.m/braces.v.t Leaf (v is a value in the braces of m, {WHY}"
+                )],
+            ),
+            (
+                "Asm/constraint[1]",
+                &[&format!(
+                    "Asm.o.m/braces.v.t Leaf (v is a value in the braces of o.m, {WHY}"
+                )],
+            ),
+        ])
+    );
+}

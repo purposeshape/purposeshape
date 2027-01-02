@@ -212,6 +212,14 @@ fn an_unknown_no_line_claims_says_why() {
             "c.x is decided inside Cut; x is a `let`, which is set where it is written; declare \
              it as a `param` of Cut to decide it here",
         ),
+        (
+            format!(
+                "{LEAF}structure def Asm {{ sub m : Mid {{ let v = Leaf()   minimize v.mass }} }}"
+            ),
+            "v.mass",
+            "m/braces.v.t is decided inside Leaf; v is a value in the braces of m, which hold no \
+             sub; declare it as a sub outside them to decide it here",
+        ),
     ] {
         assert_chooses_nothing(&source, expression, clauses);
     }
