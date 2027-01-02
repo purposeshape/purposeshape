@@ -138,6 +138,43 @@ fn distance_face_coincident_cubes_returns_zero() {
     );
 }
 
+/// Ingest a 1.0 × 0.1 × 0.1 bar centred on the origin and turned about Z.
+fn ingest_turned_bar(kernel: &mut ManifoldKernel, angle_deg: f64) -> GeometryHandleId {
+    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    let mut mesh = unit_cube_mesh([0.0, 0.0, 0.0]);
+    for vertex in mesh.vertices.chunks_exact_mut(3) {
+        let x = f64::from(vertex[0]) - 0.5;
+        let y = (f64::from(vertex[1]) - 0.5) * 0.1;
+        let z = (f64::from(vertex[2]) - 0.5) * 0.1;
+        vertex[0] = (x * cos - y * sin) as f32;
+        vertex[1] = (x * sin + y * cos) as f32;
+        vertex[2] = z as f32;
+    }
+    kernel
+        .ingest_mesh(&reify_test_support::validated(mesh))
+        .expect("a turned bar must produce a valid manifold")
+        .id
+}
+
+/// Bars that cross off the coordinate axes are exactly 0 apart.
+///
+/// The comparison carries no tolerance because the eval layer's `d <= 0.0`
+/// carries none: a residue of any size would read there as clear.
+#[test]
+fn distance_of_crossing_rotated_bars_is_exactly_zero() {
+    let mut kernel = ManifoldKernel::new();
+    let fixed = ingest_turned_bar(&mut kernel, 0.0);
+
+    for angle_deg in [7.0, 20.0, 37.0, 45.0, 60.0, 90.0, 135.0] {
+        let turned = ingest_turned_bar(&mut kernel, angle_deg);
+        let d = query_distance(&kernel, fixed, turned);
+        assert_eq!(
+            d, 0.0,
+            "bars crossing at {angle_deg} deg must be exactly 0 apart"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Intersects-parity tests (steps 1 + 2)
 //

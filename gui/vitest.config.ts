@@ -9,11 +9,8 @@ import {
 } from './vitest-project-partition';
 import { STARVATION_TIMEOUTS, verifyLanePool } from './vitest-verify-lane';
 
-// Fork cap and teardownTimeout under verify (FM2, task 4856): see vitest-verify-lane.ts.
-const verifyLane = verifyLanePool(process.env.DF_VERIFY_ROLE);
-
-// Test files that may share a reused fork worker's module graph; every other
-// test file gets a fresh module graph (task 7642, see
+// Test files that may run in a reused fork worker, sharing its module graph and
+// document; every other test file gets a fork of its own (task 7642, see
 // docs/notes/gui-vitest-shared-workers.md).
 const SHARED_MODULE_TEST_FILES = listSharedModuleTestFiles(
   fileURLToPath(new URL('.', import.meta.url)),
@@ -24,7 +21,7 @@ const sharedModulesProject: TestProjectInlineConfiguration = {
   test: {
     name: SHARED_MODULES_PROJECT,
     include: SHARED_MODULE_TEST_FILES,
-    poolOptions: { forks: { isolate: false } },
+    isolate: false,
   },
 };
 
@@ -33,7 +30,7 @@ const freshModulesProject: TestProjectInlineConfiguration = {
   test: {
     name: FRESH_MODULES_PROJECT,
     exclude: SHARED_MODULE_TEST_FILES,
-    poolOptions: { forks: { isolate: true } },
+    isolate: true,
   },
 };
 
@@ -41,21 +38,16 @@ export default defineConfig({
   plugins: [solidPlugin()],
   test: {
     ...STARVATION_TIMEOUTS,
-    // ADDITIONAL to 'default', so human-readable output is unchanged. Registered
-    // unconditionally rather than only under verify (vitest-verify-lane.ts): it
-    // is inert unless the worker->host RPC starvation signature matches, and a
-    // local reproduction should classify identically (task 7630). The
+    ...verifyLanePool(process.env.DF_VERIFY_ROLE),
+    // ADDITIONAL to 'default', so human-readable output is unchanged. The
     // test-counts reporter is inert unless verify names REIFY_VITEST_TEST_COUNTS
     // (task 11975), and the confirm-failed reporter unless verify names
     // REIFY_VITEST_CONFIRM_EVENTS (task 12227).
     reporters: [
       'default',
-      './vitest-worker-rpc-flake-reporter.ts',
       './vitest-test-counts-reporter.ts',
       './vitest-confirm-failed-reporter.ts',
     ],
-    // Raised under verify: see vitest-verify-lane.ts.
-    teardownTimeout: verifyLane.teardownTimeout,
     environment: 'jsdom',
     globals: true,
     // Global jsdom Range rectangle-measurement polyfills (task #5361 /
@@ -64,8 +56,8 @@ export default defineConfig({
     // guard) measures selection rects via a Range and routes the resulting
     // throw to console.error, tripping ide-affordances.e2e.test.ts's
     // zero-console-error gate. The setup file installs standards-shaped stubs
-    // only when absent. Must be a global setupFile: per-test jsdom isolation
-    // means an in-test polyfill can't reach other test files.
+    // only when absent. Must be a global setupFile: a fork boots its own jsdom,
+    // so an in-test polyfill can't reach the files that run in another one.
     setupFiles: ['./vitest.setup.ts'],
     // Fails the run if the projects below do not run each gui test file in
     // exactly the project vitest-project-partition.ts assigns it (task 7642).
@@ -77,24 +69,7 @@ export default defineConfig({
     // off leaves that as the only registration (task 7642).
     env: { STL_SKIP_AUTO_CLEANUP: 'true' },
     exclude: NON_GUI_TEST_DIRECTORIES.map((directory) => `${directory}/**`),
-    transformMode: {
-      web: [/\.[jt]sx?$/],
-    },
-    server: {
-      deps: {
-        // vite-plugin-solid externals solid-js so Node resolves it.
-        // Add 'development' + 'browser' conditions so Node picks dist/dev.js
-        // (where createEffect works) instead of dist/server.js (no-op).
-        conditions: ['development', 'browser'],
-      },
-    },
-    // Fork workers are reused across test files (isolate: false); whether a
-    // file also gets a fresh module graph is decided per project below (task
-    // 7642, see docs/notes/gui-vitest-shared-workers.md). The worker cap under
-    // verify comes from vitest-verify-lane.ts.
-    poolOptions: {
-      forks: { isolate: false, ...verifyLane.forks },
-    },
+    // Each project sets its own `isolate`: see docs/notes/gui-vitest-shared-workers.md.
     projects:
       SHARED_MODULE_TEST_FILES.length === 0
         ? [freshModulesProject]

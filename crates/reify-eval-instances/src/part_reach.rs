@@ -1,6 +1,7 @@
 //! The one composition of the relation for a part (PRD 5.3, leaf γ₂
 //! #11837): at one instance, the unknowns and inputs a part of a solve can
-//! move ([`PartReach`]), the constraints that count for it there, the
+//! move ([`PartReach`]), the verdicts that count for it there, a
+//! constraint's or a block's element's ([`CountedVerdicts`]), the
 //! instances one level below it reaches and what it reaches of each, and
 //! whether it can affect a place where a gap starts, with the instance
 //! holding a place below the owner and what that instance's relation calls
@@ -28,6 +29,7 @@
 //! a solve and the walk never disagree on what an objective it uses reads
 //! directly.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use reify_core::{PathElement, PathStep};
@@ -96,12 +98,31 @@ impl PartReach {
         )
     }
 
-    /// The constraints of the instance whose relation is `relation` that
-    /// count for the part, each once: every one listed for
-    /// [`PartReach::Whole`]; otherwise the instance's own and its braces'
+    /// The verdicts of the instance whose relation is `relation` that count
+    /// for the part, as the relation names them, each once: every one listed
+    /// for [`PartReach::Whole`]; otherwise the instance's own and its braces'
     /// that an affecting unknown's or input's reach names.
     pub(crate) fn counting(&self, relation: &ProblemRelation) -> Vec<ConstraintName> {
-        let named: Vec<&ConstraintName> = match self {
+        let named = self.named(relation);
+        let mut counted: HashSet<&ConstraintName> = HashSet::with_capacity(named.len());
+        named
+            .into_iter()
+            .inspect(|_| step())
+            .filter(|name| counted.insert(name))
+            .cloned()
+            .collect()
+    }
+
+    /// [`PartReach::counting`], to ask of a constraint or of a verdict of the
+    /// instance whether it counts.
+    pub(crate) fn counted<'r>(&'r self, relation: &'r ProblemRelation) -> CountedVerdicts<'r> {
+        CountedVerdicts::of(self.named(relation).into_iter().inspect(|_| step()))
+    }
+
+    /// The names [`PartReach::counting`] gives, one that several reaches name
+    /// as often as they do.
+    fn named<'r>(&'r self, relation: &'r ProblemRelation) -> Vec<&'r ConstraintName> {
+        match self {
             PartReach::Whole => relation
                 .places
                 .iter()
@@ -115,14 +136,7 @@ impl PartReach {
                 .flat_map(|reach| &reach.constraints)
                 .filter(|name| is_own(name))
                 .collect(),
-        };
-        let mut counted: HashSet<&ConstraintName> = HashSet::with_capacity(named.len());
-        named
-            .into_iter()
-            .inspect(|_| step())
-            .filter(|name| counted.insert(name))
-            .cloned()
-            .collect()
+        }
     }
 
     /// Whether the part can affect `place` of the instance whose relation
@@ -165,46 +179,42 @@ impl PartReach {
             PartReach::Whole => return terms.map(|(at, _)| at).collect(),
             PartReach::Moving { unknowns, inputs } => (unknowns, inputs),
         };
+        // The two halves of [`PartReach::uses_term`], the first asked of all
+        // the terms at once.
         let mut used = index.terms_affected_by(unknowns, inputs);
-        // A part that moves no input, as every one at the owner, uses no
-        // term through an answer. That is part of the answer, not only of
-        // its cost: asked for no input, `moves_an_answer` would still say
-        // yes for an unknown whose place the relation does not list.
-        if !inputs.is_empty() {
-            let through_an_answer = terms.filter(|(_, term)| {
-                Self::moves_an_answer(inputs, index.relation(), &term.affected_by)
-            });
-            used.extend(through_an_answer.map(|(at, _)| at));
-        }
+        let through_an_answer = terms
+            .filter(|(_, term)| self.moves_an_answer(index.relation(), &term.affected_by))
+            .map(|(at, _)| at);
+        used.extend(through_an_answer);
         used.into_iter().collect()
     }
 
-    /// Whether one of `inputs`, those a part moves, at least one, can affect
-    /// the answer of an unknown of the instance whose relation is `relation`
-    /// that `affectors` names: where the relation lists what can affect that
-    /// unknown's place, which follows it through its solve, it names such an
-    /// input; an unknown whose place it does not list counts, for where it
-    /// cannot tell, it counts.
-    fn moves_an_answer(
-        inputs: &[Input],
-        relation: &ProblemRelation,
-        affectors: &Affectors,
-    ) -> bool {
-        debug_assert!(!inputs.is_empty(), "a part that moves no input moves none");
+    /// Whether the part uses a term `affectors` can affect, of an objective
+    /// the instance whose relation is `relation` holds, or writes in the
+    /// braces of an instance below: the one rule [`PartReach::uses`] is of.
+    pub(crate) fn uses_term(&self, relation: &ProblemRelation, affectors: &Affectors) -> bool {
+        self.meets(affectors) || self.moves_an_answer(relation, affectors)
+    }
+
+    /// Whether an input the part moves can affect the answer of an unknown of
+    /// the instance whose relation is `relation` that `affectors` names:
+    /// where the relation lists what can affect that unknown's place, which
+    /// follows it through its solve, it names such an input; an unknown whose
+    /// place it does not list counts, for where it cannot tell, it counts. A
+    /// part that moves no input, as every one at the owner, moves no answer,
+    /// an unlisted place's included; nor does [`PartReach::Whole`] name one,
+    /// which meets every affector already.
+    fn moves_an_answer(&self, relation: &ProblemRelation, affectors: &Affectors) -> bool {
+        let (_, inputs) = self.moved();
+        if inputs.is_empty() {
+            return false;
+        }
         affectors.unknowns.iter().any(|unknown| {
             let place = held(unknown.steps())
                 .filter(|(holder, _)| holder.is_empty())
                 .and_then(|(_, place)| relation.place(&place));
             place.is_none_or(|affected| affected.inputs.iter().any(|input| holds(inputs, input)))
         })
-    }
-
-    /// Whether the part reads `objective`, of the instance whose relation
-    /// lists it, directly: every objective for [`PartReach::Whole`];
-    /// otherwise where its `reads_directly` names an unknown or an input the
-    /// part moves (specification 1, "Reads directly").
-    pub(crate) fn reads_directly(&self, objective: &ObjectiveRelation) -> bool {
-        self.meets(&objective.reads_directly)
     }
 
     /// Each instance one level below the instance whose relation is
@@ -300,6 +310,41 @@ impl PartReach {
                 }
             }
         }
+    }
+}
+
+/// The verdicts a relation lists as counting for something, asked by
+/// constraint and by verdict.
+#[derive(Debug, Default)]
+pub(crate) struct CountedVerdicts<'r> {
+    listed: HashSet<&'r ConstraintName>,
+    /// The blocks of which an element's verdict is listed.
+    blocks: HashSet<ConstraintName>,
+}
+
+impl<'r> CountedVerdicts<'r> {
+    /// Those `listed` names.
+    pub(crate) fn of(listed: impl Iterator<Item = &'r ConstraintName>) -> Self {
+        let mut counted = Self::default();
+        for name in listed {
+            if counted.listed.insert(name)
+                && let Cow::Owned(block) = name.constraint()
+            {
+                counted.blocks.insert(block);
+            }
+        }
+        counted
+    }
+
+    /// Whether any verdict of `constraint` counts.
+    pub(crate) fn any_of(&self, constraint: &ConstraintName) -> bool {
+        self.listed.contains(constraint) || self.blocks.contains(constraint)
+    }
+
+    /// Whether `verdict` counts: it is listed, or the constraint it is of is,
+    /// which lists every verdict of it.
+    pub(crate) fn verdict(&self, verdict: &ConstraintName) -> bool {
+        self.listed.contains(verdict) || self.listed.contains(&*verdict.constraint())
     }
 }
 
@@ -400,9 +445,17 @@ impl DirectReach {
     /// The unknowns that read `objective`, of the instance whose relation
     /// lists it, directly, in the part's order.
     pub(crate) fn read_directly_by(&self, objective: &ObjectiveRelation) -> Vec<UnknownName> {
+        self.reading(&objective.reads_directly)
+    }
+
+    /// The unknowns that read directly an objective whose own direct reads, at
+    /// the instance, are `read` (specification 1, "Reads directly"), in the
+    /// part's order: each that reaches one of them directly, and each that
+    /// reaches the instance whole.
+    pub(crate) fn reading(&self, read: &Affectors) -> Vec<UnknownName> {
         self.each
             .iter()
-            .filter(|(_, reach)| reach.reads_directly(objective))
+            .filter(|(_, reach)| reach.meets(read))
             .map(|(unknown, _)| unknown.clone())
             .collect()
     }
@@ -452,7 +505,7 @@ fn every_below_whole(relation: &ProblemRelation) -> ReachedBelow {
     relation
         .instances_below
         .iter()
-        .map(|steps| (steps.clone(), PartReach::Whole))
+        .map(|below| (below.steps.clone(), PartReach::Whole))
         .collect()
 }
 
@@ -486,24 +539,29 @@ pub(crate) fn reach_at(
 /// The instance below the owner that holds the place at `steps`, and the
 /// place it is there as that instance's relation names it ([`Place`]): a
 /// member by its name; an element of a list collection read by index, as
-/// the collection's element; a constraint, or a forall block's constraint
-/// about one element, as the constraint; an unknown with no name, at its
-/// site. None for a place of any other kind, which no relation lists.
+/// the collection's element; a constraint as the constraint; a forall
+/// block's constraint about one entry of a keyed collection as that entry's,
+/// and about any other element as the block's, which the relation lists for
+/// them all; an unknown with no name, at its site. None for a place of any
+/// other kind, which no relation lists.
 pub(crate) fn held(steps: &[Step]) -> Option<(Vec<Step>, Place)> {
     let (last, holder) = steps.split_last()?;
     if let Some(name) = step_map::member_name(last) {
         return Some((holder.to_vec(), Place::Member(name)));
     }
     if step_map::is_constraint(last) {
-        return Some((holder.to_vec(), constraint_place(last)));
+        return Some((holder.to_vec(), constraint_place(&[last])));
     }
     if let Some(site) = step_map::auto_site(last) {
         return Some((holder.to_vec(), Place::Auto(site)));
     }
     let (owner_of_last, instance) = holder.split_last()?;
     match step_map::element_of(last)? {
+        PathElement::Key(_) if step_map::is_constraint(owner_of_last) => {
+            Some((instance.to_vec(), constraint_place(&[owner_of_last, last])))
+        }
         _ if step_map::is_constraint(owner_of_last) => {
-            Some((instance.to_vec(), constraint_place(owner_of_last)))
+            Some((instance.to_vec(), constraint_place(&[owner_of_last])))
         }
         PathElement::Index(_) => {
             let collection = step_map::member_name(owner_of_last)?;
@@ -513,15 +571,17 @@ pub(crate) fn held(steps: &[Step]) -> Option<(Vec<Step>, Place)> {
     }
 }
 
-fn constraint_place(step: &Step) -> Place {
-    Place::Constraint(ConstraintName::below_owner(vec![step.clone()]))
+fn constraint_place(steps: &[&Step]) -> Place {
+    let steps = steps.iter().copied().cloned().collect();
+    Place::Constraint(ConstraintName::below_owner(steps))
 }
 
-/// Whether `name` is a constraint of the instance itself: its own, or one
-/// its braces write, not one of an instance below.
+/// Whether `name` is a verdict of the instance itself: of its own constraint
+/// or of one its braces write, or of an element of either, not one of an
+/// instance below.
 fn is_own(name: &ConstraintName) -> bool {
     matches!(
-        name.typed().as_slice(),
+        name.constraint().typed().as_slice(),
         [PathStep::Constraint(_)] | [PathStep::Braces, PathStep::Constraint(_)]
     )
 }

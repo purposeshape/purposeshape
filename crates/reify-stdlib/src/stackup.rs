@@ -195,6 +195,12 @@ struct ContributorData {
     distribution: Distribution,
 }
 
+/// Offset of the gap's mean from its nominal: each contributor's deviation is centred
+/// on mid-tolerance, `(plus_tol - minus_tol) / 2` from its nominal (PRD §3.2).
+fn mean_shift(chain: &[ContributorData]) -> f64 {
+    chain.iter().map(|c| c.sign as f64 * (c.plus_tol - c.minus_tol) / 2.0).sum()
+}
+
 /// Look up the contributor field `key`.
 fn contributor_field<'a>(map: &'a BTreeMap<Value, Value>, key: &str) -> Option<&'a Value> {
     map.get(&Value::String(key.into()))
@@ -428,6 +434,11 @@ fn parse_sigma_level(v: &Value) -> Option<f64> {
     }
 }
 
+/// Statistical (root-sum-square) stack-up of a contributor chain: `rss_sigma`, the band
+/// `rss_band = sigma_level * rss_sigma`, and the range `[rss_min, rss_max]`.
+///
+/// The range is centred on the gap with every contributor at mid-tolerance, which is
+/// `nominal_gap` only when the mean shift is zero, as for symmetric tolerances.
 fn stackup_rss(args: &[Value]) -> Value {
     if !(1..=2).contains(&args.len()) {
         return Value::Undef;
@@ -454,8 +465,12 @@ fn stackup_rss(args: &[Value]) -> Value {
     // rss_sigma = sqrt(Σ(t_i/σ)²); rss_band = σ·rss_sigma = sqrt(Σt_i²) — sigma-invariant
     let rss_sigma = sum_t_sq.sqrt();
     let rss_band = sigma_level * rss_sigma;
-    let rss_min = gap_nominal - rss_band;
-    let rss_max = gap_nominal + rss_band;
+    // Deviations are added first, so that adding them to a larger nominal absorbs their
+    // rounding. With one toleranced contributor this range equals the worst case, and where
+    // the nominals cancel it can still round outside by a negligible amount (PRD INV-1).
+    let shift = mean_shift(&chain);
+    let rss_min = gap_nominal + (shift - rss_band);
+    let rss_max = gap_nominal + (shift + rss_band);
     let mut m = BTreeMap::new();
     m.insert(Value::String("nominal_gap".into()), len_result(gap_nominal));
     m.insert(Value::String("rss_band".into()),    len_result(rss_band));
@@ -494,8 +509,9 @@ fn parse_spec_bounds(min_arg: &Value, max_arg: &Value) -> Result<Option<(f64, f6
     }
 }
 
-/// Stub implementation for Monte Carlo stack-up (step-2: validation + key scaffold).
-/// Real sampling math is added in step-4.
+/// Monte Carlo stack-up of a contributor chain: draws `samples` gaps, in which every
+/// contributor deviates independently about its mid-tolerance, and reports their mean,
+/// sigma, extremes, quantiles and, given spec bounds, yield (PRD §3.3).
 fn monte_carlo_stackup(args: &[Value]) -> Value {
     // (a) arity guard: 3..=6 args only
     if !(3..=6).contains(&args.len()) {
@@ -564,23 +580,25 @@ fn monte_carlo_stackup(args: &[Value]) -> Value {
 
     // --- Core Monte Carlo sampling ---
 
-    // Compute nominal gap and per-contributor half-bands
     let mut gap_nominal = 0.0_f64;
     for c in &chain {
         gap_nominal += c.sign as f64 * c.nominal;
     }
 
-    // Allocate per-trial gap vector, initialised to the nominal gap
-    let mut gaps: Vec<f64> = vec![gap_nominal; n_samples];
+    let gap_mean = gap_nominal + mean_shift(&chain);
+
+    // Per-trial gaps. Each starts at the mean gap, so a deviation in [-t_i, +t_i] spans
+    // the contributor's own limits.
+    let mut gaps: Vec<f64> = vec![gap_mean; n_samples];
 
     // Outer: contributor index ascending; inner: draw index ascending.
     // Per-contributor sub-seed via SplitMix64-XOR to avoid Box–Muller spare
     // leakage across contributor boundaries (design decision §2 in plan).
     let mut any_sampled = false;
     for (i, c) in chain.iter().enumerate() {
-        let t_i = (c.plus_tol + c.minus_tol) / 2.0; // symmetric half-band
+        let t_i = (c.plus_tol + c.minus_tol) / 2.0; // half-band about mid-tolerance
         if t_i == 0.0 {
-            continue; // zero tolerance → no contribution to variance
+            continue; // zero-width band → no contribution to variance
         }
         any_sampled = true;
         let sub_seed = seed_u64 ^ (i as u64).wrapping_mul(0x9E3779B97F4A7C15);
@@ -596,20 +614,20 @@ fn monte_carlo_stackup(args: &[Value]) -> Value {
         }
     }
 
-    // INV-5: degenerate short-circuit — all tolerances are zero, no sampling occurred.
+    // INV-5: degenerate short-circuit — every band has zero width, no sampling occurred.
     // Return exact values to avoid FP accumulation errors in mean computation.
     if !any_sampled {
         let yf = spec_bounds.map(|(spec_min, spec_max)| {
-            if gap_nominal >= spec_min && gap_nominal <= spec_max { 1.0_f64 } else { 0.0_f64 }
+            if gap_mean >= spec_min && gap_mean <= spec_max { 1.0_f64 } else { 0.0_f64 }
         });
         return build_mc_map(
             gap_nominal,
-            len_result(gap_nominal), // mc_mean  = nominal_gap (exact)
-            len_result(0.0),         // mc_sigma = 0.0 (exact)
-            len_result(gap_nominal), // mc_min   = nominal_gap (exact)
-            len_result(gap_nominal), // mc_max   = nominal_gap (exact)
-            len_result(gap_nominal), // mc_p_low  = nominal_gap (exact)
-            len_result(gap_nominal), // mc_p_high = nominal_gap (exact)
+            len_result(gap_mean), // mc_mean   = mean gap (exact)
+            len_result(0.0),      // mc_sigma  = 0.0 (exact)
+            len_result(gap_mean), // mc_min    = mean gap (exact)
+            len_result(gap_mean), // mc_max    = mean gap (exact)
+            len_result(gap_mean), // mc_p_low  = mean gap (exact)
+            len_result(gap_mean), // mc_p_high = mean gap (exact)
             n_samples,
             seed_i64,
             yf,
@@ -756,8 +774,7 @@ mod tests {
 
     #[test]
     fn eval_builtin_zero_arg_stackup_math_returns_undef() {
-        // stackup_worst_case and stackup_rss are fully implemented; 0-arg calls hit the arity
-        // guard and still return Undef.  monte_carlo_stackup is the only remaining stub.
+        // 0-arg calls hit the arity guard of each stack-up math builtin.
         assert!(crate::eval_builtin("stackup_worst_case", &[]).is_undef());
         assert!(crate::eval_builtin("stackup_rss", &[]).is_undef());
         assert!(crate::eval_builtin("monte_carlo_stackup", &[]).is_undef());
@@ -1226,24 +1243,26 @@ mod tests {
     }
 
     #[test]
-    fn monte_carlo_sigma_bit_exact_regression_pin_n100k_seed42() {
-        // Regression golden for mc_sigma at (golden_chain, N=100_000, seed=42).
-        // Pinned in step-8 after measuring the actual value.
-        // Placeholder constant 0 will be replaced with the real bits in step-8.
-        let mc = match eval_stackup("monte_carlo_stackup", &[
-            golden_chain(), Value::Int(100_000), Value::Int(42),
-        ]) {
-            Some(Value::Map(m)) => m,
-            other => panic!("expected Some(Map), got {:?}", other),
-        };
-        let mc_sigma = scalar_si(&mc[&Value::String("mc_sigma".into())]);
-        // Print actual bits for step-8 pinning (remove after capturing)
-        // Pinned in step-8: golden mc_sigma for (golden_chain, N=100_000, seed=42)
-        // Value: 7.629323289651385e-5 m  (measured on first correct run)
-        let expected_bits: u64 = 0x3F13_FFF3_C2C2_E856;
-        assert_eq!(mc_sigma.to_bits(), expected_bits,
-            "mc_sigma={mc_sigma:.10e} bits=0x{:016X} expected=0x{expected_bits:016X}",
-            mc_sigma.to_bits());
+    fn monte_carlo_symmetric_chain_bit_exact_regression_pin_n100k_seed42() {
+        // Every sampled statistic of (golden_chain, N=100_000, seed=42), bit for bit.
+        // The spec bounds (0.008 ± 0.0001 m) only add the yield; they draw nothing.
+        let mc = expect_map(eval_stackup("monte_carlo_stackup", &[
+            golden_chain(), Value::Int(100_000), Value::Int(42), len(0.0079), len(0.0081),
+        ]));
+        for (key, expected_bits) in [
+            ("mc_mean",   0x3F80_623C_E541_8F8E_u64),
+            ("mc_sigma",  0x3F13_FFF3_C2C2_E856),
+            ("mc_min",    0x3F7F_4663_C7F0_2099),
+            ("mc_max",    0x3F81_07AC_7452_686F),
+            ("mc_p_low",  0x3F7F_D40A_E1EC_32A3),
+            ("mc_p_high", 0x3F80_DB8A_EBE7_6981),
+        ] {
+            let actual = scalar_si(&mc[&Value::String(key.into())]);
+            assert_eq!(actual.to_bits(), expected_bits,
+                "{key}={actual:.10e} bits=0x{:016X} expected=0x{expected_bits:016X}",
+                actual.to_bits());
+        }
+        assert_eq!(mc[&Value::String("mc_yield_fraction".into())], Value::Real(0.8101));
     }
 
     // ─── monte_carlo_stackup step-9 tests (yield_fraction) ─────────────────
@@ -1750,6 +1769,15 @@ mod tests {
     }
 
     #[test]
+    fn rss_symmetric_chain_is_centred_on_its_nominal() {
+        let m = expect_map(eval_stackup("stackup_rss", &[golden_chain()]));
+        let get = |key: &str| scalar_si(&m[&Value::String(key.into())]);
+        let (nominal, band) = (get("nominal_gap"), get("rss_band"));
+        assert_eq!(get("rss_min").to_bits(), (nominal - band).to_bits(), "rss_min");
+        assert_eq!(get("rss_max").to_bits(), (nominal + band).to_bits(), "rss_max");
+    }
+
+    #[test]
     fn rss_inv2_exactness_sigma3() {
         // INV-2: rss_sigma equals the closed-form formula to 1e-12 relative.
         let m = expect_map(eval_stackup("stackup_rss", &[golden_chain()]));
@@ -1996,6 +2024,8 @@ mod tests {
         // Sum t^2 = (0.00015)^2 + (0.000225)^2 = 2.25e-8 + 5.0625e-8 = 7.3125e-8 m^2
         // rss_band  = sqrt(7.3125e-8) m  (sigma-invariant)
         // rss_sigma = rss_band / 3
+        // mean shift = (0.0002 - 0.0001)/2 - (0.0003 - 0.00015)/2 = -0.000025 m
+        // range      = (0.005 - 0.000025) -/+ rss_band
         let c1 = eval_stackup(
             "contributor_asym",
             &[len(0.010), len(0.0002), len(0.0001), Value::Int(1)],
@@ -2014,8 +2044,234 @@ mod tests {
         assert_rel_close(scalar_si(&m[&Value::String("nominal_gap".into())]),  0.005,               tol, "nominal_gap");
         assert_rel_close(scalar_si(&m[&Value::String("rss_band".into())]),     rss_band_expected,   tol, "rss_band");
         assert_rel_close(scalar_si(&m[&Value::String("rss_sigma".into())]),    rss_sigma_expected,  tol, "rss_sigma");
-        assert_rel_close(scalar_si(&m[&Value::String("rss_min".into())]),      0.005 - rss_band_expected, tol, "rss_min");
-        assert_rel_close(scalar_si(&m[&Value::String("rss_max".into())]),      0.005 + rss_band_expected, tol, "rss_max");
+        let centre_expected = 0.005 - 0.000025;
+        assert_rel_close(scalar_si(&m[&Value::String("rss_min".into())]),      centre_expected - rss_band_expected, tol, "rss_min");
+        assert_rel_close(scalar_si(&m[&Value::String("rss_max".into())]),      centre_expected + rss_band_expected, tol, "rss_max");
+    }
+
+    /// A Normal `contributor_asym` value from SI metres: nominal, plus_tol, minus_tol, sign.
+    fn asym(nominal: f64, plus_tol: f64, minus_tol: f64, sign: i64) -> Value {
+        asym_drawn_from(Distribution::Normal, nominal, plus_tol, minus_tol, sign)
+    }
+
+    fn asym_drawn_from(
+        distribution: Distribution,
+        nominal: f64,
+        plus_tol: f64,
+        minus_tol: f64,
+        sign: i64,
+    ) -> Value {
+        eval_stackup(
+            "contributor_asym",
+            &[
+                len(nominal),
+                len(plus_tol),
+                len(minus_tol),
+                Value::Int(sign),
+                distribution.to_value(),
+            ],
+        )
+        .unwrap()
+    }
+
+    /// One 20 mm H7/p6 fit (bore minus shaft) written three ways, each with its
+    /// nominal gap. The part limits are the same in all three: bore 20.000..20.021 mm,
+    /// shaft 20.022..20.035 mm.
+    fn h7_p6_spellings() -> [(&'static str, Value, f64); 3] {
+        let symmetric = |nominal: f64, tol: f64, sign: i64| {
+            eval_stackup("contributor", &[len(nominal), len(tol), Value::Int(sign)]).unwrap()
+        };
+        let bore = || asym(0.020, 0.000021, 0.0, 1);
+        [
+            (
+                "from its limits",
+                Value::List(vec![bore(), asym(0.020022, 0.000013, 0.0, -1)]),
+                -0.000022,
+            ),
+            (
+                "from deviations off the basic size",
+                Value::List(vec![bore(), asym(0.020, 0.000035, -0.000022, -1)]),
+                0.0,
+            ),
+            (
+                "about mid-tolerance",
+                Value::List(vec![
+                    symmetric(0.0200105, 0.0000105, 1),
+                    symmetric(0.0200285, 0.0000065, -1),
+                ]),
+                -0.000018,
+            ),
+        ]
+    }
+
+    /// Agreement bound for spellings of one fit, in metres. Absolute, because the gap
+    /// is a small difference of 20 mm terms; rounding alone spreads about 3e-18 m.
+    const SAME_FIT_TOL: f64 = 1e-15;
+
+    #[test]
+    fn rss_agrees_across_spellings_of_the_same_fit() {
+        // Centre: 20.0105 - 20.0285 = -0.018 mm. Band: sqrt(0.0105^2 + 0.0065^2) mm.
+        let centre = -0.000018_f64;
+        let band = (0.0000105_f64.powi(2) + 0.0000065_f64.powi(2)).sqrt();
+        for (spelling, chain, nominal_gap) in h7_p6_spellings() {
+            let m = expect_map(eval_stackup("stackup_rss", &[chain]));
+            for (key, expected) in [
+                ("nominal_gap", nominal_gap),
+                ("rss_min", centre - band),
+                ("rss_max", centre + band),
+                ("rss_band", band),
+                ("rss_sigma", band / 3.0),
+            ] {
+                let actual = scalar_si(&m[&Value::String(key.into())]);
+                assert!(
+                    (actual - expected).abs() <= SAME_FIT_TOL,
+                    "fit written {spelling}: {key}={actual:.9e}, expected {expected:.9e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rss_range_lies_inside_worst_case_range() {
+        // INV-1. Compared with no epsilon: a design's own constraint
+        // `wc["worst_case_min"] <= rss["rss_min"]` gets none either, and for one
+        // contributor the two ranges are the same interval.
+        let one_sided = 0.0001;
+        for (name, chain) in [
+            ("plus-only, sign +1", vec![asym(0.020, one_sided, 0.0, 1)]),
+            ("plus-only, sign -1", vec![asym(0.020, one_sided, 0.0, -1)]),
+            ("minus-only, sign +1", vec![asym(0.020, 0.0, one_sided, 1)]),
+            ("minus-only, sign -1", vec![asym(0.020, 0.0, one_sided, -1)]),
+            (
+                "two contributors",
+                vec![asym(0.010, 0.0002, 0.0001, 1), asym(0.005, 0.0003, 0.00015, -1)],
+            ),
+            (
+                "three contributors",
+                vec![
+                    asym(0.040, 0.00005, 0.0, 1),
+                    asym(0.025, 0.0, 0.0001, -1),
+                    asym(0.010, 0.00004, 0.00001, -1),
+                ],
+            ),
+        ] {
+            let chain = Value::List(chain);
+            let wc = expect_map(eval_stackup("stackup_worst_case", std::slice::from_ref(&chain)));
+            let rss = expect_map(eval_stackup("stackup_rss", &[chain]));
+            let wc_min = scalar_si(&wc[&Value::String("worst_case_min".into())]);
+            let wc_max = scalar_si(&wc[&Value::String("worst_case_max".into())]);
+            let rss_min = scalar_si(&rss[&Value::String("rss_min".into())]);
+            let rss_max = scalar_si(&rss[&Value::String("rss_max".into())]);
+            assert!(
+                wc_min <= rss_min && rss_max <= wc_max,
+                "{name}: rss [{rss_min:e}, {rss_max:e}] leaves worst case [{wc_min:e}, {wc_max:e}]"
+            );
+        }
+    }
+
+    #[test]
+    fn monte_carlo_one_sided_normal_is_centred_on_mid_tolerance() {
+        // 20 mm +0.1/-0: mean 20.05 mm, sigma 0.05/3 mm, accepted over its own limits.
+        let n = 100_000_i64;
+        let m = expect_map(eval_stackup("monte_carlo_stackup", &[
+            Value::List(vec![asym(0.020, 0.0001, 0.0, 1)]),
+            Value::Int(n), Value::Int(42), len(0.020), len(0.0201),
+        ]));
+        let get = |key: &str| scalar_si(&m[&Value::String(key.into())]);
+
+        let mean_se = (0.00005 / 3.0) / (n as f64).sqrt();
+        let mc_mean = get("mc_mean");
+        assert!((mc_mean - 0.02005).abs() <= 5.0 * mean_se,
+            "mc_mean={mc_mean:.9e}, expected 2.005e-2 within {:.2e}", 5.0 * mean_se);
+
+        let p = 0.997_300_2_f64; // P(|Z| <= 3)
+        let yield_se = (p * (1.0 - p) / n as f64).sqrt();
+        let yield_fraction = match m[&Value::String("mc_yield_fraction".into())] {
+            Value::Real(y) => y,
+            ref other => panic!("expected a Real yield, got {other:?}"),
+        };
+        assert!((yield_fraction - p).abs() <= 5.0 * yield_se,
+            "yield={yield_fraction}, expected {p} within {:.2e}", 5.0 * yield_se);
+
+        assert_eq!(get("nominal_gap"), 0.020);
+    }
+
+    #[test]
+    fn monte_carlo_bounded_distributions_stay_inside_worst_case() {
+        // A Uniform or Triangular contributor spans exactly its limits, so no sample
+        // leaves the worst case and every part is accepted over it.
+        let n = 100_000_i64;
+        let half_band = 0.00005_f64;
+        for (distribution, sigma) in [
+            (Distribution::Uniform, half_band / 3.0_f64.sqrt()),
+            (Distribution::Triangular, half_band / 6.0_f64.sqrt()),
+        ] {
+            for (plus_tol, minus_tol) in [(0.0001, 0.0), (0.0, 0.0001)] {
+                for sign in [1, -1] {
+                    let name = format!("{distribution:?} +{plus_tol}/-{minus_tol} sign {sign}");
+                    let chain = Value::List(vec![asym_drawn_from(
+                        distribution, 0.020, plus_tol, minus_tol, sign,
+                    )]);
+                    let wc = expect_map(
+                        eval_stackup("stackup_worst_case", std::slice::from_ref(&chain)),
+                    );
+                    let wc_min = scalar_si(&wc[&Value::String("worst_case_min".into())]);
+                    let wc_max = scalar_si(&wc[&Value::String("worst_case_max".into())]);
+                    let mc = expect_map(eval_stackup("monte_carlo_stackup", &[
+                        chain, Value::Int(n), Value::Int(42), len(wc_min), len(wc_max),
+                    ]));
+                    let get = |key: &str| scalar_si(&mc[&Value::String(key.into())]);
+
+                    let (mc_min, mc_max) = (get("mc_min"), get("mc_max"));
+                    assert!(wc_min <= mc_min && mc_max <= wc_max,
+                        "{name}: samples [{mc_min:e}, {mc_max:e}] leave [{wc_min:e}, {wc_max:e}]");
+                    assert_eq!(mc[&Value::String("mc_yield_fraction".into())], Value::Real(1.0),
+                        "{name}");
+                    let middle = (wc_min + wc_max) / 2.0;
+                    let five_se = 5.0 * sigma / (n as f64).sqrt();
+                    let mc_mean = get("mc_mean");
+                    assert!((mc_mean - middle).abs() <= five_se,
+                        "{name}: mc_mean={mc_mean:.9e}, expected {middle:.9e} within {five_se:.2e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn monte_carlo_agrees_across_spellings_of_the_same_fit() {
+        let sampled = h7_p6_spellings().map(|(spelling, chain, _)| {
+            let m = expect_map(eval_stackup("monte_carlo_stackup", &[
+                chain, Value::Int(10_000), Value::Int(42),
+            ]));
+            (spelling, m)
+        });
+        let (_, reference) = &sampled[2];
+        for (spelling, m) in &sampled {
+            for key in ["mc_mean", "mc_sigma", "mc_min", "mc_max", "mc_p_low", "mc_p_high"] {
+                let actual = scalar_si(&m[&Value::String(key.into())]);
+                let expected = scalar_si(&reference[&Value::String(key.into())]);
+                assert!((actual - expected).abs() <= SAME_FIT_TOL,
+                    "fit written {spelling}: {key}={actual:.9e}, about mid-tolerance {expected:.9e}");
+            }
+        }
+    }
+
+    #[test]
+    fn zero_width_band_away_from_nominal_is_exact() {
+        // Limits +0.01/+0.01 mm on 20 mm: the only possible value is 20.01 mm.
+        let chain = Value::List(vec![asym(0.020, 0.00001, -0.00001, 1)]);
+        let wc = expect_map(eval_stackup("stackup_worst_case", std::slice::from_ref(&chain)));
+        let only_value = scalar_si(&wc[&Value::String("worst_case_min".into())]);
+        assert_eq!(only_value, scalar_si(&wc[&Value::String("worst_case_max".into())]));
+
+        let m = expect_map(eval_stackup("monte_carlo_stackup", &[
+            chain, Value::Int(500), Value::Int(42), len(0.020005), len(0.020015),
+        ]));
+        for key in ["mc_mean", "mc_min", "mc_max", "mc_p_low", "mc_p_high"] {
+            assert_eq!(scalar_si(&m[&Value::String(key.into())]), only_value, "{key}");
+        }
+        assert_eq!(scalar_si(&m[&Value::String("mc_sigma".into())]), 0.0);
+        assert_eq!(m[&Value::String("mc_yield_fraction".into())], Value::Real(1.0));
     }
 
     // ─── diagnose() classifier tests (step-3 RED; GREEN after step-4) ────────

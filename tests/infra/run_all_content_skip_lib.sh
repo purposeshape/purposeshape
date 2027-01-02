@@ -13,7 +13,10 @@
 #       left in this lib's own state.
 # Production-inert: the engine does nothing (no decision lines, every member
 # kept) unless REIFY_RUN_ALL_CONTENT_SKIP=1, <inbound-role> is merge, and a
-# state path resolves from <infra-dir> through run-all-ledger-paths-lib.sh.
+# state path resolves from <infra-dir> through run-all-ledger-paths-lib.sh. It
+# also does nothing, and so leaves the state ledger alone, while dark-factory's
+# test-unit cache has the class `infra` on: that cache then decides which
+# members need not run (docs/prds/v0_6/skip-unchanged-tests.md, decision 2).
 #
 # State it owns: the _RA_SKIP_* / _RA_STATE_* variables below, written by the
 # engine and read by the write; run_all.sh reads only _RA_SKIP_KEPT.
@@ -21,7 +24,8 @@
 # Knobs: REIFY_RUN_ALL_CONTENT_SKIP, REIFY_RUN_ALL_SKIP_MAX_AGE_HOURS (default
 # 24), REIFY_RUN_ALL_SKIP_MAX_MERGES (default 25), RUN_ALL_SKIP_CLOSURES_MANIFEST
 # (default: run-all-skip-closures.manifest beside this lib), and the
-# ledger-path knobs run-all-ledger-paths-lib.sh reads.
+# ledger-path knobs run-all-ledger-paths-lib.sh reads. Of the test-unit cache's
+# session: DF_VERIFY_UNITS and DF_VERIFY_UNITS_ON.
 #
 # Depends on scripts/lib_git_env_scrub.sh (every git call) and
 # tests/infra/run-all-ledger-paths-lib.sh (the state and flaky-ledger paths),
@@ -179,6 +183,16 @@ _ra_skip_closure_specs() {
     mapfile -t _RA_SKIP_SPECS <<< "${_list%$'\n'}"
 }
 
+# _ra_skip_stood_down — 0 while a test-unit cache session has `infra` among its
+# classes on. DF_VERIFY_UNITS_ON is a comma-joined list of class names.
+_ra_skip_stood_down() {
+    [ -n "${DF_VERIFY_UNITS:-}" ] || return 1
+    case ",${DF_VERIFY_UNITS_ON:-}," in
+        *,infra,*) return 0 ;;
+    esac
+    return 1
+}
+
 # _ra_skip_engine <infra-dir> <inbound-role> [member...] — the driver. Called
 # from the POOL path AFTER the H3 exclusion filter and BEFORE the pool/serial
 # partition. Prints a per-member decision line and returns, in _RA_SKIP_KEPT,
@@ -199,6 +213,7 @@ _ra_skip_engine() {
     # that misconfigured host runs the full pool LOUDLY, every merge verify.
     [ "${REIFY_RUN_ALL_CONTENT_SKIP:-}" = "1" ] || return 0
     [ "$_role" = "merge" ] || return 0
+    ! _ra_skip_stood_down || return 0
     _RA_SKIP_STATE="$(run_all_skip_state_path "$_infra_dir")"
     if [ -z "$_RA_SKIP_STATE" ]; then
         if run_all_ledgers_main_checkout_unresolved "$_infra_dir"; then

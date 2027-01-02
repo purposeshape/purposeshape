@@ -73,7 +73,7 @@ use crate::constraint_form::ConstraintForm;
 use crate::core_seam;
 use crate::declarations::{ARGUMENTS, BRACES, DEFINITION, MADE_ARGUMENTS, MEMBER_KINDS, TABLE};
 use crate::failure::{InstanceFailure, Unbuilt};
-use crate::given_arguments::GivenArguments;
+use crate::given_arguments::{GivenArguments, handed_in};
 use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
 use crate::member_evaluation;
@@ -98,7 +98,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 29;
+    const VERSION: u32 = 32;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -527,25 +527,33 @@ fn read_handed(arguments: Option<GivenArguments<'_>>) -> Vec<HandedRead> {
 
 /// What the constraints of an instance with `table` and `braces` can read
 /// from outside: each parameter `arguments` give that they read, and the
-/// names of the braces' writer they read.
-fn outside(
-    table: &MemberTable,
+/// names of the braces' writer they read, by each table's record for the
+/// paths the instance is handed, which leaves out what is read only by an
+/// argument that one of those paths replaces. What the writer is handed
+/// tells no record apart: its names are those its plain form reads
+/// ([`reify_eval_source::Readable::writer`]), so they may include one read
+/// only by an argument that a path handed to the writer replaces.
+fn outside<'t>(
+    table: &'t MemberTable,
     arguments: Option<GivenArguments<'_>>,
-    braces: Option<&WrittenBraces>,
+    braces: Option<&'t WrittenBraces>,
 ) -> OutsideReads {
+    let handed = handed_in(arguments);
+    let inside = |table: &'t MemberTable| &table.reads_by_handed().where_handed(&handed).inside;
+    let own = inside(table);
+    let braces = braces.map(|braces| inside(&braces.table));
     let read = |parameter: &PathName| {
-        table.reads().inside.parameters.contains(parameter.as_str())
-            || braces.is_some_and(|braces| {
-                let inside = &braces.table.reads().inside;
-                inside.parameters.contains(parameter.as_str())
-            })
+        [Some(own), braces]
+            .into_iter()
+            .flatten()
+            .any(|inside| inside.parameters.contains(parameter.as_str()))
     };
     OutsideReads {
         arguments: arguments
             .map(|arguments| arguments.parameters().into_iter().filter(read).collect())
             .unwrap_or_default(),
         writer: braces
-            .map(|braces| braces.table.reads().inside.writer.iter().cloned().collect())
+            .map(|inside| inside.writer.iter().cloned().collect())
             .unwrap_or_default(),
     }
 }
@@ -580,7 +588,8 @@ mod unit_tests {
     };
     use crate::step_map;
     use crate::test_support::{
-        arguments_changed, compiled, in_entry, member_of, member_step, written_by,
+        arguments_changed, compiled, in_entry, length, member_of, member_step, problem_in,
+        values_by_path, written_by,
     };
     use crate::unit_key;
     use crate::{Host, HostAnswer, MemberKinds, Settings};
@@ -865,6 +874,53 @@ mod unit_tests {
         let problem = of_asm("Top");
         assert_eq!(problem.outside.arguments, [name("span"), name("gap")]);
         assert_eq!(problem.outside.writer, [name("s")]);
+    }
+
+    /// A parameter only an argument by name reads is no outside read of an
+    /// instance handed a path that replaces that argument, whether a
+    /// constraint of its definition would have read it on or one of its
+    /// braces: `a` reaches the leaf in `n` alone. An instance opened from a
+    /// value that carries the path reads as `m` does.
+    #[test]
+    fn a_parameter_only_a_replaced_argument_reads_is_no_outside_read() {
+        let definitions = compiled(
+            "structure def Leaf { param t : Length = 1mm }\n\
+             structure def Mid { param a : Length = 1mm  param b : Length = 1mm  \
+             sub leaf : Leaf { t = self.a }  constraint self.leaf.t <= 9mm  constraint b <= 9mm }\n\
+             structure def Bare { param a : Length = 1mm  sub leaf : Leaf { t = self.a } }\n\
+             structure def Top { param v : Length = 2mm  \
+             sub m : Mid { a = self.v  b = self.v  leaf.t = 4mm }  \
+             sub n : Mid { a = self.v  b = self.v }  \
+             sub p : Bare { a = self.v  leaf.t = 4mm  constraint leaf.t <= 9mm }  \
+             sub q : Bare { a = self.v  constraint leaf.t <= 9mm } }\n",
+        );
+        let read = |definition: &str, sub: &str| {
+            problem(&definitions, definition, Some(("Top", sub)))
+                .expect("the sub's problem")
+                .outside
+                .arguments
+        };
+        assert_eq!(read("Mid", "m"), [name("b")]);
+        assert_eq!(read("Mid", "n"), [name("a"), name("b")]);
+        assert_eq!(read("Bare", "p"), []);
+        assert_eq!(read("Bare", "q"), [name("a")]);
+
+        let fields = ["a", "b"].map(|parameter| MadeArgument {
+            parameter: name(parameter),
+            value: length(2.0),
+            undefined: None,
+        });
+        let carried = values_by_path(&[("leaf.t", length(4.0))]);
+        let without = MadeArguments::new(fields.to_vec());
+        let with = without.clone().with_by_path(carried);
+        let opened = |made: &MadeArguments| {
+            let given = Some(GivenArguments::Made(made));
+            problem_in(&definitions, "Mid", given, None)
+                .outside
+                .arguments
+        };
+        assert_eq!(opened(&with), [name("b")]);
+        assert_eq!(opened(&without), [name("a"), name("b")]);
     }
 
     /// Leo's ruling of 2026-12-01 (Q-I3): what an argument makes is its

@@ -1,12 +1,13 @@
 //! How the affect pass (leaf γ₁ #11836) names and lists the sources of a
-//! form's table ([`crate::affect_forms`]): its unknowns and parameters, the
+//! form's table ([`crate::definition_forms`]): its unknowns and parameters, the
 //! `auto`s anchored at its members and at what it writes one level below,
 //! and the `auto`s it writes by path (its claims, leaf ψ₄ #12087) with the
 //! guard tests of each hop; and how it names what a table's braces read of
-//! the instance that wrote them ([`braces_read`], #13156), and the entries a
-//! forall block's element stands at ([`element_places`]). These are the
-//! names every layer above reads and records by; nothing here reads a
-//! closure.
+//! the instance that wrote them ([`braces_read`], #13156); the entries a
+//! forall block over a keyed collection gives a verdict on
+//! ([`entries_ranged_over`]), and how what can affect a constraint is told
+//! verdict by verdict ([`ConstraintSources`], #13237). These are the names
+//! every layer above reads and records by; nothing here reads a closure.
 
 use std::collections::{BTreeSet, HashSet};
 use std::hash::Hash;
@@ -16,16 +17,17 @@ use reify_core::{
     AutoAnchor, AutoSite, AutoSiteSegment, PathElement, PathKey, PathName, PathStep, Type,
 };
 
-use crate::affect_forms::{BelowKey, Form, Forms, WrittenBelow};
 use crate::constructor_auto::ConstructorAuto;
+use crate::definition_forms::{BelowKey, Form, Forms, WrittenBelow};
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
 use crate::hop_declarations::next_definitions;
-use crate::member_table::{DeclaredType, Member, MemberTable};
-use crate::reference_table::{Reference, ReferenceRoot};
+use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
+use crate::reference_table::Reference;
 use crate::sub_placement::At;
-use crate::table_affects::{ClaimHops, HopGuards, Source, WriterRead};
-use crate::table_walk::{Frame, named, walk};
+use crate::table_affects::{ClaimHops, HopGuards, Source, VerdictAt, WriterRead};
+use crate::table_frame::{EntryAt, Frame};
+use crate::table_walk::{named, walk};
 use crate::unit::{Argument, PathArgument, Unit};
 
 /// The sources that can affect one thing.
@@ -59,29 +61,76 @@ pub(crate) fn readable_below<'f, 'd>(
     forms.written(form, member)
 }
 
-/// Where the elements the forall block of `frame` ranges over are, each by the
-/// root and the steps a reference to it has: the entries of a keyed
-/// collection. None for a list collection, whose elements are given nothing,
-/// nor for a block over values, whose own unit is read.
-pub(crate) fn element_places<'d>(
-    forms: &Forms<'d>,
-    frame: Frame<'d, Form<'d>>,
-) -> Vec<(ReferenceRoot, Vec<PathStep>)> {
-    let Some(ForallOver::Collection { root, steps }) = frame.element else {
+/// The entries a forall block over `over`, standing in `frame`, gives a
+/// verdict on, each key once, by its text: those of a keyed collection, of
+/// every declaration of it. None for a list collection, whose elements are
+/// given nothing, nor for a block over values, whose own unit is read: the
+/// source names the elements of neither.
+pub(crate) fn entries_ranged_over<'d>(frame: Frame<'d>, over: &'d ForallOver) -> Vec<EntryAt<'d>> {
+    let ForallOver::Collection { root, steps } = over else {
         return Vec::new();
     };
-    let (root, form) = match root {
-        CollectionRoot::Instance => (ReferenceRoot::Instance, Some(frame.instance)),
-        CollectionRoot::Writer => (ReferenceRoot::Writer, frame.writer),
+    let form = match root {
+        CollectionRoot::Instance => Some(frame.instance),
+        CollectionRoot::Writer => frame.writer,
     };
-    let (Some(form), [PathStep::Member(name)]) = (form, steps.as_slice()) else {
+    let (Some(form), [PathStep::Member(collection)]) = (form, steps.as_slice()) else {
         return Vec::new();
     };
-    named(&form.definition.members, name)
+    let mut keys: Vec<&PathKey> = named(&form.definition.members, collection)
         .into_iter()
-        .flat_map(|member| readable_below(forms, form, member))
-        .map(|entry| (root.clone(), entry.key.steps()))
+        .filter_map(|member| match &member.collection {
+            Some(CollectionMember::Keyed(entries)) => Some(entries),
+            _ => None,
+        })
+        .flatten()
+        .map(|entry| &entry.key)
+        .collect();
+    keys.sort_by_key(|key| key.as_str());
+    keys.dedup();
+    keys.into_iter()
+        .map(|key| EntryAt {
+            root: *root,
+            collection,
+            key,
+        })
         .collect()
+}
+
+/// What can affect one constraint of a table.
+pub(crate) struct ConstraintSources {
+    /// What it reads but for an element: of a constraint that is no forall
+    /// block, and of a block whose elements the source does not name, all the
+    /// pass reads of it; of every other block, what each of its verdicts reads.
+    pub(crate) at_no_element: Sources,
+    /// Of a forall block over a keyed collection, each entry with what the
+    /// verdict on it reads, [`Self::at_no_element`] included, by key.
+    pub(crate) at_entries: Vec<(PathKey, Sources)>,
+}
+
+/// A verdict of a table's constraints, and what can affect it.
+pub(crate) struct VerdictSources {
+    pub(crate) at: VerdictAt,
+    pub(crate) sources: Sources,
+}
+
+impl ConstraintSources {
+    /// Each verdict of the constraint, the one numbered `constraint`,
+    /// ascending: one per entry where it is a block over a keyed collection
+    /// that has one, else one alone.
+    pub(crate) fn verdicts(self, constraint: u64) -> Vec<VerdictSources> {
+        let verdict = |(entry, sources)| VerdictSources {
+            at: VerdictAt { constraint, entry },
+            sources,
+        };
+        if self.at_entries.is_empty() {
+            return vec![verdict((None, self.at_no_element))];
+        }
+        self.at_entries
+            .into_iter()
+            .map(|(key, sources)| verdict((Some(key), sources)))
+            .collect()
+    }
 }
 
 /// One thing braces read by a path from the instance that wrote them.
@@ -564,12 +613,12 @@ pub(crate) fn named_sources(definition: &Definition) -> SourceOrder {
     sources
 }
 
-/// The numbers of the constraints of `constraints` `source` can affect.
-pub(crate) fn numbers_holding(constraints: &[Sources], source: &Source) -> Vec<u64> {
-    (0u64..)
-        .zip(constraints)
-        .filter(|(_, read)| read.contains(source))
-        .map(|(number, _)| number)
+/// Those of `verdicts` that `source` can affect, in their order.
+pub(crate) fn verdicts_holding(verdicts: &[VerdictSources], source: &Source) -> Vec<VerdictAt> {
+    verdicts
+        .iter()
+        .filter(|verdict| verdict.sources.contains(source))
+        .map(|verdict| verdict.at.clone())
         .collect()
 }
 

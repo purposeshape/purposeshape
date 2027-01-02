@@ -9,11 +9,14 @@
 //! owner is named by one of these types; a place below any other root is
 //! typed steps, `Vec<PathStep>`, whose field's doc names that root (the
 //! loop report's places, below the instance that wrote the arguments, in
-//! `solve_results.rs`; what blocks a solve, below its instance, in
-//! `solve_failure.rs`).
+//! `solve_results.rs`), or whose type says which of two it is (what blocks a
+//! solve, `BlockedAt`, below its instance or below the instance that wrote
+//! it, in `solve_failure.rs`).
 //!
 //! A module of its own so that the decision, the reasons and the walk under
 //! a trial each name what they read by importing downward.
+
+use std::borrow::Cow;
 
 use reify_core::PathStep;
 use reify_eval_core::{Hash128, Step};
@@ -24,7 +27,9 @@ use crate::content::content_of;
 use crate::step_map;
 
 /// A constraint's verdict below the owner: a constraint, a block's
-/// element, or one of either inside an instance below.
+/// element, or one of either inside an instance below. Of a block whose
+/// elements the source does not name, the block's own name is every one of
+/// its verdicts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ConstraintName {
     steps: Vec<Step>,
@@ -96,6 +101,20 @@ impl ConstraintName {
     /// The verdict at `steps` below the owner.
     pub(crate) fn below_owner(steps: Vec<Step>) -> Self {
         Self { steps }
+    }
+
+    /// The constraint this is a verdict of: itself, or, for a block's
+    /// element, the block. The one home of that rule.
+    pub(crate) fn constraint(&self) -> Cow<'_, Self> {
+        match self.steps.split_last() {
+            Some((element, block))
+                if step_map::element_of(element).is_some()
+                    && block.last().is_some_and(step_map::is_constraint) =>
+            {
+                Cow::Owned(Self::below_owner(block.to_vec()))
+            }
+            _ => Cow::Borrowed(self),
+        }
     }
 
     /// Its steps below the owner, typed.
@@ -207,4 +226,31 @@ pub struct TermCause(pub(crate) Cause);
 /// `steps`, each typed, in order.
 pub(crate) fn typed(steps: &[Step]) -> Vec<PathStep> {
     steps.iter().flat_map(step_map::typed).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{PathElement, PathKey, PathName};
+    use reify_eval_core::Step;
+
+    use super::ConstraintName;
+    use crate::step_map;
+
+    /// The constraint a verdict is of: a constraint's one verdict names it,
+    /// and a block's verdict on an entry names the block, whether the
+    /// constraint is an instance's own or in its braces, and at any depth.
+    #[test]
+    fn a_verdict_is_of_its_constraint_or_of_the_block_it_is_an_element_s_of() {
+        let named = |steps: &[Step]| ConstraintName::below_owner(steps.to_vec());
+        let on_a = step_map::element(&PathElement::Key(PathKey::new("a")));
+        let sub = step_map::member(&PathName::new("xs").expect("an identifier"));
+        for constraint in [step_map::constraint(1), step_map::braces_constraint(1)] {
+            for instance in [vec![], vec![sub.clone()], vec![sub.clone(), on_a.clone()]] {
+                let block = [instance, vec![constraint.clone()]].concat();
+                assert_eq!(*named(&block).constraint(), named(&block));
+                let verdict = named(&[block.clone(), vec![on_a.clone()]].concat());
+                assert_eq!(*verdict.constraint(), named(&block), "{verdict:?}");
+            }
+        }
+    }
 }

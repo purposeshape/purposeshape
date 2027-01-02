@@ -12,7 +12,8 @@
 #                            suite's stem may be a prefix of another's.
 #   seed_harness_init        the stubs, capture files, lane logs and detectors
 #                            alone, for a suite that owns its own _TMPDIRS,
-#                            EXIT trap and init_isolated_lane_root call. It
+#                            EXIT trap and init_isolated_lane_root call, as
+#                            test_warm_lane_pool.sh does for its Block FC. It
 #                            installs no trap, because bash EXIT traps do not
 #                            stack.
 # Either one arms the lane-isolation detectors as end-of-suite finalizers, and

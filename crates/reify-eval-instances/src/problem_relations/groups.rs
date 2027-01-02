@@ -5,8 +5,8 @@
 //! The links are those the second output's pass groups a definition's
 //! sources by (`AffectClosures::links` in reify-eval-source), taken here
 //! from what each unknown reaches for the arguments and braces the instance
-//! was given: each constraint named, own or one level below, links every
-//! unknown it counts for; an instance below reached whole links every
+//! was given: each verdict named, own or one level below, a constraint's or a
+//! forall block's on one entry, links every unknown it counts for; an instance below reached whole links every
 //! unknown reaching it whole with every unknown reaching anything inside
 //! it; each tie class of an instance below, whose inputs some link inside
 //! it reads together at any depth, links every unknown reaching one of
@@ -36,7 +36,8 @@ use reify_eval_source::{BelowTies, Source, TableAffects, TieClass, link_groups};
 
 use super::by_source::BySource;
 use crate::affect::{
-    Affectors, BelowReach, Input, ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup,
+    BelowReach, Input, InstanceBelow, ObjectiveRelation, Reach, Reached, UnknownAffects,
+    UnknownGroup,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::problem::{GuardAt, Problem};
@@ -52,9 +53,9 @@ pub(super) struct Listed<'a> {
     /// What each of them reaches, in the same order.
     pub(super) unknowns: &'a [UnknownAffects],
     pub(super) objectives: &'a [ObjectiveRelation],
-    /// What can affect each term of an objective the instance writes in the
-    /// braces of an instance below.
-    pub(super) braces_terms: &'a [Affectors],
+    /// The instances below, each with what can affect each term of an
+    /// objective the instance writes in its braces.
+    pub(super) instances_below: &'a [InstanceBelow],
     /// The relation of the definition's own table.
     pub(super) own: &'a TableAffects,
     /// The relation of the braces its declarer wrote, where it wrote them.
@@ -79,7 +80,12 @@ pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
         .iter()
         .flat_map(|objective| &objective.terms)
         .map(|term| &term.affected_by)
-        .chain(listed.braces_terms)
+        .chain(
+            listed
+                .instances_below
+                .iter()
+                .flat_map(|below| &below.braces_terms),
+        )
         .map(|affected_by| {
             affected_by
                 .unknowns
@@ -131,17 +137,17 @@ pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
 }
 
 /// The links among the unknowns whose reaches are `reaches`, by their
-/// positions: each constraint named, each instance below reached whole,
+/// positions: each verdict named, each instance below reached whole,
 /// and each tie class of an instance below, with the unknowns it links.
 fn links(reaches: &[&Reach], ties: &[BelowTies]) -> Vec<HashSet<usize>> {
-    let mut by_constraint: HashMap<&ConstraintName, HashSet<usize>> = HashMap::new();
+    let mut by_verdict: HashMap<&ConstraintName, HashSet<usize>> = HashMap::new();
     for (at, reach) in reaches.iter().enumerate() {
-        for constraint in &reach.constraints {
+        for verdict in &reach.constraints {
             step();
-            by_constraint.entry(constraint).or_default().insert(at);
+            by_verdict.entry(verdict).or_default().insert(at);
         }
     }
-    let mut links: Vec<HashSet<usize>> = by_constraint.into_values().collect();
+    let mut links: Vec<HashSet<usize>> = by_verdict.into_values().collect();
     // One link for each instance reached whole, however many unknowns reach
     // it so.
     let whole: HashSet<&[PathStep]> = reaches

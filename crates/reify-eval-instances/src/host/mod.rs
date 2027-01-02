@@ -7,6 +7,7 @@ mod core_calls;
 mod core_counts;
 mod core_report;
 mod demand;
+mod hint;
 mod load;
 #[cfg(test)]
 mod offered_checks;
@@ -19,12 +20,12 @@ mod scenario_g2;
 mod scenario_g3;
 mod stored_results;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use reify_core::{DefinitionName, InstancePath, PathStep};
 use reify_eval_core::{Input, InputKey, Path, Snapshot, Step};
-use reify_eval_source::DefinitionList;
+use reify_eval_source::{ConstraintReads, DefinitionList};
 
 pub use answer::{
     AnswerFailure, BestPointAnswer, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer,
@@ -39,13 +40,14 @@ pub use core_calls::Registration;
 pub use core_counts::CoreCounts;
 pub use core_report::CoreReport;
 pub use demand::DemandError;
+pub use hint::{HintAnswer, HintedUnknown};
 pub use stored_results::StoredResults;
 
 use crate::cause_follow::{
     self, FailureFollowing, FailureGot, FailureNext, FailureWanted, FollowerSeam, Following,
 };
 use crate::cell_result::CellResult;
-use crate::constraint_name::{self, PlaceName};
+use crate::constraint_name::PlaceName;
 use crate::core_seam::Read;
 use crate::measured::Measured;
 use crate::member_kinds::MemberKinds;
@@ -73,6 +75,10 @@ pub struct Loaded {
     /// key of its unit: what the host shows a report with. It is no input of
     /// `snapshot`, and no node reads it (contract 3.1).
     argument_texts: BTreeMap<InputKey, Arc<str>>,
+    /// What the constraints of each definition read that is decided below
+    /// them, by the definition: what the host answers a hint from. No input
+    /// of `snapshot` either.
+    constraint_reads: HashMap<DefinitionName, Vec<ConstraintReads>>,
 }
 
 /// Inputs a program is loaded with beside its own: a solve's candidates or
@@ -219,6 +225,7 @@ impl Host {
             inputs,
             extra,
             argument_texts: load::argument_texts(definitions),
+            constraint_reads: load::constraint_reads(definitions),
         }
     }
 
@@ -319,7 +326,8 @@ impl Host {
     /// and as a cell's otherwise, so a constraint that reads an unknown
     /// whose solve is blocked starts at the unknown, unless the solve names
     /// it among the constraints that blocked it; for a solve's own
-    /// "blocked", what blocks it, below the solve's instance
+    /// "blocked", what blocks it, which the solve names below its instance
+    /// or below the instance that wrote it, named below the root
     /// ([`SolveFailure::below`]). None where the answer is no blocked
     /// failure.
     // G-allow: the corpus runner compares its `blocked_by` rows with it (PRD solve-on-the-core 12.1 rule 9); the session layer (#10551) will explain a blocked answer by it
@@ -337,9 +345,8 @@ impl Host {
         if let Some(SolvesOwn::Solve(own @ SolveFailure::Blocked { .. })) =
             SolveFailure::own_of(&failure)
         {
-            let instance = constraint_name::typed(&cause_follow::solving_instance(&steps));
-            return Ok(match own.below(&instance) {
-                SolveFailure::Blocked { by, .. } => Some(vec![by]),
+            return Ok(match own.below(&cause_follow::solving_instance(&steps)) {
+                SolveFailure::Blocked { by, .. } => Some(vec![by.steps().to_vec()]),
                 SolveFailure::NotBuiltYet { .. } => None,
             });
         }
@@ -596,6 +603,7 @@ impl Loaded {
             inputs,
             extra: self.extra.clone(),
             argument_texts: load::argument_texts(definitions),
+            constraint_reads: load::constraint_reads(definitions),
         }
     }
 }

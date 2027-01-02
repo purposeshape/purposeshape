@@ -16,6 +16,7 @@ mod cli_check_forall_block_over_list_value;
 mod cli_check_forall_block_over_set;
 mod cli_check_geometry_slot_args;
 mod cli_check_import_units;
+mod cli_check_interference_verdicts;
 mod cli_check_joint_dof_gates;
 mod cli_check_kernel_free_measurements;
 mod cli_check_meta_constraint;

@@ -28,6 +28,12 @@ pub(crate) enum GivenArguments<'a> {
     Made(&'a MadeArguments),
 }
 
+/// What an instance given `arguments` is handed by path
+/// ([`GivenArguments::handed_in`]): nothing for a root, which is given none.
+pub(crate) fn handed_in(arguments: Option<GivenArguments<'_>>) -> HandedIn {
+    arguments.map(GivenArguments::handed_in).unwrap_or_default()
+}
+
 /// What an instance hands a sub of its own by path: the lines of written
 /// arguments, outermost first, each with where its bindings come from
 /// ([`crate::handed_arguments::handed_to`]), and the values.
@@ -106,8 +112,8 @@ impl<'a> GivenArguments<'a> {
     /// The paths of [`GivenArguments::handed_paths`], each with whether an
     /// argument written for it is under a guard, as a value never is: which
     /// of the records of a table the instance reads
-    /// (`MemberTable::affects_by_handed`).
-    pub(crate) fn handed_in(self) -> HandedIn {
+    /// (`MemberTable::reads_by_handed`, `MemberTable::affects_by_handed`).
+    fn handed_in(self) -> HandedIn {
         match self {
             GivenArguments::Written(written) => written.handed_in(),
             GivenArguments::Made(made) => {

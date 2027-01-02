@@ -24,19 +24,24 @@
 //! [`honoured_kind`] is the one statement of which path honours which kind,
 //! naming the live task that owns honouring each refused one.
 
+use reify_compute_contract::PointTargetKind;
+use reify_ir::honored_set::HonoredSetDeclaration;
 use reify_ir::{StructureInstanceData, UnitVec3, Value};
 
+use super::point_target::{decode_point_target, decode_point_vector};
 use super::{
     DecodeFailure, HonourOwner, InputDecodeError, Target, VariantPayload, closed_set_member,
     decode_optional_target, read_direction, required_direction, required_field,
     required_variant_and_payload, spellings_of, structure_fields, table_member,
 };
 use crate::arg_acceptance::{acceleration_spec, force_spec, pressure_spec};
+use crate::compute_targets::node_patch::PointTarget;
 
 /// The trait every load conforms to: the path of a load whose kind is the
 /// fault.
 const LOAD: &str = "Load";
 const POINT_LOAD: &str = "PointLoad";
+const POINT_FORCE: &str = PointTargetKind::Force.stdlib_name();
 const PRESSURE_LOAD: &str = "PressureLoad";
 const GRAVITY: &str = "Gravity";
 
@@ -44,6 +49,7 @@ const GRAVITY: &str = "Gravity";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LoadKind {
     Point,
+    PointForce,
     Pressure,
     Gravity,
     Traction,
@@ -51,8 +57,9 @@ enum LoadKind {
 }
 
 /// The `.ri` name of each [`LoadKind`]: the one statement of that set.
-const LOAD_KINDS: [(&str, LoadKind); 5] = [
+const LOAD_KINDS: [(&str, LoadKind); 6] = [
     (POINT_LOAD, LoadKind::Point),
+    (POINT_FORCE, LoadKind::PointForce),
     (PRESSURE_LOAD, LoadKind::Pressure),
     (GRAVITY, LoadKind::Gravity),
     ("TractionLoad", LoadKind::Traction),
@@ -85,6 +92,7 @@ impl LoadPath {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppliedKind {
     Point,
+    PointForce,
     Pressure,
     Gravity,
 }
@@ -92,8 +100,9 @@ enum AppliedKind {
 /// Applying TractionLoad and BodyForce on every solver path is owned by #5800.
 const TRACTION_AND_BODY_FORCE_OWNER: u32 = 5800;
 
-/// Honouring PressureLoad and Gravity on the buckling column is owned by #7081.
-const BUCKLING_PRESSURE_AND_GRAVITY_OWNER: u32 = 7081;
+/// Honouring PressureLoad, Gravity and PointForce on the buckling column is
+/// owned by #7081.
+const BUCKLING_LOAD_KINDS_OWNER: u32 = 7081;
 
 /// Applying PressureLoad on a realized mesh is owned by #5313. The box path
 /// resolves a pressure's face by box-face name against [0,L]×[0,W]×[0,H],
@@ -111,8 +120,12 @@ fn honoured_kind(path: LoadPath, kind: LoadKind) -> Result<AppliedKind, HonourOw
     };
     match (kind, path) {
         (LoadKind::Point, _) => Ok(AppliedKind::Point),
-        (LoadKind::Pressure | LoadKind::Gravity, LoadPath::BucklingColumn) => {
-            owned_by(BUCKLING_PRESSURE_AND_GRAVITY_OWNER)
+        (
+            LoadKind::Pressure | LoadKind::Gravity | LoadKind::PointForce,
+            LoadPath::BucklingColumn,
+        ) => owned_by(BUCKLING_LOAD_KINDS_OWNER),
+        (LoadKind::PointForce, LoadPath::ElasticBox | LoadPath::ElasticRealized) => {
+            Ok(AppliedKind::PointForce)
         }
         (LoadKind::Pressure, LoadPath::ElasticRealized) => owned_by(REALIZED_PRESSURE_OWNER),
         (LoadKind::Pressure, LoadPath::ElasticBox) => Ok(AppliedKind::Pressure),
@@ -127,6 +140,7 @@ fn honoured_kind(path: LoadPath, kind: LoadKind) -> Result<AppliedKind, HonourOw
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum LoadSpec {
     Point(PointLoadSpec),
+    PointForce(PointForceSpec),
     Pressure(PressureLoadSpec),
     Gravity(GravitySpec),
 }
@@ -139,6 +153,56 @@ pub(crate) struct PointLoadSpec {
     /// The face handles the build resolved the load to (the task-4092
     /// realized-mesh seam), an undeclared field.
     pub target: Option<Target>,
+}
+
+/// A `PointForce`: `force` (N, global axes) over the node patch `target`
+/// resolves to.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PointForceSpec {
+    pub target: PointTarget,
+    pub force: [f64; 3],
+}
+
+/// INV-PD-1's C1 declaration for a `PointForce` on `solver::elastic_static`:
+/// every param reaches the load vector. The buckling solves refuse the kind
+/// ([`honoured_kind`]), so they declare nothing for it.
+#[rustfmt::skip]
+#[allow(dead_code)] // all-honored: nothing to check at run time, so only PDROP and its partition test read it
+pub(crate) const ELASTIC_STATIC_POINT_FORCE_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::elastic_static",
+    structure: "PointForce",
+    honored: &[
+        "at",
+        "force",
+        "radius",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
+
+/// INV-PD-1's C1 declaration for a `PointForce` in a `solver::multi_case`
+/// case's loads: each case solves through `solver::elastic_static`, which
+/// honors every param.
+#[rustfmt::skip]
+#[allow(dead_code)] // all-honored: nothing to check at run time, so only PDROP and its partition test read it
+pub(crate) const MULTI_CASE_POINT_FORCE_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::multi_case",
+    structure: "PointForce",
+    honored: &[
+        "at",
+        "force",
+        "radius",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
+
+/// A `PointMass`: `mass` (kg) over the node patch `target` resolves to.
+#[allow(dead_code)] // constructed by the PointMass decoder of #8255
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PointMassSpec {
+    pub target: PointTarget,
+    pub mass: f64,
 }
 
 /// A `PressureLoad`: `magnitude` pascals on `face`.
@@ -212,8 +276,8 @@ pub(crate) fn decode_loads(
     };
     let mut loads = Vec::with_capacity(items.len());
     let mut omitted = 0;
-    for item in items {
-        match decode_load(item, path) {
+    for (index, item) in items.iter().enumerate() {
+        match decode_load(item, index, path) {
             Ok(load) => loads.push(load),
             Err(err) if err.is_unresolved() => omitted += 1,
             Err(err) => return Err(err),
@@ -222,10 +286,10 @@ pub(crate) fn decode_loads(
     Ok(DecodedLoads { loads, omitted })
 }
 
-/// One item, as `path` reads it: an `Undef` item, or one with an unresolved
-/// position, is `Unresolved`. A kind `path` refuses is refused before any of
-/// its fields is read.
-fn decode_load(item: &Value, path: LoadPath) -> Result<LoadSpec, InputDecodeError> {
+/// The item `index` (0-based) of the list, as `path` reads it: an `Undef`
+/// item, or one with an unresolved position, is `Unresolved`. A kind `path`
+/// refuses is refused before any of its fields is read.
+fn decode_load(item: &Value, index: usize, path: LoadPath) -> Result<LoadSpec, InputDecodeError> {
     let data = structure_fields(item, LOAD)?;
     let kind = load_kind(&data.type_name)?;
     Ok(match honoured_kind(path, kind) {
@@ -233,6 +297,10 @@ fn decode_load(item: &Value, path: LoadPath) -> Result<LoadSpec, InputDecodeErro
             force: required_field(data, POINT_LOAD, "force", &force_spec())?,
             direction: required_direction(data, POINT_LOAD, "direction")?,
             target: point_load_target(data)?,
+        }),
+        Ok(AppliedKind::PointForce) => LoadSpec::PointForce(PointForceSpec {
+            target: decode_point_target(data, POINT_FORCE, index)?,
+            force: decode_point_vector(data, POINT_FORCE, index, "force", &force_spec())?,
         }),
         Ok(AppliedKind::Pressure) => LoadSpec::Pressure(PressureLoadSpec {
             magnitude: required_field(data, PRESSURE_LOAD, "magnitude", &pressure_spec())?,
@@ -335,18 +403,19 @@ fn fixed_direction(payload: &VariantPayload) -> Result<PressureDirection, InputD
 #[cfg(test)]
 mod tests {
     use reify_core::direction::DIRECTION_MIGRATION_HINT;
-    use reify_core::{DiagnosticCode, DimensionVector};
+    use reify_core::{DiagnosticCode, DimensionVector, SourceSpan};
     use reify_ir::{GeometryHandleId, UnitVec3, Value};
     use reify_test_support::values::direction_val;
 
     use super::*;
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::stdlib_inputs::test_support::{
-        assert_one_coded_error, down, fixed_pressure_direction, gravity_load, named_target,
-        normal_pressure_direction, point_load, pressure_load,
+        assert_one_coded_error, assert_partitions_its_structure, down, fixed_pressure_direction,
+        gravity_load, named_target, normal_pressure_direction, point_force, point_load,
+        pressure_load, with_field, without_field,
     };
     use crate::compute_targets::stdlib_inputs::{DecodeFailure, InputDecodeError, Target};
-    use crate::compute_targets::{scalar, structure};
+    use crate::compute_targets::{length, scalar, structure};
 
     const TARGET: &str = "solve_elastic_static_trampoline";
 
@@ -459,6 +528,151 @@ mod tests {
         );
     }
 
+    // ── PointForce (coordinate-target-fea β) ────────────────────────────────
+
+    const AT: [f64; 3] = [0.5, 0.025, 0.025];
+
+    /// A PointForce of (1, −2, −75) N over 10 mm around [`AT`].
+    fn head_force() -> Value {
+        point_force(AT, [1.0, -2.0, -75.0], 0.01)
+    }
+
+    #[test]
+    fn a_point_force_decodes_in_order_on_both_elastic_paths() {
+        let span = SourceSpan::new(57, 101);
+        let Value::StructureInstance(data) = head_force() else {
+            unreachable!("the load builders mint a StructureInstance");
+        };
+        let spanned = Value::StructureInstance(Box::new(data.with_source_span(Some(span))));
+        let loads = Value::List(vec![
+            point_load(newtons(7.0), down()),
+            spanned,
+            gravity_load(g(), down()),
+        ]);
+        for path in [LoadPath::ElasticBox, LoadPath::ElasticRealized] {
+            let decoded = decode_loads(&loads, path)
+                .unwrap_or_else(|err| panic!("{path:?} honours a PointForce, got {err:?}"));
+            assert_eq!(decoded.omitted, 0, "{path:?}");
+            assert_eq!(
+                decoded.loads,
+                [
+                    point(7.0, [0.0, 0.0, -1.0]),
+                    LoadSpec::PointForce(PointForceSpec {
+                        target: PointTarget {
+                            at: AT,
+                            radius: 0.01,
+                            span: Some(span),
+                        },
+                        force: [1.0, -2.0, -75.0],
+                    }),
+                    LoadSpec::Gravity(GravitySpec {
+                        magnitude: 9.81,
+                        direction: unit([0.0, 0.0, -1.0]),
+                    }),
+                ],
+                "{path:?}"
+            );
+        }
+    }
+
+    /// A field that cannot place or apply the force fails the whole decode at
+    /// `PointForce #<i>: <field>`, `i` the item's 0-based position in the
+    /// WHOLE list: here behind an applied load and an omitted one.
+    #[test]
+    fn a_point_force_field_error_names_its_position_in_the_whole_list() {
+        let vector =
+            |components: &[f64]| Value::Vector(components.iter().copied().map(newtons).collect());
+        let cases = [
+            ("at", without_field(head_force(), "at"), "missing"),
+            ("force", without_field(head_force(), "force"), "missing"),
+            ("radius", without_field(head_force(), "radius"), "missing"),
+            (
+                "radius",
+                with_field(head_force(), "radius", length(-0.001)),
+                "expected a non-negative finite Length, got -0.001",
+            ),
+            (
+                "force",
+                with_field(head_force(), "force", newtons(75.0)),
+                "expected Vector3, got ",
+            ),
+            (
+                "force",
+                with_field(head_force(), "force", vector(&[1.0, 2.0])),
+                "expected Vector3, got 2 components",
+            ),
+            (
+                "force",
+                with_field(head_force(), "force", vector(&[0.0, f64::INFINITY, 0.0])),
+                "expected a finite number, got inf",
+            ),
+        ];
+        for (field, item, reason) in cases {
+            let err = decode(vec![point_load(newtons(7.0), down()), Value::Undef, item])
+                .expect_err("the field cannot place or apply the force");
+            assert!(
+                matches!(
+                    err.failure,
+                    DecodeFailure::PointTargetFieldInvalid { index: 2, .. }
+                ),
+                "{field}: {err:?}"
+            );
+            let path = format!("PointForce #2: {field}: ");
+            assert!(
+                err.to_string().starts_with(&format!("{path}{reason}")),
+                "{field}: {err}"
+            );
+            assert_one_coded_error(
+                &err.into_failed(TARGET),
+                DiagnosticCode::FeaPointTargetFieldInvalid,
+                &path,
+            );
+        }
+    }
+
+    /// The backstop behind the compile-time refusal of a wrong-dimension
+    /// force: a hand-built one is refused by the shared dimension rule.
+    #[test]
+    fn a_dimensionless_point_force_component_is_rejected_naming_its_field() {
+        let force = Value::Vector(vec![newtons(0.0), Value::Real(0.0), newtons(-75.0)]);
+        let err = decode_err(with_field(head_force(), "force", force));
+        assert_rejected_at(&err, "PointForce.force");
+        assert_one_coded_error(
+            &err.into_failed(TARGET),
+            DiagnosticCode::DimensionedArgRejected,
+            "PointForce.force",
+        );
+    }
+
+    #[test]
+    fn a_point_force_with_an_unresolved_position_is_omitted_quietly() {
+        let partly_undef = Value::Vector(vec![newtons(0.0), Value::Undef, newtons(-75.0)]);
+        for item in [
+            with_field(head_force(), "at", Value::Undef),
+            with_field(head_force(), "radius", Value::Undef),
+            with_field(head_force(), "force", Value::Undef),
+            with_field(head_force(), "force", partly_undef),
+        ] {
+            assert_eq!(
+                decode_loads(
+                    &Value::List(vec![item.clone(), point_load(newtons(7.0), down())]),
+                    LoadPath::ElasticBox
+                ),
+                Ok(DecodedLoads {
+                    loads: vec![point(7.0, [0.0, 0.0, -1.0])],
+                    omitted: 1,
+                }),
+                "{item:?} must be omitted, and counted, and its neighbour kept"
+            );
+        }
+    }
+
+    #[test]
+    fn each_point_force_declaration_partitions_point_force() {
+        assert_partitions_its_structure(&ELASTIC_STATIC_POINT_FORCE_HONORED_SET);
+        assert_partitions_its_structure(&MULTI_CASE_POINT_FORCE_HONORED_SET);
+    }
+
     /// The decoder types the face; whether it is applicable is the solver's.
     #[test]
     fn a_pressure_load_with_no_face_decodes_with_no_face() {
@@ -501,6 +715,7 @@ mod tests {
             LoadSpec::Point(point) => point.force,
             LoadSpec::Pressure(pressure) => pressure.magnitude,
             LoadSpec::Gravity(gravity) => gravity.magnitude,
+            LoadSpec::PointForce(force) => panic!("{force:?} is a vector, not a magnitude"),
         }
     }
 
@@ -818,10 +1033,13 @@ mod tests {
     fn every_load_kind_on_every_path_is_applied_or_refused_naming_its_owner() {
         use LoadPath::{BucklingColumn, ElasticBox, ElasticRealized};
         const PATHS: [LoadPath; 3] = [ElasticBox, ElasticRealized, BucklingColumn];
-        let matrix: [(&str, LoadPath, Option<u32>); 15] = [
+        let matrix: [(&str, LoadPath, Option<u32>); 18] = [
             ("PointLoad", ElasticBox, None),
             ("PointLoad", ElasticRealized, None),
             ("PointLoad", BucklingColumn, None),
+            ("PointForce", ElasticBox, None),
+            ("PointForce", ElasticRealized, None),
+            ("PointForce", BucklingColumn, Some(7081)),
             ("PressureLoad", ElasticBox, None),
             ("PressureLoad", ElasticRealized, Some(5313)),
             ("PressureLoad", BucklingColumn, Some(7081)),
@@ -849,6 +1067,7 @@ mod tests {
         }
         let well_formed = |kind: &str| match kind {
             "PointLoad" => point_load(newtons(1.0), down()),
+            "PointForce" => head_force(),
             "PressureLoad" => pressure_load(
                 pascals(1.0),
                 named_target("x_max"),
@@ -859,6 +1078,7 @@ mod tests {
         };
         let decoded_kind = |load: &LoadSpec| match load {
             LoadSpec::Point(_) => "PointLoad",
+            LoadSpec::PointForce(_) => "PointForce",
             LoadSpec::Pressure(_) => "PressureLoad",
             LoadSpec::Gravity(_) => "Gravity",
         };

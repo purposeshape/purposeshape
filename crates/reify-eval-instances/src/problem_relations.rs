@@ -36,24 +36,29 @@
 //! (`OwnProblem::inputs_given_to`), so where the argument depends on that
 //! unknown through another instance, both solves answer a `cycle` in a
 //! model with no loop.
+//!
+//! A verdict the second output names, a constraint's or a forall block's on
+//! one entry ([`VerdictAt`], #13237), is named by the core steps the verdict
+//! itself has below the instance ([`Table::verdict`]), so a name the relation
+//! lists and one a walk read are equal.
 
 use std::collections::HashMap;
 
-use reify_core::PathStep;
+use reify_core::{PathElement, PathStep};
 use reify_eval_core::Step;
 use reify_eval_source::{
-    ArgumentReads, BelowDirectly, GapPlace, InputsReached, MemberTable, ObjectiveAffects,
-    PlaceAffects, Reach as SourceReach, Reached as SourceReached, ReachedDirectly, Source,
-    TableAffects, WrittenValue,
+    ArgumentReads, BelowDirectly, GapPlace, InputsReached, InstanceBelow as SourceInstanceBelow,
+    MemberTable, ObjectiveAffects, PlaceAffects, Reach as SourceReach, Reached as SourceReached,
+    ReachedDirectly, Source, TableAffects, VerdictAt, WrittenValue,
 };
 
 use crate::affect::{
-    Affectors, ArgumentRead, ArgumentRelation, BelowReach, Input, InputAffects, ObjectiveRelation,
-    Place, PlaceRelation, ProblemRelation, Reach, Reached, TermRelation, UnknownAffects,
-    UnknownsBelow,
+    Affectors, ArgumentRead, ArgumentRelation, BelowReach, Input, InputAffects, InstanceBelow,
+    ObjectiveRelation, Place, PlaceRelation, ProblemRelation, Reach, Reached, TermRelation,
+    UnknownAffects, UnknownsBelow,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
-use crate::given_arguments::GivenArguments;
+use crate::given_arguments::{GivenArguments, handed_in};
 use crate::problem::{GuardAt, GuardedLink, LinkGuards, Problem, UnknownAt};
 use crate::step_map;
 use crate::written_braces::WrittenBraces;
@@ -76,7 +81,7 @@ fn records<'t>(
     arguments: Option<GivenArguments<'_>>,
     braces: Option<&'t WrittenBraces>,
 ) -> (&'t TableAffects, Option<&'t TableAffects>) {
-    let handed = arguments.map(GivenArguments::handed_in).unwrap_or_default();
+    let handed = handed_in(arguments);
     (
         table.affects_by_handed().where_handed(&handed),
         braces.map(|braces| braces.table.affects_by_handed().where_handed(&handed)),
@@ -116,17 +121,17 @@ pub(crate) fn relation_of(
         .chain(braced.into_iter().flat_map(|braced| &braced.objectives))
         .map(|objective| names.objective(objective))
         .collect();
-    let braces_terms: Vec<Affectors> = own
-        .braces_terms
+    let instances_below: Vec<InstanceBelow> = own
+        .instances_below
         .iter()
-        .map(|sources| names.affectors(sources))
+        .map(|below| names.instance_below(below))
         .collect();
     let groups = groups::of(&groups::Listed {
         problem,
         sources: &names.unknowns,
         unknowns: &unknowns,
         objectives: &objectives,
-        braces_terms: &braces_terms,
+        instances_below: &instances_below,
         own,
         braced,
     });
@@ -178,6 +183,7 @@ pub(crate) fn relation_of(
             InputAffects {
                 input: input.clone(),
                 read_inside: groups::read_inside(&reach, &own.below_ties),
+                listed_for: reach.constraints.clone(),
                 reach: solves.followed(input, reach, &as_listed),
                 directly: directly(source),
             }
@@ -197,11 +203,10 @@ pub(crate) fn relation_of(
         unknowns,
         inputs,
         objectives,
-        braces_terms,
         groups,
         arguments,
         places,
-        instances_below: own.instances_below.clone(),
+        instances_below,
         given_to_solves_below: own.below_given.clone(),
     }
 }
@@ -251,12 +256,28 @@ pub(crate) fn links_of(
     constraints.chain(objectives).collect()
 }
 
-/// Which of an instance's tables records a place: its definition's, or the
-/// braces its declarer wrote.
+/// Which of an instance's tables records a place or a verdict: its
+/// definition's, or the braces its declarer wrote.
 #[derive(Clone, Copy)]
 enum Table {
     Own,
     Braces,
+}
+
+impl Table {
+    /// The core steps of `verdict`, of this table's constraints, below the
+    /// instance.
+    fn verdict(self, verdict: &VerdictAt) -> Vec<Step> {
+        let constraint = match self {
+            Table::Own => step_map::constraint(verdict.constraint),
+            Table::Braces => step_map::braces_constraint(verdict.constraint),
+        };
+        let entry = verdict.entry.clone().map(PathElement::Key);
+        [constraint]
+            .into_iter()
+            .chain(entry.as_ref().map(step_map::element))
+            .collect()
+    }
 }
 
 /// The problem's names for the sources of its tables.
@@ -314,6 +335,21 @@ impl Names {
         }
     }
 
+    /// What `below`, of the definition's table, records of an instance below.
+    fn instance_below(&self, below: &SourceInstanceBelow) -> InstanceBelow {
+        InstanceBelow {
+            steps: below.steps.clone(),
+            may_hold_constraint: below.may_hold_constraint,
+            objectives_read_directly_by: self.affectors(&below.objectives_read_directly_by),
+            braces_terms: below
+                .braces_objectives
+                .iter()
+                .flat_map(|objective| &objective.terms)
+                .map(|sources| self.affectors(sources))
+                .collect(),
+        }
+    }
+
     /// The unknowns and inputs among `sources`, the unknowns in the
     /// problem's order and the inputs in the instance's.
     fn affectors(&self, sources: &[Source]) -> Affectors {
@@ -328,41 +364,24 @@ impl Names {
     fn reach(&self, own: Option<&SourceReach>, braced: Option<&SourceReach>) -> Reach {
         let mut constraints: Vec<ConstraintName> = Vec::new();
         let mut below = Vec::new();
-        if let Some(own) = own {
-            constraints.extend(
-                own.constraints
-                    .iter()
-                    .map(|&k| ConstraintName::below_owner(vec![step_map::constraint(k)])),
-            );
-        }
-        if let Some(braced) = braced {
-            constraints.extend(
-                braced
-                    .constraints
-                    .iter()
-                    .map(|&k| ConstraintName::below_owner(vec![step_map::braces_constraint(k)])),
-            );
+        for (table, reach) in [(Table::Own, own), (Table::Braces, braced)] {
+            let verdicts = reach.into_iter().flat_map(|reach| &reach.constraints);
+            constraints.extend(verdicts.map(|at| ConstraintName::below_owner(table.verdict(at))));
         }
         for reached in own.into_iter().chain(braced).flat_map(|reach| &reach.below) {
             let inputs = match &reached.reached {
                 SourceReached::Whole => Reached::Whole,
                 SourceReached::Inputs(inputs) => {
-                    let at = core_steps(&reached.steps);
-                    let below_at = |step: Step| {
-                        ConstraintName::below_owner(at.iter().cloned().chain([step]).collect())
-                    };
-                    constraints.extend(
-                        inputs
-                            .constraints
-                            .iter()
-                            .map(|&k| below_at(step_map::constraint(k))),
-                    );
-                    constraints.extend(
-                        inputs
-                            .braces_constraints
-                            .iter()
-                            .map(|&k| below_at(step_map::braces_constraint(k))),
-                    );
+                    let instance = core_steps(&reached.steps);
+                    for (table, verdicts) in [
+                        (Table::Own, &inputs.constraints),
+                        (Table::Braces, &inputs.braces_constraints),
+                    ] {
+                        constraints.extend(verdicts.iter().map(|at| {
+                            let steps = [instance.clone(), table.verdict(at)].concat();
+                            ConstraintName::below_owner(steps)
+                        }));
+                    }
                     Reached::Inputs(below_inputs(inputs))
                 }
             };
@@ -378,18 +397,13 @@ impl Names {
     /// instance, with the unknowns and inputs that can affect it: a source
     /// that is neither is fixed for this instance and drops out.
     fn place(&self, held: &PlaceAffects, table: Table) -> PlaceRelation {
-        let place = match (&held.place, table) {
-            (GapPlace::Member(name), _) => Place::Member(name.clone()),
-            (GapPlace::Element(name), _) => Place::Element(name.clone()),
-            (GapPlace::Constraint(k), Table::Own) => {
-                Place::Constraint(ConstraintName::below_owner(vec![step_map::constraint(*k)]))
+        let place = match &held.place {
+            GapPlace::Member(name) => Place::Member(name.clone()),
+            GapPlace::Element(name) => Place::Element(name.clone()),
+            GapPlace::Constraint(at) => {
+                Place::Constraint(ConstraintName::below_owner(table.verdict(at)))
             }
-            (GapPlace::Constraint(k), Table::Braces) => {
-                Place::Constraint(ConstraintName::below_owner(vec![
-                    step_map::braces_constraint(*k),
-                ]))
-            }
-            (GapPlace::Auto(site), _) => Place::Auto(site.clone()),
+            GapPlace::Auto(site) => Place::Auto(site.clone()),
         };
         PlaceRelation {
             place,

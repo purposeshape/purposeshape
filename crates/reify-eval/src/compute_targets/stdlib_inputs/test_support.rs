@@ -79,6 +79,20 @@ pub(crate) fn point_load(force: Value, direction: Value) -> Value {
     )
 }
 
+/// A `PointForce` of `force` (SI newtons) at `at` with `radius` (SI metres),
+/// carrying every field the load decoder reads.
+pub(crate) fn point_force(at: [f64; 3], force: [f64; 3], radius: f64) -> Value {
+    let force = force.map(|component| scalar(component, DimensionVector::FORCE));
+    structure(
+        "PointForce",
+        vec![
+            ("at", point3_length(at)),
+            ("force", Value::Vector(force.to_vec())),
+            ("radius", length(radius)),
+        ],
+    )
+}
+
 /// A `PressureLoad` carrying every field the load decoder reads.
 pub(crate) fn pressure_load(magnitude: Value, face: Value, direction: Value) -> Value {
     structure(

@@ -18,12 +18,12 @@ use reify_core::{
     PortDirection, SourceSpan, Type,
 };
 
-use crate::affects_by_handed::AffectsByHanded;
 use crate::applied_constraint::{self, AppliedConstraint};
 use crate::argument_names::ArgumentNames;
 use crate::argument_texts::ArgumentTexts;
 use crate::braces::{self, WrittenLet};
 use crate::braces_let_types::{self, BracesLetTypes, LetTyping};
+use crate::by_handed::ByHanded;
 use crate::collection_counts::{self, CountRules, CountSource, ListCollection};
 use crate::connection::{self, ConnectWritten, Connection, Connector, InBraces, Place};
 use crate::constructor_auto::ConstructorAuto;
@@ -58,7 +58,9 @@ use crate::unit::{
     WrittenInstance,
 };
 use crate::unit_id::UnitId;
+use crate::unseen_instances::UnseenInstances;
 use crate::written_auto::is_auto;
+use crate::written_subs::WrittenSubs;
 
 /// One member of a definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,11 +303,12 @@ pub struct PortBody {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemberTable {
     members: Vec<Member>,
-    reads: TableReads,
-    /// Boxed, as `TableReads::making` is, so a member table held inline in
-    /// an enum's variant stays small.
-    affects: Box<AffectsByHanded>,
-    /// Boxed, as `affects` is.
+    /// Boxed, so a member table held inline in an enum's variant stays
+    /// small.
+    reads: Box<ByHanded<TableReads>>,
+    /// Boxed, as `reads` is.
+    affects: Box<ByHanded<TableAffects>>,
+    /// Boxed, as `reads` is.
     search: Box<SearchReads>,
 }
 
@@ -314,16 +317,24 @@ impl MemberTable {
         self.members.iter()
     }
 
-    /// What the table's constraints can read, which the pass of
+    /// What the table's constraints can read where its instance is handed no
+    /// path that replaces an argument, which the pass of
     /// [`crate::can_read`] records once every unit's references are typed.
     pub fn reads(&self) -> &TableReads {
+        self.reads.plain()
+    }
+
+    /// What the table's constraints can read, by the paths its instance is
+    /// handed; a braces table's, by those the instance the braces are
+    /// written for is.
+    pub fn reads_by_handed(&self) -> &ByHanded<TableReads> {
         &self.reads
     }
 
     /// Records what the table's constraints can read; only the pass of
     /// [`crate::can_read`] calls it.
-    pub(crate) fn set_reads(&mut self, reads: TableReads) {
-        self.reads = reads;
+    pub(crate) fn set_reads(&mut self, reads: ByHanded<TableReads>) {
+        *self.reads = reads;
     }
 
     /// What each source of the table can affect where its instance is handed
@@ -336,13 +347,13 @@ impl MemberTable {
     /// What each source of the table can affect, by the paths its instance
     /// is handed; a braces table's, by those the instance the braces are
     /// written for is.
-    pub fn affects_by_handed(&self) -> &AffectsByHanded {
+    pub fn affects_by_handed(&self) -> &ByHanded<TableAffects> {
         &self.affects
     }
 
     /// Records what each source of the table can affect; only the pass of
     /// [`crate::can_affect`] calls it.
-    pub(crate) fn set_affects(&mut self, affects: AffectsByHanded) {
+    pub(crate) fn set_affects(&mut self, affects: ByHanded<TableAffects>) {
         *self.affects = affects;
     }
 
@@ -479,6 +490,10 @@ pub(crate) struct LoweredTable {
     /// The assignments its subs' and keyed entries' braces repeat, warned of
     /// once every table is lowered.
     pub(crate) repeated_assignments: RepeatedAssignments,
+    /// The source text of the subs and keyed entries its own text writes.
+    pub(crate) written_subs: WrittenSubs,
+    /// What its forall blocks with no unit may make an instance of.
+    pub(crate) unseen_instances: UnseenInstances,
 }
 
 /// The table of `definition`, declared in `module`, whose existing-compile
@@ -539,6 +554,8 @@ pub(crate) fn lower_definition<'p, 'm>(
         argument_names: ArgumentNames::default(),
         path_arguments: PathArguments::default(),
         repeated_assignments: RepeatedAssignments::default(),
+        written_subs: WrittenSubs::default(),
+        unseen_instances: UnseenInstances::default(),
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
@@ -617,6 +634,8 @@ pub(crate) fn lower_purpose<'p, 'm>(
         argument_names: ArgumentNames::default(),
         path_arguments: PathArguments::default(),
         repeated_assignments: RepeatedAssignments::default(),
+        written_subs: WrittenSubs::default(),
+        unseen_instances: UnseenInstances::default(),
         diagnostics,
     };
     let mut members: Vec<Member> = purpose
@@ -728,6 +747,12 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
     /// holds.
     fn under_guard(&self) -> bool {
         !self.guards.is_empty()
+    }
+
+    /// Whether the members are written in the definition's own text, in no
+    /// braces and no port's body.
+    fn in_own_text(&self) -> bool {
+        self.braces.is_none() && self.port.is_none()
     }
 
     /// The guards a member written here with `guard` of its own is under:
@@ -1020,6 +1045,8 @@ struct Lowering<'l> {
     argument_names: ArgumentNames,
     path_arguments: PathArguments,
     repeated_assignments: RepeatedAssignments,
+    written_subs: WrittenSubs,
+    unseen_instances: UnseenInstances,
     diagnostics: &'l mut Vec<Diagnostic>,
 }
 
@@ -1038,7 +1065,7 @@ impl<'l> Lowering<'l> {
     fn finish(self, members: Vec<Member>) -> LoweredTable {
         let members = MemberTable {
             members,
-            reads: TableReads::default(),
+            reads: Box::default(),
             affects: Box::default(),
             search: Box::default(),
         };
@@ -1061,6 +1088,8 @@ impl<'l> Lowering<'l> {
             argument_names: self.argument_names,
             path_arguments: self.path_arguments,
             repeated_assignments: self.repeated_assignments,
+            written_subs: self.written_subs,
+            unseen_instances: self.unseen_instances,
         }
     }
 
@@ -1075,7 +1104,7 @@ impl<'l> Lowering<'l> {
                 .iter()
                 .map(|decl| self.member(decl, written, numbering))
                 .collect(),
-            reads: TableReads::default(),
+            reads: Box::default(),
             affects: Box::default(),
             search: Box::default(),
         }
@@ -1097,6 +1126,11 @@ impl<'l> Lowering<'l> {
         written: &WrittenIn<'_, '_>,
         numbering: &mut Numbering,
     ) -> Member {
+        if let MemberDecl::Sub(sub) = decl
+            && written.in_own_text()
+        {
+            self.written_subs.record(sub, written.names);
+        }
         let rejected = self.rejects(decl, written);
         let definition_scope = UnitScope {
             local: own_scope(self.scope, self.own_names, written),
@@ -1144,6 +1178,10 @@ impl<'l> Lowering<'l> {
             | MemberDecl::ForallConnect(_)
             | MemberDecl::Relate(_) => self.unlowered_member(decl, &site),
         };
+        if form.unit.is_none() {
+            self.unseen_instances
+                .record(decl, written.names, self.modules);
+        }
         form.into_member(
             decl,
             written,
@@ -1440,8 +1478,7 @@ impl<'l> Lowering<'l> {
             (Vec::new(), Vec::new(), None)
         };
         if instance.is_some()
-            && written.braces.is_none()
-            && written.port.is_none()
+            && written.in_own_text()
             && let Some(target) = recursion_target(&declared.declared_type)
         {
             self.sub_edges.push(SubEdge {

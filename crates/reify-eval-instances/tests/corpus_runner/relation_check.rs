@@ -316,6 +316,22 @@ fn unknown_reach(
     Ok((owner, relation, reach))
 }
 
+/// Whether the relation's `named` is the constraint at `constraint`, or the
+/// two are a forall block and a verdict of it: a row names a block for any
+/// verdict of it, and the relation names one so whose elements the source does
+/// not name.
+fn names(named: &[PathStep], constraint: &[PathStep]) -> bool {
+    let block_of = |steps: &[PathStep]| match steps {
+        [block @ .., PathStep::Element(_)] if matches!(block, [.., PathStep::Constraint(_)]) => {
+            Some(block.to_vec())
+        }
+        _ => None,
+    };
+    named == constraint
+        || block_of(named).is_some_and(|block| block == constraint)
+        || block_of(constraint).is_some_and(|block| block == named)
+}
+
 /// Whether `constraint` counts for what reaches `reach` from the instance
 /// at `at`: named there, inside an instance reached whole, or, for one
 /// further down, through the inputs of an instance below, by that
@@ -330,7 +346,11 @@ fn counts_for(
     let Some(below) = below_owner(at, constraint) else {
         return Err(format!("`{constraint}` is not below `{at}`"));
     };
-    if reach.constraints.iter().any(|named| named.typed() == below) {
+    if reach
+        .constraints
+        .iter()
+        .any(|named| names(&named.typed(), below))
+    {
         return Ok(true);
     }
     for reached in &reach.below {
@@ -402,7 +422,11 @@ mod tests {
          structure def Loose { let u : Length = auto   constraint u >= 1mm   constraint \
          Plate(t: auto).w >= 1mm }\n\
          structure def Gate { let u : Length = auto   constraint u >= 1mm   sub d : Plate \
-         where u > 2mm { t = 3mm } }\n";
+         where u > 2mm { t = 3mm } }\n\
+         structure def Keys { let u : Length = auto   let v : Length = auto   sub xs : \
+         Keyed<Plate> { \"a\" => { t = u }   \"b\" => { t = 9mm } }   forall e in self.xs: \
+         constraint e.t <= 7mm   forall e in self.xs: constraint e.t <= v   constraint v >= \
+         1mm }\n";
 
     fn paths(texts: &[&str]) -> Vec<InstancePath> {
         texts.iter().map(|text| path(text)).collect()
@@ -479,6 +503,34 @@ mod tests {
             counts_problem("AsmS.u", &row, &["AsmS"]).expect("`u` cannot affect `self.d.w >= 2mm`");
         assert!(problem.contains("AsmS/constraint[2]"), "{problem}");
         assert!(problem.contains("AsmS/constraint[0]"), "{problem}");
+    }
+
+    /// A row may name a keyed block's verdict on one entry, which counts for
+    /// what that entry is given and what the body reads, or the block, which
+    /// counts where a verdict on any entry does: a `not` row naming a block one
+    /// of whose verdicts counts is a mismatch, as one naming that verdict is.
+    #[test]
+    fn a_row_names_a_keyed_block_s_verdict_or_the_block() {
+        let on_a = ["Keys/constraint[0][\"a\"]", "Keys/constraint[1][\"a\"]"];
+        let on_b = ["Keys/constraint[0][\"b\"]", "Keys/constraint[1][\"b\"]"];
+        let blocks = ["Keys/constraint[0]", "Keys/constraint[1]"];
+        for (at, row) in [
+            ("Keys.u", counts(&[on_a, blocks].concat(), &on_b)),
+            (
+                "Keys.v",
+                counts(
+                    &[on_a[1], on_b[1], blocks[1]],
+                    &[on_a[0], on_b[0], blocks[0]],
+                ),
+            ),
+        ] {
+            assert_eq!(counts_problem(at, &row, &["Keys"]), None);
+        }
+        for named in [on_a[0], blocks[0]] {
+            let problem = counts_problem("Keys.u", &counts(&[], &[named]), &["Keys"])
+                .unwrap_or_else(|| panic!("`{named}` counts for `u`, so the row is not met"));
+            assert!(problem.contains(named), "{problem}");
+        }
     }
 
     /// A row naming a constraint no problem lists is a mismatch naming it,
@@ -583,9 +635,8 @@ mod tests {
     #[test]
     fn one_answer_never_meets_a_counts_row() {
         let row = counts(&["AsmS/constraint[0]"], &[]);
-        assert!(
-            answer_check::mismatch(&path("AsmS.u"), &row, &HostAnswer::Present, None).is_some()
-        );
+        let at = path("AsmS.u");
+        assert!(answer_check::mismatch(&at, &at, &row, &HostAnswer::Present, None).is_some());
     }
 
     /// The runner takes a counts or a ties row to this comparison: asked

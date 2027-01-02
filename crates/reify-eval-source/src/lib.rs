@@ -10,13 +10,12 @@
 //!
 //! The second output raises warnings of its own, coded, on a separate
 //! channel, `SourceOutput::warnings`: a repeated braces assignment (leaf ψ₃,
-//! docs/prds/solve-on-the-core.md). Its `diagnostics` keep every other
+//! docs/prds/solve-on-the-core.md), and an objective that reads an unknown
+//! decided below beside what it can choose (leaf ψ₅). Its `diagnostics` keep every other
 //! report, the expression compiler's warnings among them.
 
 mod affect_closures;
-mod affect_forms;
 mod affect_sources;
-mod affects_by_handed;
 #[cfg(test)]
 mod affects_test_support;
 mod applied_constraint;
@@ -27,20 +26,26 @@ mod argument_texts;
 mod assembled_unit;
 mod auto_anchors;
 mod auto_placement;
+mod below_contents;
 mod braces;
 mod braces_let_types;
+mod by_handed;
 mod can_affect;
 mod can_read;
+mod claim_lines;
 mod collection_counts;
 mod connection;
 mod constructor_auto;
 mod constructor_sites;
 mod count_constraint;
+mod decided_below;
 mod default_roots;
+mod definition_forms;
 mod definition_list;
 mod definition_scope;
 mod definition_units;
 mod determinacy_intrinsic;
+mod direct_reads;
 mod expression_children;
 mod forall_range;
 mod foreign_text;
@@ -53,19 +58,23 @@ mod guard;
 mod handed_in;
 mod handed_paths;
 mod hop_declarations;
+mod inert_objective;
 mod inherited_members;
+mod inside;
 mod instance_making;
 pub mod let_frame;
 mod link_groups;
 mod local_scope;
 mod located_term;
 mod made_reads;
+mod made_unknowns;
 mod measure_split;
 mod member_kind;
 mod member_table;
 mod module_context;
 mod names;
 mod objective;
+mod objective_reports;
 mod objective_terms;
 mod padded_defaults;
 mod path_arguments;
@@ -94,6 +103,7 @@ mod subject_path;
 mod subject_reads;
 mod table_affects;
 mod table_collections;
+mod table_frame;
 mod table_reads;
 mod table_walk;
 mod tradeoff_objective;
@@ -101,22 +111,25 @@ mod type_arguments;
 mod unit;
 mod unit_content;
 mod unit_id;
+mod unseen_instances;
 mod uses;
 mod value_member_reads;
 mod written_auto;
 mod written_members;
+mod written_subs;
 
 use std::path::Path;
 
 use reify_core::Diagnostic;
 
-pub use affects_by_handed::AffectsByHanded;
 pub use argument_holding::{Holding, holding, own_argument_holds, own_by_name, own_by_path};
 pub use argument_texts::ArgumentTexts;
-pub use can_read::written_with_braces;
+pub use by_handed::ByHanded;
+pub use can_read::{WrittenInstance, written_with_braces};
 pub use connection::{ConnectEnd, Connection, Connector, EndAt};
 pub use constructor_auto::ConstructorAuto;
 pub use constructor_sites::{ConstructorSite, ConstructorSites, SiteArgument};
+pub use decided_below::{Claim, ConstraintReads, DecidedBelow, Unclaimable};
 pub use default_roots::default_roots;
 pub use definition_list::{Definition, DefinitionForm, DefinitionList, Marks};
 pub use forall_range::{CollectionRoot, ForallOver};
@@ -140,12 +153,13 @@ pub use refusal::SourceRefusal;
 pub use search_reads::{Comparing, MeasureShape, MeasureUnit, SearchReads};
 pub use sub_placement::{At, AutoParameter, WrittenAuto};
 pub use table_affects::{
-    ArgumentReads, BelowDirectly, BelowGiven, BelowGuards, BelowReach, BelowTies, ClaimHops,
-    EmptyHandedPath, GapPlace, GuardAffects, HandedPath, HopGuard, HopGuards, InputsReached,
-    ObjectiveAffects, PlaceAffects, Reach, Reached, ReachedDirectly, Source, SourceAffects,
-    TableAffects, TermAffects, TieClass, UnknownsRead, WriterRead, WrittenValue,
+    ArgumentReads, BelowDirectly, BelowGiven, BelowGuards, BelowReach, BelowTies, BracesObjective,
+    ClaimHops, EmptyHandedPath, GapPlace, GuardAffects, HandedPath, HopGuard, HopGuards,
+    InputsReached, InstanceBelow, ObjectiveAffects, PlaceAffects, Reach, Reached, ReachedDirectly,
+    Source, SourceAffects, TableAffects, TermAffects, TieClass, UnknownsRead, VerdictAt,
+    WriterRead, WrittenValue,
 };
-pub use table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
+pub use table_reads::{InputRead, ReadPlace, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};
 pub use unit::{Argument, ArgumentScope, PathArgument, Unit, Units};
 pub use unit_content::UnitContent;
@@ -163,7 +177,8 @@ pub struct SourceOutput {
     pub diagnostics: Vec<Diagnostic>,
     /// The second output's own coded warnings, and nothing else: a braces
     /// body that assigns one target twice, unguarded
-    /// (`RepeatedBracesAssignment`). Every other report, the expression
+    /// (`RepeatedBracesAssignment`), and an objective that reads an unknown
+    /// it does not choose (`ObjectiveReadsUnknownDecidedBelow`). Every other report, the expression
     /// compiler's warnings included, is in `diagnostics`.
     pub warnings: Vec<Diagnostic>,
 }

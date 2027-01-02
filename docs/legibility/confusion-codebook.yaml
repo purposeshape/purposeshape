@@ -936,6 +936,13 @@ entries:
     evidence_quote: 'timeout 1500 bash -c ''until grep -qE "S6C rc=" /tmp/claude-1000/-home-leo-src-warm-lanes-worktrees--lane-3/52d4a30b-5532-4a18-8daa-51e69e25f537/tasks/bdtbmz0jr.output; do sleep 20; done... -> [exit 2] Exit code 2
 
       wait rc=124'
+  - date: '2027-01-01'
+    project: reify
+    session: 62d43e9b-8e08-4dba-9b2b-758b2c69641e
+    origin_phase: verify
+    manifested_phase: verify
+    note: A foreground until-grep polling loop waiting on a completion marker (^rc=) in a background workspace test log hit its own timeout, and the agent initially read that timeout as the suite finishing. The self-correction shows the wait was discarded on timeout rather than treated as inconclusive.
+    evidence_quote: 'Correction: the workspace suite is still compiling, not running tests. My wait timed out and I read that as a finish.'
   last_seen_runs:
   - census-reify-20261106
   - census-reify-20261112
@@ -9937,6 +9944,13 @@ entries:
     manifested_phase: unknown
     note: 'Same mechanism: an iterations.jsonl read at an assumed lane-local path returns does-not-exist. The digest path is .task/iterations.jsonl rather than the task-meta path the title names, so this is a partial match on the path.'
     evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-6/.task/iterations.jsonl"}) -> File does not exist.'
+  - date: '2027-01-01'
+    project: reify
+    session: 0ab03d75-d77a-43c4-a4e7-a110a836e590
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Digest shows the per-lane task-meta iterations file absent at the expected .task/ path, which is the mechanism this entry names.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -10797,6 +10811,13 @@ entries:
     manifested_phase: unknown
     note: Warm-lane task bootstrap is missing plan.json, and the agent's Read of it fails as not-found.
     evidence_quote: '(record 25) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-40/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-40.'
+  - date: '2027-01-01'
+    project: reify
+    session: 0b2b407a-d491-41d6-8d36-2ee3e9efd4a1
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Warm-lane worktree lacks .task/plan.json; the digest shows the agent reading it at the worktree-relative path and getting 'File does not exist'.
+    evidence_quote: '(record 25) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-7/.task/plan.json"}) -> File does not exist.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -12114,6 +12135,13 @@ entries:
     manifested_phase: unknown
     note: Delegated-task completion notifications are listed under the digest's User Turns section, so async task notifications are miscategorized as user input.
     evidence_quote: '- (record 559) Delegated task node:delegated-task:command%3Amcp%3Adbb193b1-43df-48d2-a8d2-cd8fa803a8ed%3Adelegate-task%3Ab9316588-74d1-4ed5-becd-c3b1d5710b01 (CRIT-DEF: is the second writing faithful to the solve specification) in child thread thread:delegated-task:command%3Amcp%3Adbb193b1-43df-48d2-a8d2-cd8fa803a8ed%3Adelegate-task%3Ab9316588-74d1-4ed5-becd-c3b1d5710b01 [completed].'
+  - date: '2027-01-01'
+    project: reify
+    session: 8f521da9-5695-4104-a566-9d8d79ab44e9
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Two delegated-task completion notifications (records 332 and 557) appear under the '## User Turns' heading, so the digest counts async task notifications as user turns. n_user_turns is 3, which includes both.
+    evidence_quote: '- (record 332) Delegated task "Independent check 2: reify #13251 stale-solve rule, final form" [completed] in child thread'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -15076,6 +15104,13 @@ entries:
     manifested_phase: unknown
     note: Reads of .task/plan.json and .task/iterations.jsonl both return 'File does not exist' in a warm-lane worktree, so the bootstrap artifacts are missing.
     evidence_quote: '(record 25) Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-40/.task/plan.json"}) -> File does not exist.'
+  - date: '2027-01-01'
+    project: reify
+    session: 558c22d2-8b55-4eae-8ac5-28f80e46c3d3
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Digest shows the agent reading .task/plan.json in a warm-lane worktree, where the file is absent, producing a not-found error at the bootstrap read.
+    evidence_quote: '(record 49) [no such file or directory] cat: .task/plan.json: No such file or directory'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -16115,6 +16150,13 @@ entries:
     manifested_phase: recon
     note: Spec-level documents name a mechanism as existing substrate when it does not exist. The agent found the wallclock-bounds registration does not exist, and several v0_6 PRDs name the run-all classification manifest that is also absent. Origin is inferred from the PRD references.
     evidence_quote: 3. "The wallclock-bounds registration" NAMES A MECHANISM THAT DOES NOT EXIST. No tests/infra/*.manifest is a wallclock registry.
+  - date: '2027-01-01'
+    project: reify
+    session: 63e418b3-b40b-45b8-96b2-a60ec5376255
+    origin_phase: unknown
+    manifested_phase: recon
+    note: The session finds that the premise of the work rests on a FEA solve path that does not exist. The digest does not show where that premise was written, so origin_phase is unknown.
+    evidence_quote: 'rests on a false premise: a body-consuming realized-mesh FEA solve path does not exist in production.'
   filed_tickets:
   - ticket: tkt_0RXT5X8MT788MF1QJW1JTBWRNG
     project_root: /home/leo/src/reify
@@ -37650,6 +37692,32 @@ candidates:
     origin_phase: unknown
     manifested_phase: implement
     evidence_quote: '**Premise correction:** the task says no `impl DiagnosticCode` exists, but one does. Only the family predicate is missing.'
+- id: cand-20270101-1
+  title: Fragile chained Python string-splice scripts used to edit Rust source, with exec() of prior scripts, fail with cascading tracebacks and can be killed mid-write
+  cause: The agent edits Rust source by generating successive heredoc Python scripts that exec() earlier scripts and locate edit points with str.index/split on code fragments. Each stage fails with NameError, ValueError or IndexError, and killed runs may leave partial edits. The next agent cannot tell which splices applied, so the tree state is unreliable.
+  area: agent-tooling/source-editing
+  first_seen: '2027-01-01'
+  disposition: pending
+  sightings:
+  - date: '2027-01-01'
+    project: reify
+    session: 0ab03d75-d77a-43c4-a4e7-a110a836e590
+    origin_phase: implement
+    manifested_phase: implement
+    evidence_quote: exec(open('/tmp/11485-s6.py').read().split("# imports")[0])
+- id: cand-20270101-2
+  title: Plan premise about evaluation-core error forwarding was stale after a later code change
+  cause: The plan assumed the new evaluation core never forwards shared-compile errors, but the code forwards errors raised inside function text since task 13205. An agent designing from the plan would carry a wrong model of which errors reach which constructs, and a forall block's error would go unreported.
+  area: evaluation core / compile error forwarding
+  first_seen: '2027-01-01'
+  disposition: pending
+  sightings:
+  - date: '2027-01-01'
+    project: reify
+    session: c04732cf-37da-465d-aecc-caae848060ca
+    origin_phase: unknown
+    manifested_phase: architect
+    evidence_quote: the plan said the new evaluation core never forwards the shared compile's errors. Since task 13205 it forwards those raised inside function text. A `forall` block is never inside a function, so the new error still won't reach it.
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:

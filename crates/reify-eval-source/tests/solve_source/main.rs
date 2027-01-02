@@ -11,9 +11,12 @@ mod members;
 
 mod auto_placement;
 mod can_read;
+mod decided_below;
 mod derived_sub;
 mod free_auto_value;
+mod inert_objective;
 mod instance_making;
+mod objective_reports;
 mod path_arguments;
 mod repeated_assignments;
 mod sub_placement;

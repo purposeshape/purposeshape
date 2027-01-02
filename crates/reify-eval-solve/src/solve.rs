@@ -42,7 +42,7 @@ use reify_eval_core::{Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Pr
 use reify_eval_instances::before_trial::{
     self, INSTANCE, LinkPresence, OwnProblem, OwnUnknown, WRITER,
 };
-use reify_eval_instances::{Decision, Group, PartRanks, SolveResult, UnknownName};
+use reify_eval_instances::{BlockedAt, Decision, Group, PartRanks, SolveResult, UnknownName};
 use reify_ir::Value;
 
 use crate::acceptance::{self, JudgedTrial, Judgement, Terms};
@@ -88,7 +88,7 @@ pub(crate) struct SolveKind<S>(PhantomData<fn() -> S>);
 impl<S: Search> Kind for SolveKind<S> {
     type Out = SolveResult;
     const ID: KindId = kind_ids::SOLVE;
-    const VERSION: u32 = 10;
+    const VERSION: u32 = 13;
 
     async fn run(cx: &Cx) -> Produced<SolveResult> {
         match solved::<S>(cx).await {
@@ -460,10 +460,9 @@ async fn found_by_default(
     }
 }
 
-/// The solve blocked by what failed, by its typed steps below the
-/// instance (decision D10), naming the constraints whose failure started
-/// there.
-fn blocked(by: Vec<PathStep>, constraints: Vec<Vec<PathStep>>) -> Produced<SolveResult> {
+/// The solve blocked by what failed, `by` (decision D10), naming the
+/// constraints whose failure started there.
+fn blocked(by: BlockedAt, constraints: Vec<Vec<PathStep>>) -> Produced<SolveResult> {
     core_seam::solve_failure(
         kind_ids::SOLVE,
         reify_eval_instances::SolveFailure::Blocked { by, constraints },

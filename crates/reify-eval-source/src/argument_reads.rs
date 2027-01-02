@@ -11,15 +11,16 @@ use reify_core::{PathName, PathStep};
 use reify_ir::CompiledExpr;
 
 use crate::affect_closures::AffectClosures;
-use crate::affect_forms::{BelowKey, Form};
 use crate::affect_sources::{SourceOrder, Sources, entry_read, ordered, readable_below};
+use crate::definition_forms::{BelowKey, Form};
 use crate::definition_list::Definition;
 use crate::made_reads::{made_value, read_steps, references_in};
 use crate::member_kind::MemberKind;
 use crate::member_table::Member;
 use crate::reference_table::{ReferenceRead, ReferenceRoot};
 use crate::table_affects::{ArgumentReads, Source, UnknownsRead, WrittenValue};
-use crate::table_walk::{Frame, named, own_units, walk};
+use crate::table_frame::Frame;
+use crate::table_walk::{named, own_units, walk};
 use crate::unit::{ArgumentScope, Unit};
 
 /// What each argument `form` writes, and each read of it a constraint or an
@@ -157,7 +158,7 @@ impl<'d> Reader<'_, '_, 'd> {
     /// stands in are written, whose own reads are of that instance.
     fn unknown_reads(
         &self,
-        frame: Frame<'d, Form<'d>>,
+        frame: Frame<'d>,
         braces: Option<&BelowKey>,
         unit: &Unit,
         tree: &CompiledExpr,

@@ -1,19 +1,24 @@
 //! The builders the tests of the second output's `TableAffects` share
 //! (`can_affect`'s, `gap_places`'s and `reached_directly`'s): a source
 //! compiled with no error, a definition's table and what its sources
-//! affect, a sub's braces table, and the sources a table lists for a place
-//! where a gap can start.
+//! affect, a sub's braces table, what one source reaches, the verdicts it
+//! names, and the sources a table lists for a place where a gap can start.
 
 use std::path::Path;
 
-use reify_core::{DefinitionName, PathKey, PathName, Severity};
+use reify_core::{DefinitionName, DiagnosticCode, PathKey, PathName, PathStep, Severity};
 
 use crate::handed_in::HandedIn;
 use crate::member_table::MemberTable;
-use crate::table_affects::{GapPlace, HandedPath, Source, TableAffects, WriterRead};
+use crate::table_affects::{
+    GapPlace, HandedPath, InputsReached, Reach, Reached, Source, TableAffects, VerdictAt,
+    WriterRead,
+};
 use crate::{SourceOutput, compile_entry};
 
-/// `source` compiled, with no error.
+/// `source` compiled, with no error but the reports on an objective by what
+/// it can choose (`ObjectiveCanChooseNothing`, `ObjectiveInert`): what the
+/// passes record of a line, and what it reads, is the same whatever that is.
 pub(crate) fn accepted(source: &str) -> SourceOutput {
     let output = compile_entry(Path::new("affects.ri"), source)
         .unwrap_or_else(|refusal| panic!("the source was refused: {refusal:?}\n{source}"));
@@ -21,6 +26,12 @@ pub(crate) fn accepted(source: &str) -> SourceOutput {
         .diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
+        .filter(|d| {
+            !matches!(
+                d.code,
+                Some(DiagnosticCode::ObjectiveCanChooseNothing | DiagnosticCode::ObjectiveInert)
+            )
+        })
         .collect();
     assert!(
         errors.is_empty(),
@@ -139,4 +150,65 @@ pub(crate) fn place_sources<'a>(
         .iter()
         .find(|held| &held.place == place)
         .map(|held| held.sources.as_slice())
+}
+
+/// The member `text` as a source of its table.
+pub(crate) fn member(text: &str) -> Source {
+    Source::Member(name(text))
+}
+
+pub(crate) fn step(text: &str) -> PathStep {
+    PathStep::Member(name(text))
+}
+
+/// What `source` reaches, by `affects`, which holds it.
+pub(crate) fn reach<'a>(affects: &'a TableAffects, source: &Source) -> &'a Reach {
+    affects.of(source).unwrap_or_else(|| {
+        let held: Vec<_> = affects.sources.iter().map(|held| &held.source).collect();
+        panic!("the table holds no source {source:?}; it holds {held:#?}")
+    })
+}
+
+/// How `reach` reaches the instance at `steps` below; `None` where it does
+/// not.
+pub(crate) fn below<'r>(reach: &'r Reach, steps: &[PathStep]) -> Option<&'r Reached> {
+    reach
+        .below
+        .iter()
+        .find(|below| below.steps == steps)
+        .map(|below| &below.reached)
+}
+
+/// `reach`'s inputs reached at `steps`, panicking where it reaches the
+/// instance whole or not at all.
+pub(crate) fn inputs_at<'r>(reach: &'r Reach, steps: &[PathStep]) -> &'r InputsReached {
+    match below(reach, steps) {
+        Some(Reached::Inputs(inputs)) => inputs,
+        other => panic!("expected inputs reached at {steps:?}, found {other:?} in {reach:#?}"),
+    }
+}
+
+/// The constraints at `numbers`, each whole: a constraint's one verdict, or
+/// every verdict of a block whose elements the source does not name.
+pub(crate) fn constraints(numbers: &[u64]) -> Vec<VerdictAt> {
+    numbers
+        .iter()
+        .map(|&constraint| whole(constraint))
+        .collect()
+}
+
+/// The constraint at `constraint`, whole.
+pub(crate) fn whole(constraint: u64) -> VerdictAt {
+    VerdictAt {
+        constraint,
+        entry: None,
+    }
+}
+
+/// The verdict of the forall block at `constraint` on the entry `key`.
+pub(crate) fn on(constraint: u64, key: &str) -> VerdictAt {
+    VerdictAt {
+        constraint,
+        entry: Some(PathKey::new(key)),
+    }
 }

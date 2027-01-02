@@ -561,21 +561,21 @@ _RA_INTERRUPTED_EXIT_CODE=99
 # sidecars, which run_all_output_lib.sh's writers and readers own.
 # ---------------------------------------------------------------------------
 
-# _ra_spawn_or_refuse <name> -- _ra_spawn_member, unless <name> has no valid
-# bucket pragma: then print its reason and the lib's remedy as a FAIL line
-# and return 1. Both texts come from run-all-classification-lib.sh, which is
-# the only place the pragma grammar is spelled.
+# _ra_spawn_or_refuse <name> <attempt> -- _ra_spawn_member, unless <name> has
+# no valid bucket pragma: then print its reason and the lib's remedy as a FAIL
+# line and return 1. Both texts come from run-all-classification-lib.sh, which
+# is the only place the pragma grammar is spelled.
 _ra_spawn_or_refuse() {
     if [ -n "${_ra_unclassified_reason[$1]+set}" ]; then
         printf '  FAIL: %s: %s -- run_all.sh did not run it; %s\n' \
             "$1" "${_ra_unclassified_reason[$1]}" "$(classification_pragma_remedy)"
         return 1
     fi
-    _ra_spawn_member "$1"
+    _ra_spawn_member "$1" "$2"
 }
 
-# _ra_spawn_member <name> -- the ONE member spawn line. Every member runs
-# under its budget, in a process group of its own (member_budget_run; the
+# _ra_spawn_member <name> <attempt> -- the ONE member spawn line. Every member
+# runs under its budget, in a process group of its own (member_budget_run; the
 # REIFY_RUN_ALL_MEMBER_TIMEOUT knob), and gets a private TMPDIR, removed when
 # the member exits (member_tmpdir_run), the git-env scrub, an unset
 # REIFY_RUN_ALL_MEMBER_SUBSET (that knob filters this run's discovery only; a
@@ -588,11 +588,20 @@ _ra_spawn_or_refuse() {
 # TERM trap runs inside this call and writes through the saved fds.
 # The scrub is the printed `env -u ...` argv, not the reify_git_env_scrub
 # function, because timeout must exec the command and cannot exec a function.
+# While verify has a test-unit cache session open, scripts/run-test-unit.sh
+# starts the member through that cache's client, and keeps the session from
+# the member; <attempt> is for that client.
 _ra_spawn_member() (
     exec 9<&- {_RA_RUN_STDOUT_FD}>&- {_RA_RUN_STDERR_FD}>&-
+    _ra_unit_prefix=()
+    if [ -n "${DF_VERIFY_UNITS:-}" ]; then
+        _ra_unit_prefix=(bash "$_H2_REPO_ROOT/scripts/run-test-unit.sh" --class infra
+            --unit "${INFRA_DIR#"$_H2_REPO_ROOT/"}/$1" --attempt "$2" --limit "$_RA_MEMBER_TIMEOUT" --)
+    fi
     # shellcheck disable=SC2046  # the scrub prefix is deliberately split into argv words
     member_tmpdir_run "${TMPDIR:-/tmp}" member_budget_run "$_RA_MEMBER_TIMEOUT" "$_RA_MEMBER_KILL_GRACE" \
-        $(reify_git_env_scrub_prefix) -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_VERIFY_EVENT_LOG bash "$INFRA_DIR/$1"
+        $(reify_git_env_scrub_prefix) -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_VERIFY_EVENT_LOG \
+        "${_ra_unit_prefix[@]+"${_ra_unit_prefix[@]}"}" bash "$INFRA_DIR/$1"
 )
 
 # _ra_write_rc <rc-file> <rc> -- atomic, so a reader sees no rc file or a
@@ -720,8 +729,8 @@ _ra_note_timeout() {
 #   the member's stdout has closed it, so a background child's late output
 #   stays inside the member's block, at the cost of waiting for that child.
 #   <attempt> (1, or 2 for the Phase-2.5 retry) goes on the member_start
-#   record written before the spawn. <queued-ns> is when a pool worker began
-#   waiting for its slot. A run that hit its budget is recorded by
+#   record written before the spawn, and to the spawn itself. <queued-ns> is
+#   when a pool worker began waiting for its slot. A run that hit its budget is recorded by
 #   _ra_note_timeout first. Then writes the fail-detail sidecar (rc != 0),
 #   the times sidecar (queued, started, ended on the event clock) and, LAST,
 #   the rc file, so a reader that sees the rc also sees every sidecar. Before
@@ -740,12 +749,12 @@ _ra_run_member() {
     event_log_clock_ns _t0
     case "$_mode" in
         capture)
-            _ra_spawn_or_refuse "$_name" > "$_out_file" 2>&1 || _rc=$?
+            _ra_spawn_or_refuse "$_name" "$_attempt" > "$_out_file" 2>&1 || _rc=$?
             ;;
         stream)
             # The member's own status, never the pipeline's: under pipefail a
             # tee or sed failure would otherwise flip the verdict.
-            _ra_spawn_or_refuse "$_name" 2>&1 | tee "$_out_file" 9<&- | _ra_sanitize_stream 9<&- \
+            _ra_spawn_or_refuse "$_name" "$_attempt" 2>&1 | tee "$_out_file" 9<&- | _ra_sanitize_stream 9<&- \
                 && _ps=("${PIPESTATUS[@]}") || _ps=("${PIPESTATUS[@]}")
             _rc="${_ps[0]}"
             _ra_note_slot_rewrite "$_out_file" "$_name"

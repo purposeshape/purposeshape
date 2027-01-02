@@ -148,6 +148,29 @@ class TestNarrowingMatchesPlanText(InClone):
         narrowing, _, _ = self.assert_narrowing("branch", change)
         self.assertEqual(narrowing["narrow_active"], 1)
 
+    def branch_closure(self, change):
+        """The affected closure of the branch `change` builds, as a set; it must be a crate list, not ALL."""
+        self.clone.reset()
+        narrowing, _, _ = self.assert_narrowing("branch", change)
+        self.assertEqual((narrowing["from_diff"], narrowing["narrow_active"]), (1, 1), narrowing)
+        return set(narrowing["closure"])
+
+    def test_a_branch_rename_keeps_the_crate_that_lost_the_file(self):
+        moved = "crates/reify-gcode/src/zz_probe.rs"
+        self.assertNotIn(
+            "reify-doc", self.branch_closure(branch_commit(moved)),
+            "premise: a file added to reify-gcode does not reach reify-doc",
+        )
+        self.assertIn("reify-doc", self.branch_closure(branch_rename("crates/reify-doc/src/util.rs", moved)))
+
+    def test_a_branch_spec_rename_keeps_the_crates_that_read_the_spec(self):
+        def change(clone):
+            branch_rename("docs/reify-language-spec.md", ALLOWLISTED_PATH)(clone)
+            clone.commit_change(CLOSURE_WITHOUT_GUI)
+
+        readers = {"reify-spec-conformance", "tree-sitter-reify", "reify-syntax"}
+        self.assertLessEqual({"reify-doc", *readers}, self.branch_closure(change))
+
     def test_computed_empty_closure(self):
         narrowing, _, _ = self.assert_narrowing("staged", lambda c: c.stage("tests/infra/test_helpers.sh"))
         self.assertEqual((narrowing["from_diff"], narrowing["closure"]), (1, []))
@@ -226,6 +249,17 @@ def staged(*paths):
     return change
 
 
+def staged_rename(source, destination):
+    """Stage `git mv source destination`."""
+    return lambda clone: clone.git("mv", "--", source, destination)
+
+
+def staged_manifest_rename(clone):
+    """Stage the rename of a manifest the workspace does not hold: a plan needs every member's."""
+    clone.commit_change("docs/zz-probe/Cargo.toml", "[package]\n")
+    clone.git("mv", "--", "docs/zz-probe/Cargo.toml", "docs/zz-probe/manifest.toml")
+
+
 def branch_commit(*paths, removed=()):
     """Start a branch at HEAD, then commit `paths` (appended or created) and `removed`."""
 
@@ -267,6 +301,9 @@ def branch_undeclare(scope_class, path):
     return change
 
 
+MAPPED_DOC = "docs/notes/verify-pipeline-knobs.md"
+MAPPED_DOC_LEAVES = ("tests/infra/test_verify_compile_gate.sh", "tests/infra/test_verify_policy.sh")
+MAPPED_DOC_RENAMED = "docs/notes/zz-probe-knobs.md"
 PTODO_STAGED = ("tests/infra/test_reify_audit_ptodo.sh", {"REIFY_PTODO_RATCHET_REQUIRED": "1"})
 CITED_TEST_PATHS = ("tests/infra/test_cited_test_paths_resolve.sh", {})
 CANONICAL_CONFIG_PATH = ("tests/infra/test_orchestrator_config_canonical_path.sh", {})
@@ -322,6 +359,23 @@ SELECTION_SCENARIOS = {
         "staged",
         lambda c: c.git("rm", "-q", "--", "crates/reify-doc/src/util.rs"),
         (PTODO_STAGED, *STAGED_WHOLE_TREE),
+    ),
+    "staged edit of a mapped doc": SelectionScenario(
+        "staged", staged(MAPPED_DOC), STAGED_WHOLE_TREE, MAPPED_DOC_LEAVES
+    ),
+    "staged rename of a mapped doc": SelectionScenario(
+        "staged", staged_rename(MAPPED_DOC, MAPPED_DOC_RENAMED), STAGED_WHOLE_TREE, MAPPED_DOC_LEAVES
+    ),
+    "branch rename of a mapped doc": SelectionScenario(
+        "branch", branch_rename(MAPPED_DOC, MAPPED_DOC_RENAMED), (), MAPPED_DOC_LEAVES
+    ),
+    "staged crate source renamed to a doc": SelectionScenario(
+        "staged",
+        staged_rename("crates/reify-doc/src/util.rs", ALLOWLISTED_PATH),
+        (PTODO_STAGED, *STAGED_WHOLE_TREE),
+    ),
+    "staged manifest renamed to another basename": SelectionScenario(
+        "staged", staged_manifest_rename, (LAYOUT, *STAGED_WHOLE_TREE)
     ),
     "staged .task/ only": SelectionScenario("staged", lambda c: c.stage_ignored(".task/zz-scope-record")),
     "branch added top-level test": SelectionScenario(

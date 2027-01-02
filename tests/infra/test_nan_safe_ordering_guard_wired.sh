@@ -72,14 +72,14 @@ echo "--- (d): timeout --kill-after=60 wraps the invocation in the lint plan ---
 # Exact-shape pattern: it cannot span &&-separated clauses because every segment
 # between 'timeout --kill-after=60' and the script name is a short anchored class
 # with no greedy '.*'.
-TIMEOUT_PATTERN='timeout --kill-after=60 [0-9]+m bash scripts/check-nan-safe-ordering\.sh'
+TIMEOUT_PATTERN='timeout --kill-after=60 [0-9]+m bash scripts/run-test-unit\.sh --class infra --unit scripts/check-nan-safe-ordering\.sh --attempt 1 --limit [0-9]+ -- bash scripts/check-nan-safe-ordering\.sh'
 assert "lint plan wraps check-nan-safe-ordering.sh with 'timeout --kill-after=60'" \
     plan_match "$LINT_PLAN_SEGS" "$TIMEOUT_PATTERN"
 
 # Synthetic-negative: the tight pattern must reject a 'timeout' on a different
 # clause than the script (a greedy '.*' regex would silently pass this).
 assert "TIMEOUT_PATTERN rejects: timeout on a different clause than the script" \
-    bash -c "! echo 'lint_command: timeout --kill-after=60 30m cargo clippy && bash scripts/check-nan-safe-ordering.sh' | grep -qE '$TIMEOUT_PATTERN'"
+    bash -c "! echo 'lint_command: timeout --kill-after=60 30m cargo clippy && bash scripts/run-test-unit.sh --class infra --unit scripts/check-nan-safe-ordering.sh --attempt 1 --limit 300 -- bash scripts/check-nan-safe-ordering.sh' | grep -qE '$TIMEOUT_PATTERN'"
 
 # -- (e): script exists and is executable on disk ------------------------------
 echo ""

@@ -714,6 +714,11 @@ the parent channel, so every `slot_timeout` there comes from a process that is
 not a member. A member that runs a nested `run_all.sh` and needs a channel
 sets its own.
 
+Nor does a member see the test-unit cache session verify may hand `run_all.sh`
+(`DF_VERIFY_UNITS`, `DF_VERIFY_UNITS_SESSION`, `DF_VERIFY_UNITS_ON`,
+`REIFY_TEST_UNITS_POLICY`): `scripts/run-test-unit.sh`, which starts it, or the
+cache's client removes the four first.
+
 ### Copy-list consequence
 
 `scripts/lib_slot_acquire.sh` sources `lib_event_log.sh` by a double-quoted

@@ -29,8 +29,9 @@
 # loop, compgen -G, find -name or ls alike.
 inline-discovery-loop | test_["']?[*] | tests/infra/run_all*.sh | 0 | α #8678
 # member-spawn-site: every run_all member spawn goes through _ra_spawn_member,
-# the one line carrying the member budget, git-env scrub, env isolation and FD
-# hygiene; no other line in the runner or its libs spawns a member.
+# the one line carrying the member budget, git-env scrub, env isolation, FD
+# hygiene and the test-unit cache's prefix (scripts/run-test-unit.sh); no other
+# line in the runner or its libs spawns a member.
 member-spawn-site | bash "[$]INFRA_DIR/ | tests/infra/run_all*.sh | 1 | β #8681
 # result-fail-recorder: a member FAIL verdict is printed only by
 # _ra_record_result, wherever in the runner or its libs that lives.
@@ -77,6 +78,15 @@ q-holder-copy | ^[(] flock -x 9 && touch "[$]Q_READY | tests/infra/*.sh | 0 | μ
 # one home, seed_warm_lane_harness_lib.sh, and the lane helpers it sources have
 # test_helpers.sh, so no test_seed_warm_lane*.sh suite defines a copy of its own.
 seed-harness-copy | ^ *((run_helper|run_helper_real|reset_calls|_wait_until|_calls_file_has_trash_rm|_note_real_lane|_note_helper_lane|_assert_no_bare_tmp_lanes|_exc_code|make_isolated_lane|_make_base|_note_shared_trash_use|_assert_no_shared_trash_use)\(\)|(EPOCH_2020|STALE_EPOCH)=) | tests/infra/test_seed_warm_lane*.sh | 0 | μ₂ #8719
+# pool-harness-copy: the warm-lane pool gate's substrate detectors and teardown,
+# skip path, pass-set runner and pinning reader have one home,
+# warm_lane_pool_harness_lib.sh, so no test_warm_lane_pool*.sh suite defines a
+# copy of its own.
+pool-harness-copy | ^ *(detect_substrate|detect_private_substrate|release_substrates|run_passset|_passset_[a-z_]+|_spawn_pinning_reader|_skip)\(\) | tests/infra/test_warm_lane_pool*.sh | 0 | ξ #8723
+# pool-seed-stub-copy: the pool suite's Block FC runs the seed through
+# seed_warm_lane_harness_lib.sh, whose cp and git stubs the suite's own copies
+# had drifted from, so no test_warm_lane_pool*.sh suite builds a stub farm.
+pool-seed-stub-copy | ^ *((run_helper|run_helper_real|reset_calls)\(\)|STUB_DIR=) | tests/infra/test_warm_lane_pool*.sh | 0 | ξ #8723
 # inline-tasks-schema{,-py}: the tasks-table TEST schema's one home is
 # crates/reify-audit/tests/fixtures/tasks_db_schema.sql, so an infra member that
 # still seeds a tasks.db (today test_lane_task_status.sh) reads that file and

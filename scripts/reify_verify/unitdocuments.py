@@ -6,9 +6,9 @@ calls that give them:
 - BuildAnswer is begin's and open's answer, df.verify-build/1. It decides what is built, so it refuses a key it does
   not know.
 - read_session_counts reads the report a session's close leaves, df.verify-report/1, as SessionCounts: how many tests
-  were replayed, would have been, or ran, by class and by Rust pass, and the tests of each program left out. It feeds
-  counts and decides nothing, so it checks the fields it reads and ignores every other: dark-factory changes those
-  without changing the schema's name.
+  were replayed, would have been, or ran, by class, by Rust pass and by the infra scripts a pattern selects, and the
+  tests of each program left out. It feeds counts and decides nothing, so it checks the fields it reads and ignores
+  every other: dark-factory changes those without changing the schema's name.
 
 A document that cannot be used is a ValueError naming the field, never another exception, since no fault of the cache
 may end a verify. Uncounted stands for the counts where there are none, and says why.
@@ -19,7 +19,9 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from fnmatch import fnmatchcase
 from pathlib import Path
+from types import MappingProxyType
 
 from reify_verify.programs import PassName
 
@@ -64,7 +66,8 @@ class Decision(StrEnum):
 
 @dataclass(frozen=True)
 class UnitCounts:
-    """The tests of one class, or of one Rust pass: `replayed`, `would_replay` and `ran` add up to all of them.
+    """The tests of one class, of one Rust pass or of some infra scripts: `replayed`, `would_replay` and `ran` add up
+    to all of them.
 
     `replayed` holds every test of a program left out too; `tests_left_out` says how many those are, which no runner
     reported."""
@@ -80,11 +83,17 @@ class UnitCounts:
 @dataclass(frozen=True)
 class SessionCounts:
     """What one session's report counts: the classes it names, in UnitClass's order; every Rust pass, zeros for one it
-    names nothing of; and the tests of each program left out."""
+    names nothing of; what was decided of each infra script, by its id; and the tests of each program left out."""
 
     by_class: tuple[UnitCounts, ...]
     by_pass: Mapping[PassName, UnitCounts]
+    infra: Mapping[str, Decision]
     left_out: Mapping[str, frozenset[str]]
+
+    def of_infra(self, pattern: str) -> UnitCounts:
+        """The counts of the infra scripts whose ids the fnmatch `pattern` matches; zeros when none does."""
+        decisions = (decision for unit, decision in self.infra.items() if fnmatchcase(unit, pattern))
+        return _unit_counts(UnitClass.INFRA, decisions, ())
 
 
 @dataclass(frozen=True)
@@ -115,7 +124,7 @@ def read_session_counts(path: Path) -> SessionCounts:
     gone = {each: left_out.values() if each is UnitClass.RUST else () for each in UnitClass}
     named = (each for each in UnitClass if decided[each] or gone[each])
     by_class = tuple(_unit_counts(each, decided[each].values(), gone[each]) for each in named)
-    return SessionCounts(by_class, by_pass, left_out)
+    return SessionCounts(by_class, by_pass, MappingProxyType(decided[UnitClass.INFRA]), left_out)
 
 
 def _decisions(units: object, left_out: Mapping[str, frozenset[str]]) -> dict[UnitClass, dict[str, Decision]]:

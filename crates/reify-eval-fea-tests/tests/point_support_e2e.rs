@@ -9,102 +9,17 @@
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::EvalResult;
-use reify_ir::{FieldSourceKind, SampledField, Value};
-use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
+use reify_ir::Value;
 
-// ── harness ──────────────────────────────────────────────────────────────────
+#[path = "common/point_target_scenes.rs"]
+mod point_target_scenes;
 
-fn eval_source(source: &str) -> EvalResult {
-    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
-    let mut engine = make_simple_engine();
-    reify_eval::compute_targets::register_compute_fns(&mut engine);
-    // The shell route inserts an upstream shell-extract node (shell_solve_e2e.rs).
-    reify_eval::register_shell_extract_compute_fns(&mut engine);
-    engine.eval(&compiled)
-}
+use point_target_scenes::{
+    Displacement, assert_converged, assert_failed_with, assert_no_errors, cell, errors,
+    eval_fixture, eval_scene, result_field,
+};
 
-fn cell<'a>(eval: &'a EvalResult, structure: &str, name: &str) -> &'a Value {
-    eval.values
-        .get(&ValueCellId::new(structure, name))
-        .unwrap_or_else(|| panic!("cell {structure}.{name} not found"))
-}
-
-fn result_field<'a>(result: &'a Value, field: &str) -> Option<&'a Value> {
-    match result {
-        Value::StructureInstance(data) => data.fields.get(&field.to_string()),
-        _ => None,
-    }
-}
-
-fn errors(eval: &EvalResult) -> Vec<&Diagnostic> {
-    eval.diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect()
-}
-
-fn assert_no_errors(eval: &EvalResult) {
-    assert!(
-        errors(eval).is_empty(),
-        "no Error expected: {:#?}",
-        errors(eval)
-    );
-}
-
-fn assert_converged(label: &str, result: &Value) {
-    assert_eq!(
-        result_field(result, "converged"),
-        Some(&Value::Bool(true)),
-        "{label}: the solve must converge"
-    );
-}
-
-/// The resampled displacement of a static result. The grid nodes coincide
-/// with the FE nodes; data is x-outer / z-inner with 3 contiguous components.
-struct Displacement<'a>(&'a SampledField);
-
-impl<'a> Displacement<'a> {
-    fn of(result: &'a Value) -> Self {
-        match result_field(result, "displacement") {
-            Some(Value::Field {
-                source: FieldSourceKind::Sampled,
-                lambda,
-                ..
-            }) => match lambda.as_ref() {
-                Value::SampledField(sf) => Displacement(sf),
-                other => panic!("displacement lambda must be a SampledField, got {other:?}"),
-            },
-            other => panic!("result must carry a Sampled displacement Field, got {other:?}"),
-        }
-    }
-
-    fn grid_index(&self, axis: usize, coordinate: f64) -> usize {
-        let grid = &self.0.axis_grids[axis];
-        let i = ((coordinate - self.0.bounds_min[axis]) / self.0.spacing[axis]).round() as usize;
-        assert!(
-            i < grid.len() && (grid[i] - coordinate).abs() < 1e-9,
-            "coordinate {coordinate} on axis {axis} is not a grid node"
-        );
-        i
-    }
-
-    /// uz at the grid node `p` (SI metres).
-    fn uz_at(&self, p: [f64; 3]) -> f64 {
-        let [ix, iy, iz] = [0, 1, 2].map(|axis| self.grid_index(axis, p[axis]));
-        let ny = self.0.axis_grids[1].len();
-        let nz = self.0.axis_grids[2].len();
-        self.0.data[((ix * ny + iy) * nz + iz) * 3 + 2]
-    }
-
-    fn max_abs_uz(&self) -> f64 {
-        self.0
-            .data
-            .iter()
-            .skip(2)
-            .step_by(3)
-            .fold(0.0, |m, uz| m.max(uz.abs()))
-    }
-
+impl Displacement<'_> {
     fn assert_pinned(&self, label: &str, points: &[[f64; 3]]) {
         let scale = self.max_abs_uz();
         assert!(scale > 0.0, "{label}: the beam must deflect");
@@ -144,7 +59,7 @@ fn both_edges(x: f64) -> [[f64; 3]; 2] {
 /// The peak stress sits at the point supports, a singularity that grows as
 /// the finer y spacing resolves it, so it is never asserted.
 fn beam_static() -> EvalResult {
-    eval_source(include_str!("fixtures/point_support_beam_static.ri"))
+    eval_fixture("point_support_beam_static")
 }
 
 /// The named static result of the beam fixture, checked converged.
@@ -254,40 +169,12 @@ fn static_face_and_point_supports_add_into_a_propped_cantilever() {
 
 // ── static: failure modes are coded Errors, never silent snaps or panics ────
 
-/// `eval` holds an Error carrying `code` whose message names every one of
-/// `needles`, and `structure`'s `result` cell carries no displacement Field.
-fn assert_failed_with(eval: &EvalResult, structure: &str, code: DiagnosticCode, needles: &[&str]) {
-    let coded: Vec<_> = errors(eval)
-        .into_iter()
-        .filter(|d| d.code == Some(code))
-        .collect();
-    assert!(
-        !coded.is_empty(),
-        "{structure}: expected an Error with code {code:?}, got {:#?}",
-        eval.diagnostics
-    );
-    for needle in needles {
-        assert!(
-            coded.iter().any(|d| d.message.contains(needle)),
-            "{structure}: the {code:?} Error must name {needle:?}: {coded:#?}"
-        );
-    }
-    let result = eval.values.get(&ValueCellId::new(structure, "result"));
-    assert!(
-        !matches!(
-            result.and_then(|r| result_field(r, "displacement")),
-            Some(Value::Field { .. })
-        ),
-        "{structure}: a failed solve must not yield a displacement Field"
-    );
-}
-
 /// The nearest-node distance is read on the C8 grid (ζ #8252): 120 × 12 × 6
 /// has a node at (100, 10, 10) mm, 0.490000 m below the point. On the pre-ζ
 /// 120 × 1 × 6 grid the nearest node sat on a y edge, 0.490102 m away.
 #[test]
 fn static_off_body_point_support_is_an_error() {
-    let eval = eval_source(include_str!("fixtures/point_support_off_body.ri"));
+    let eval = eval_fixture("point_support_off_body");
     assert_failed_with(
         &eval,
         "PointSupportOffBody",
@@ -298,7 +185,7 @@ fn static_off_body_point_support_is_an_error() {
 
 #[test]
 fn static_collinear_point_supports_are_an_error() {
-    let eval = eval_source(include_str!("fixtures/point_support_collinear.ri"));
+    let eval = eval_fixture("point_support_collinear");
     assert_failed_with(
         &eval,
         "PointSupportCollinear",
@@ -313,7 +200,7 @@ fn static_collinear_point_supports_are_an_error() {
 /// declares no radius constraint).
 #[test]
 fn static_negative_radius_point_support_is_a_field_error() {
-    let eval = eval_source(
+    let eval = eval_scene(
         r#"
 structure PointSupportNegativeRadius {
     param length : Length = 200mm
@@ -347,7 +234,7 @@ structure PointSupportNegativeRadius {
 /// tests only.
 #[test]
 fn static_overflowing_at_point_support_stays_unresolved() {
-    let eval = eval_source(
+    let eval = eval_scene(
         r#"
 structure PointSupportOverflowingAt {
     param length : Length = 200mm
@@ -422,7 +309,7 @@ structure PlateOnPoints {{
 
 #[test]
 fn static_point_supports_fall_back_from_the_auto_shell_route_to_tets() {
-    let eval = eval_source(&plate_on_points_source(
+    let eval = eval_scene(&plate_on_points_source(
         "ElasticOptions(deterministic: true)",
     ));
     assert_no_errors(&eval);
@@ -447,7 +334,7 @@ fn static_point_supports_fall_back_from_the_auto_shell_route_to_tets() {
 
 #[test]
 fn static_point_supports_on_a_forced_shell_route_are_an_error() {
-    let eval = eval_source(&plate_on_points_source(
+    let eval = eval_scene(&plate_on_points_source(
         "ElasticOptions(shell_force: ShellForce.On, deterministic: true)",
     ));
     assert!(
@@ -488,7 +375,7 @@ structure ThickBlockOnPoints {
     )
 }
 "#;
-    let eval = eval_source(source);
+    let eval = eval_scene(source);
     let error_codes: Vec<_> = errors(&eval).iter().map(|d| d.code).collect();
     for code in [
         DiagnosticCode::FeaPointTargetRequiresTet,
@@ -537,7 +424,7 @@ structure AdaptiveOutboard {
 /// CG iterations (release, pre-ζ → ζ), the outboard solve of the beam fixture.
 #[test]
 fn static_point_supports_decline_adaptive_refinement_with_a_warning() {
-    let eval = eval_source(ADAPTIVE_OUTBOARD_SOURCE);
+    let eval = eval_scene(ADAPTIVE_OUTBOARD_SOURCE);
     assert_no_errors(&eval);
     let declined: Vec<_> = eval
         .diagnostics
@@ -584,7 +471,7 @@ fn frequency(eval: &EvalResult, structure: &str, name: &str) -> f64 {
 #[cfg_attr(debug_assertions, ignore = "heavy modal solve; release-only")]
 #[test]
 fn modal_point_supports_match_their_face_realizations() {
-    let eval = eval_source(include_str!("fixtures/point_support_beam_modes.ri"));
+    let eval = eval_fixture("point_support_beam_modes");
     assert_no_errors(&eval);
     let f1 = |name: &str| frequency(&eval, "PointSupportBeamModes", name);
     let (face_pinned, point_pinned) = (f1("f1_face_pinned"), f1("f1_point_pinned"));
@@ -615,7 +502,7 @@ fn modal_point_supports_match_their_face_realizations() {
 fn modal_plate_on_three_points_reports_each_support_s_resolution() {
     use reify_compute_contract::{FeaDetail, PointTargetKind, StructuredComputeDetail};
 
-    let eval = eval_source(include_str!("fixtures/plate_three_point_modes.ri"));
+    let eval = eval_fixture("plate_three_point_modes");
     assert_no_errors(&eval);
     assert!(
         eval.diagnostics
@@ -690,7 +577,7 @@ fn modal_plate_on_three_points_reports_each_support_s_resolution() {
 
 #[test]
 fn modal_off_body_point_support_is_an_error() {
-    let eval = eval_source(
+    let eval = eval_scene(
         r#"
 structure ModalOffBody {
     param span : Length = 40mm
@@ -729,7 +616,7 @@ structure ModalOffBody {
 
 #[test]
 fn modal_negative_radius_point_support_is_a_field_error() {
-    let eval = eval_source(
+    let eval = eval_scene(
         r#"
 structure ModalNegativeRadius {
     param span : Length = 40mm

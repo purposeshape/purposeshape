@@ -54,7 +54,7 @@ PROC = Path("/proc")
 UNKNOWN_BOOT = "-"
 # BASH_ENV and ENV would run a file in every step's shell; a step that inherited the leg's
 # DF_VERIFY_TEST_COUNTS (a nested verify) would overwrite its attestation, and one that inherited
-# the test-unit cache's session would close it (testunits hands it to a pass's run step alone).
+# the test-unit cache's session would close it (testunits hands it to the steps whose tests go through the cache).
 STEP_DROPPED_ENV = ("BASH_ENV", "ENV", attestation.TEST_COUNTS_ENV, *testunits.SESSION_ENV)
 # Removed whatever the caller exported. Which compiler cache a build uses is scripts/canon_cache.py's decision,
 # made for CANON builds alone; a real-path build runs uncached (docs/notes/host-sccache-retirement.md).

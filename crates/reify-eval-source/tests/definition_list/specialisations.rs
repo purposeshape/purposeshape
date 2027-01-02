@@ -126,6 +126,7 @@ fn a_written_type_argument_names_one_specialisation_with_its_types_substituted()
         Marks {
             test: false,
             needs_type_arguments: false,
+            public: false,
         }
     );
 

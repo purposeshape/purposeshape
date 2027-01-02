@@ -35,6 +35,8 @@
 #   classification_bucket <b> <d>    the members of <d> whose one valid
 #                                     pragma names bucket <b>, in discovered
 #                                     order.
+#   classification_member_bucket <f>  the one valid bucket of file <f>, or
+#                                     nothing when it has no pragma.
 #   classification_stamp_bucket <b> <f>  inserts `# run-all-bucket: <b>` as
 #                                     line 2 after a `#!` line, else line 1.
 #   classification_pragma_remedy     one line telling an author how to
@@ -45,11 +47,14 @@
 #
 # The [d] of classification_discovered_set is optional; the <d> of every
 # pragma accessor is REQUIRED, so no call classifies a fixture dir against the
-# real tree's members. Fail closed: a missing or non-directory <d>, or a
-# bucket outside the enum, is rc 64 with nothing on stdout; an unclassified
+# real tree's members. Fail closed: a missing or non-directory <d>, a
+# classification_member_bucket <f> that is no regular file, or a bucket
+# outside the enum, is rc 64 with nothing on stdout; an unclassified
 # member is in no bucket, and classification_bucket names it on stderr and
 # returns rc 1 after printing the classified members, so no caller can read a
-# partial partition as a complete one.
+# partial partition as a complete one. classification_member_bucket names a
+# file whose pragma is unknown or repeated on stderr and returns rc 1, so no
+# caller takes it for a file that declares none.
 
 # Source guard — prevent double-sourcing.
 if [ "${_REIFY_RUN_ALL_CLASSIFICATION_LIB_SOURCED:-}" = "1" ]; then
@@ -97,54 +102,62 @@ classification_discovered_set() {
 _CLASSIFICATION_PRAGMA_KEY='run-all-bucket:'
 _CLASSIFICATION_PRAGMA_WINDOW=20
 
-# _classification_scan <dir> — ONE awk pass over the first
-# _CLASSIFICATION_PRAGMA_WINDOW lines of every classification_discovered_set
-# member of <dir>. Prints `<name>\t<status>\t<value>` per member, in
-# discovered order: status ok | missing | unknown | duplicate, value the
-# trimmed pragma value (the first one for a duplicate, empty when missing).
-# The caller validates <dir>.
+# _classification_scan_files <operand>... — ONE awk pass over the first
+# _CLASSIFICATION_PRAGMA_WINDOW lines of each operand. Prints
+# `<name>\t<status>\t<value>` per operand, in order, <name> without its
+# leading ./: status ok | missing | unknown | duplicate, value the trimmed
+# pragma value (the first one for a duplicate, empty when missing). The caller
+# gives each operand as /<path> or ./<path>, so awk never reads it as a
+# var=value assignment.
+_classification_scan_files() {
+    local _buckets
+    _buckets="$(classification_all_buckets | tr '\n' ' ')"
+    awk -v key="$_CLASSIFICATION_PRAGMA_KEY" \
+        -v window="$_CLASSIFICATION_PRAGMA_WINDOW" \
+        -v buckets="$_buckets" '
+        BEGIN {
+            n = split(buckets, arr, " ")
+            for (i = 1; i <= n; i++) valid[arr[i]] = 1
+            re = "^#[[:space:]]*" key
+        }
+        FNR > window { nextfile }
+        $0 ~ re {
+            count[FILENAME]++
+            if (count[FILENAME] == 1) {
+                v = $0
+                sub(re, "", v)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+                value[FILENAME] = v
+            }
+        }
+        END {
+            for (i = 1; i < ARGC; i++) {
+                f = ARGV[i]
+                name = f
+                sub(/^\.\//, "", name)
+                c = (f in count) ? count[f] : 0
+                v = (f in value) ? value[f] : ""
+                if (c == 0) status = "missing"
+                else if (c > 1) status = "duplicate"
+                else if (!(v in valid)) status = "unknown"
+                else status = "ok"
+                printf "%s\t%s\t%s\n", name, status, v
+            }
+        }
+    ' "$@"
+}
+
+# _classification_scan <dir> — _classification_scan_files over every
+# classification_discovered_set member of <dir>, in discovered order. The
+# caller validates <dir>.
 _classification_scan() {
-    local _dir="$1" _buckets _names=()
+    local _dir="$1" _names=()
     mapfile -t _names < <(classification_discovered_set "$_dir")
     [ "${#_names[@]}" -gt 0 ] || return 0
-    _buckets="$(classification_all_buckets | tr '\n' ' ')"
-    # cd so each operand is ./<name>: awk never reads it as a var=value
-    # assignment, whatever the directory is called.
+    # cd so each operand is ./<name>, whatever the directory is called.
     (
         cd "$_dir" || exit 1
-        awk -v key="$_CLASSIFICATION_PRAGMA_KEY" \
-            -v window="$_CLASSIFICATION_PRAGMA_WINDOW" \
-            -v buckets="$_buckets" '
-            BEGIN {
-                n = split(buckets, arr, " ")
-                for (i = 1; i <= n; i++) valid[arr[i]] = 1
-                re = "^#[[:space:]]*" key
-            }
-            FNR > window { nextfile }
-            $0 ~ re {
-                count[FILENAME]++
-                if (count[FILENAME] == 1) {
-                    v = $0
-                    sub(re, "", v)
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-                    value[FILENAME] = v
-                }
-            }
-            END {
-                for (i = 1; i < ARGC; i++) {
-                    f = ARGV[i]
-                    name = f
-                    sub(/^\.\//, "", name)
-                    c = (f in count) ? count[f] : 0
-                    v = (f in value) ? value[f] : ""
-                    if (c == 0) status = "missing"
-                    else if (c > 1) status = "duplicate"
-                    else if (!(v in valid)) status = "unknown"
-                    else status = "ok"
-                    printf "%s\t%s\t%s\n", name, status, v
-                }
-            }
-        ' "${_names[@]/#/./}"
+        _classification_scan_files "${_names[@]/#/./}"
     )
 }
 
@@ -226,6 +239,33 @@ classification_bucket() {
         printf '%s\n' "$_bad" >&2
         return 1
     fi
+}
+
+# classification_member_bucket <file> — print the bucket <file>'s one valid
+# pragma names, and nothing, still rc 0, when it has no pragma. Any regular file
+# will do, not only a discovered member. rc 1, naming the file on stderr, when
+# its pragma is unknown or repeated; rc 64 for a path that is no regular file.
+# Both print nothing on stdout.
+classification_member_bucket() {
+    local _operand="${1:-}" _scan _name _status _value
+    if [ ! -f "$_operand" ]; then
+        echo "classification_member_bucket: '$_operand' is not a regular file" >&2
+        return 64
+    fi
+    case "$_operand" in
+        /*) ;;
+        *) _operand="./$_operand" ;;
+    esac
+    _scan="$(_classification_scan_files "$_operand")" || return 1
+    IFS=$'\t' read -r _name _status _value <<< "$_scan"
+    case "$_status" in
+        ok) printf '%s\n' "$_value" ;;
+        missing) ;;
+        *)
+            echo "classification_member_bucket: $_name has no valid bucket pragma ($_status)" >&2
+            return 1
+            ;;
+    esac
 }
 
 # classification_stamp_bucket <bucket> <file> — the pragma line's one writer.

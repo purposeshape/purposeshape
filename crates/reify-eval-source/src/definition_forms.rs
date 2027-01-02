@@ -1,13 +1,15 @@
-//! The forms of each definition the affect pass settles (docs/prds/
-//! solve-on-the-core.md section 5.3, #13149). An argument a definition
-//! writes for an instance below it decides nothing where a path from
-//! further out replaces it ("The outermost line holds", Leo, 2026-12-15),
-//! so what a definition's sources can affect depends on the paths its
-//! instances are handed. A [`Form`] is a definition with those paths, kept
-//! only where such a path replaces an argument written on the way: the
-//! plain form, handed nothing, and one more for each other set some
-//! instance of the program is handed. A program in which no path replaces
-//! an argument has the plain forms alone.
+//! The forms of each definition that the two passes of the second output
+//! settle, what a table can read ([`crate::can_read`]) and what its sources
+//! can affect ([`crate::can_affect`]) (docs/prds/solve-on-the-core.md
+//! section 5.3, #13149). An argument a definition writes for an instance
+//! below it decides nothing where a path from further out replaces it ("The
+//! outermost line holds", Leo, 2026-12-15), so what a definition's
+//! constraints can read, and what its sources can affect, depends on the
+//! paths its instances are handed. A [`Form`] is a definition with those
+//! paths, kept only where such a path replaces an argument written on the
+//! way: the plain form, handed nothing, and one more for each other set
+//! some instance of the program is handed. A program in which no path
+//! replaces an argument has the plain forms alone.
 //!
 //! Which forms a definition has follows from its own body and the paths
 //! written in the program, never from which definition writes its instances,
@@ -20,21 +22,26 @@
 //! nothing by the rule of [`crate::argument_holding`]. So no layer above
 //! ever sees a replaced argument, and a relation that is a reading of the
 //! closures needs no correction for one.
+//!
+//! What a pass records of a table is one record per form of the instance
+//! the table is of ([`Forms::by_handed`]); a braces table's instance takes
+//! the forms of [`Forms::taken_by`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use reify_core::{AutoAnchor, DefinitionName, PathElement, PathKey, PathName, PathStep};
 
 use crate::argument_holding::{decides_nothing, own_by_name, own_by_path};
+use crate::by_handed::ByHanded;
 use crate::constructor_sites::definition_text;
 use crate::definition_list::Definition;
 use crate::handed_in::HandedIn;
-use crate::handed_paths::{handed_paths, written_paths};
+use crate::handed_paths::{HandedPaths, written_paths};
 use crate::made_reads::{MadeDefinition, made_value};
 use crate::member_table::{DeclaredType, Member, MemberTable};
 use crate::table_affects::HandedPath;
 use crate::table_walk::{
-    Holder, Standing, Written, definitions_by_name, named, reachable, walk, written_instances,
+    Holder, Written, definitions_by_name, named, reachable, walk, written_instances,
 };
 use crate::unit::{Argument, PathArgument};
 
@@ -45,12 +52,6 @@ pub(crate) struct Form<'d> {
     pub(crate) definition: &'d Definition,
     /// Which of the definition's forms it is; 0 is the plain one.
     at: usize,
-}
-
-impl<'d> Standing<'d> for Form<'d> {
-    fn definition(self) -> &'d Definition {
-        self.definition
-    }
 }
 
 /// What tells a form from every other: its definition's name, which names it
@@ -114,6 +115,15 @@ impl BelowKey {
         }
     }
 
+    /// The member of its writer that a read of it passes through: its sub,
+    /// or its keyed collection. None for a connector, which no read names.
+    pub(crate) fn member(&self) -> Option<&PathName> {
+        match self {
+            BelowKey::Written(holder) => Some(&holder.sub),
+            BelowKey::Connect(_) => None,
+        }
+    }
+
     /// Whether a read naming the entry `key` reads this instance: that keyed
     /// entry, or any where `key` names none.
     pub(crate) fn read_by(&self, key: Option<&PathKey>) -> bool {
@@ -155,8 +165,8 @@ pub(crate) struct Forms<'d> {
     by_text: HashMap<String, &'d Definition>,
     /// The definitions the program reaches, the program's first.
     reached: Vec<&'d Definition>,
-    /// The paths each definition is handed, ordered.
-    handed: HashMap<&'d DefinitionName, Vec<HandedPath>>,
+    /// The paths each definition is handed, and which may bring an instance.
+    handed: HandedPaths<'d>,
     /// Of those, the ones that replace an argument, for each definition
     /// that has any: what tells its forms apart.
     replacing: HashMap<&'d DefinitionName, BTreeSet<HandedPath>>,
@@ -183,8 +193,9 @@ impl<'d> Forms<'d> {
             .values()
             .map(|definition| (definition_text(&definition.name), *definition))
             .collect();
-        let handed = handed_paths(&definitions);
+        let handed = HandedPaths::of(&definitions);
         let replacing = handed
+            .by_definition
             .iter()
             .filter_map(|(name, paths)| {
                 let replacing: BTreeSet<HandedPath> = paths
@@ -323,7 +334,7 @@ impl<'d> Forms<'d> {
     }
 
     /// The paths `definition` is handed that replace an argument.
-    pub(crate) fn replacing(&self, definition: &Definition) -> BTreeSet<HandedPath> {
+    fn replacing(&self, definition: &Definition) -> BTreeSet<HandedPath> {
         self.replacing
             .get(&definition.name)
             .cloned()
@@ -332,7 +343,64 @@ impl<'d> Forms<'d> {
 
     /// The paths `definition` is handed, ordered.
     pub(crate) fn handed_of(&self, definition: &Definition) -> &[HandedPath] {
-        self.handed.get(&definition.name).map_or(&[], Vec::as_slice)
+        self.handed
+            .by_definition
+            .get(&definition.name)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a path `form`'s definition is handed may bring an instance to the
+    /// one it writes at `key`: the path ends at a parameter there, and an
+    /// argument written for it, further out, may make one. A keyed entry and a
+    /// connector are handed none.
+    pub(crate) fn brought_by_path(&self, form: Form<'d>, key: &BelowKey) -> bool {
+        self.handed_of(form.definition)
+            .iter()
+            .filter(|path| path.below().is_none() && BelowKey::sub(path.first()) == *key)
+            .any(|path| self.handed.bringing.contains(path))
+    }
+
+    /// The forms the instance `written`, which `member` of `definition`
+    /// writes, takes, over the forms of `definition`; none where the pass
+    /// does not know its definition. What a pass records of its braces is by
+    /// the form of the instance alone: `definition`, their writer, is read
+    /// there in its plain form. The affect pass loses nothing by it, since it
+    /// names what braces read of their writer by the cell read, alike in each
+    /// form. The can-read pass follows such a read through what the writer
+    /// gives its own subs, so the names it records there are those of the
+    /// plain form ([`crate::table_reads::Readable::writer`]).
+    pub(crate) fn taken_by(
+        &self,
+        definition: &'d Definition,
+        member: &'d Member,
+        written: &Written<'d>,
+    ) -> Vec<Form<'d>> {
+        let key = BelowKey::Written(written.holder.clone());
+        self.of_definition(definition)
+            .into_iter()
+            .flat_map(|form| self.written(form, member))
+            .filter(|below| below.key == key)
+            .filter_map(|below| below.target)
+            .collect()
+    }
+
+    /// What `record` says of a table whose instance is of `definition` in
+    /// each of the forms `taken`: of the plain form, and of each other form
+    /// taken.
+    pub(crate) fn by_handed<R>(
+        &self,
+        definition: &'d Definition,
+        taken: Vec<Form<'d>>,
+        record: impl Fn(Form<'d>) -> R,
+    ) -> ByHanded<R> {
+        let plain = self.plain(definition);
+        let mut others = BTreeMap::new();
+        for form in taken.into_iter().filter(|form| *form != plain) {
+            others
+                .entry(self.handed_in(form).clone())
+                .or_insert_with(|| record(form));
+        }
+        ByHanded::new(record(plain), self.replacing(definition), others)
     }
 
     pub(crate) fn definition(&self, name: &DefinitionName) -> Option<&'d Definition> {
@@ -353,7 +421,9 @@ impl<'d> Forms<'d> {
             .map(|definition| self.plain(definition))
     }
 
-    fn written_definition(&self, target: &DeclaredType) -> Option<&'d Definition> {
+    /// The definition `target` declares an instance of, where the program
+    /// lists it.
+    pub(crate) fn written_definition(&self, target: &DeclaredType) -> Option<&'d Definition> {
         match target {
             DeclaredType::Definition(name) => self.definition(name),
             _ => None,

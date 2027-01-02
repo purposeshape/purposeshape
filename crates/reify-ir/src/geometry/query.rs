@@ -55,9 +55,9 @@ pub enum GeometryQuery {
     SurfaceArea(GeometryHandleId),
     /// Compute centroid position.
     Centroid(GeometryHandleId),
-    /// The tight axis-aligned bounding box: the user-visible measurement
-    /// (exact on analytic faces). For cheap filtering use
-    /// [`GeometryQuery::ConservativeBoundingBox`].
+    /// The tight axis-aligned bounding box: the user-visible measurement. It
+    /// contains the body to 1e-7 m and each side touches it, on every surface
+    /// type. For cheap filtering use [`GeometryQuery::ConservativeBoundingBox`].
     BoundingBox(GeometryHandleId),
     /// An axis-aligned box guaranteed to ENCLOSE the shape, possibly
     /// enlarged by sub-shape tolerances or tessellation, and cheaper than
@@ -67,6 +67,12 @@ pub enum GeometryQuery {
     /// `docs/prds/v0_6/material-waste-cost-minimisation.md` §11 Q7.
     ConservativeBoundingBox(GeometryHandleId),
     /// Compute minimum distance between two shapes.
+    ///
+    /// Shapes that overlap, or one of which contains the other, answer exactly
+    /// `0.0`, whatever their orientation: consumers classify interference by
+    /// `d <= 0.0` with no tolerance, so a kernel must not pass on solver residue.
+    /// OCCT also answers `0.0` for any gap at or below its contact floor
+    /// (`CONTACT_FLOOR_M` in `reify-kernel-occt/cpp/shape_queries.cpp`).
     ///
     /// Dual-use: backs both the geometry-level `min_clearance` / `Distance`
     /// queries and the kinematic-constraint helpers `interferes` /
@@ -174,8 +180,7 @@ pub enum GeometryQuery {
     },
     /// Compute the full 3×3 inertia tensor (mass-weighted) about the centroid.
     ///
-    /// Uses `BRepGProp::VolumeProperties` + `GProp_GProps::MatrixOfInertia()`.
-    /// Each entry of OCCT's volume-weighted matrix is multiplied by `density`
+    /// Each entry of the volume-weighted matrix is multiplied by `density`
     /// to yield the mass-weighted tensor in kg·m².
     ///
     /// Returns `Value::List(rows)` where each row is `Value::List(Vec<Value::Real>)`
@@ -191,9 +196,9 @@ pub enum GeometryQuery {
         handle: GeometryHandleId,
         density: f64,
     },
-    /// Compute the length of an edge in meters.
+    /// Compute the arc length of an edge in meters, to 1e-6 relative or better;
+    /// an error if the length integral does not converge.
     ///
-    /// Backed by `BRepGProp::LinearProperties` + `GProp_GProps::Mass()`.
     /// Returns `Value::Real(length_m)`. Intended for handles that name a
     /// single edge (e.g. those produced by `extract_edges`); on other
     /// shape types the result is the sum of all edge lengths in the shape.

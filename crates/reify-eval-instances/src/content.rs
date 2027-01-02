@@ -63,7 +63,7 @@ pub(crate) fn hash_table<H: Hasher>(table: &MemberTable, state: &mut H) {
     for member in table {
         hash_member(member, state);
     }
-    table.reads().hash(state);
+    table.reads_by_handed().hash(state);
     table.affects_by_handed().hash(state);
     table.search().hash(state);
 }

@@ -305,7 +305,16 @@ MEMBER_EXIT_ARM = (
     '$(if [ "$_vrc" -gt 128 ] && _vsig=$(kill -l "$_vrc" 2>/dev/null); then printf " (signal %s)" "$_vsig"; fi)"'
     ' >&2 || true; exit "$_vrc"; }'
 )
-LEAF_TAIL = ' -u REIFY_VERIFY_EVENT_LOG bash "$_vt" ' + MEMBER_EXIT_ARM + "; done )"
+
+
+def _leaf_tail(secs: int) -> str:
+    """How a leaf loop starts each member: the test-unit runner, given the loop's wall in seconds."""
+    runner = f'bash scripts/run-test-unit.sh --class infra --unit "$_vt" --attempt 1 --limit {secs} -- bash "$_vt"'
+    return f" -u REIFY_VERIFY_EVENT_LOG {runner} {MEMBER_EXIT_ARM}; done )"
+
+
+LEAF_TAIL = _leaf_tail(600)
+LONG_LEAF_TAIL = _leaf_tail(1800)
 LD_SCRUB = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
 PLAIN_GUI_PROJECT = f"{LD_SCRUB}if test -d gui; then (cd gui && "
 FULL_GUI_SUITE = "../scripts/gui-vitest-run.sh'); fi"
@@ -497,6 +506,25 @@ class TestRegionFree(PlanCases):
             *self.each_action("infra-mapped docs path inside an infra suite", ("--scope", "staged"), TEST_ACTIONS,
                               {"REIFY_INFRA_SUITE_ACTIVE": "1"}, stdout=(EMPTY_PLAN,)),
         )
+
+    def test_a_test_cache_session_changes_no_plan(self):
+        session = {
+            "DF_VERIFY_UNITS": "/nonexistent/client",
+            "DF_VERIFY_UNITS_SESSION": "/nonexistent/session",
+            "DF_VERIFY_UNITS_ON": "rust,infra",
+        }
+        for label, argv in (
+            ("the merge gate", ("all", "--scope", "all", "--include-infra")),
+            ("selected leaves", ("test", "--scope", "staged")),
+        ):
+            if argv[0] == "test":
+                self.clone.stage(INFRA_MAPPED_DOCS)
+            role = {"DF_VERIFY_ROLE": "merge" if argv[0] == "all" else "task"}
+            without, within = self.check(
+                Case(plan(label, *argv, env=role), stdout=("scripts/run-test-unit.sh",)),
+                Case(plan(f"{label}, in a session", *argv, env={**role, **session})),
+            )
+            self.assertEqual(within.stdout, without.stdout, label)
 
 
 # --- the lane outputs infra members read are made before any infra step ---
@@ -1123,7 +1151,7 @@ class TestSelectiveInfraLeafWalls(PlanCases):
         self.clone.stage(UNITS_STAND_IN)
         self.check(Case(
             plan(f"test staged {UNITS_STAND_IN}", "test", "--scope", "staged"),
-            stdout=(TEST_UNITS_LEAF_WALL, OCCT_UNITS_LEAF_WALL),
+            stdout=(TEST_UNITS_LEAF_WALL, OCCT_UNITS_LEAF_WALL, LEAF_TAIL, LONG_LEAF_TAIL),
         ))
 
     def test_a_wildcard_row_selecting_the_build_rs_member_carries_its_wall(self):

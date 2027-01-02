@@ -69,8 +69,7 @@ assert "scripts/gui-test.sh passes 'bash -n' syntax check" \
 # names `npm ci` or the runner cannot satisfy them. The impostor pins below
 # prove each check tells an invocation from a mention (tests/infra/README.md
 # "Assert behaviour, not source prose"). script_runs_runner lives in
-# gui_test_fixture_lib.sh, shared with rpc-hardening C2, so its no-runner pin
-# here proves C2's sensitivity too.
+# gui_test_fixture_lib.sh.
 echo ""
 echo "--- Test 3: 'npm ci' precedes the vitest run (self-provisioning) ---"
 

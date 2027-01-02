@@ -4,19 +4,15 @@
 //! These tests exercise GeometryOp::SweepGuided through
 //! OcctKernel::execute(), verifying both the happy path
 //! (non-degenerate shape, finite bounding box) and the semantic
-//! distinction from plain Sweep (the guide wire changes the result,
-//! so centroids differ).
+//! distinction from plain Sweep (the guide wire turns the section).
 //!
 //! Notes:
-//! - The profile is a closed circular wire (Arc from 0 to 2π), so the
-//!   resulting pipe-shell is a closed tube with positive volume.
 //! - The guide wire is intentionally non-parallel to the path spine so
 //!   that MakePipeShell's SetMode(aux, false) has visible effect — in every
 //!   test but the millimetre-scale export test, whose guide is parallel so
 //!   that its exact body is a cylinder.
 //!
-//! Coverage note: `sweep_guided_produces_valid_shape` and
-//! `sweep_guided_orientation_differs_from_plain_sweep` build their profile
+//! Coverage note: `sweep_guided_produces_valid_shape` builds its profile
 //! from `GeometryOp::Arc`, i.e. a closed circular **wire**. No DSL program can
 //! reach that input — the compiler requires `sweep_guided`'s first argument
 //! to be a `Surface`, and `circle(r)` lowers to `CircleProfile` →
@@ -32,7 +28,7 @@
 //! Reify-authored, argument-naming rejection, since a selector can hand any
 //! extracted sub-shape to either of them.
 
-use crate::common::{self, Xyz};
+use crate::common;
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{
     BRepKind, ExportFormat, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value,
@@ -74,20 +70,25 @@ fn make_circle_face(kernel: &mut OcctKernel, radius: f64) -> GeometryHandleId {
         .id
 }
 
+fn make_line(kernel: &mut OcctKernel, from: [f64; 3], to: [f64; 3]) -> GeometryHandleId {
+    let ([x1, y1, z1], [x2, y2, z2]) = (from, to);
+    kernel
+        .execute(&GeometryOp::LineSegment {
+            x1,
+            y1,
+            z1,
+            x2,
+            y2,
+            z2,
+        })
+        .expect("LineSegment creation should succeed")
+        .id
+}
+
 /// Build a straight line-segment path along +Z from (0,0,0) to
 /// (0,0,`length`).
 fn make_straight_path(kernel: &mut OcctKernel, length: f64) -> GeometryHandleId {
-    kernel
-        .execute(&GeometryOp::LineSegment {
-            x1: 0.0,
-            y1: 0.0,
-            z1: 0.0,
-            x2: 0.0,
-            y2: 0.0,
-            z2: length,
-        })
-        .expect("LineSegment (path) creation should succeed")
-        .id
+    make_line(kernel, [0.0; 3], [0.0, 0.0, length])
 }
 
 /// Build an auxiliary-spine guide wire clearly offset from the main
@@ -103,17 +104,7 @@ fn make_offset_guide(
     dx_end: f64,
     length: f64,
 ) -> GeometryHandleId {
-    kernel
-        .execute(&GeometryOp::LineSegment {
-            x1: dx_start,
-            y1: 0.0,
-            z1: 0.0,
-            x2: dx_end,
-            y2: 0.0,
-            z2: length,
-        })
-        .expect("LineSegment (guide) creation should succeed")
-        .id
+    make_line(kernel, [dx_start, 0.0, 0.0], [dx_end, 0.0, length])
 }
 
 /// Query the bounding box of `id`, assert every component is finite, and
@@ -649,55 +640,39 @@ fn sweep_guided_rejects_holed_face_profile() {
     assert_profile_rejected(&mut kernel, annulus, "1 inner wire(s)");
 }
 
+/// A plain sweep keeps a 40 x 10 mm rectangle square to the axes; a guide that
+/// turns a quarter about the path turns the section with it.
 #[test]
-fn sweep_guided_orientation_differs_from_plain_sweep() {
+fn sweep_guided_turns_the_section_where_a_plain_sweep_does_not() {
     let mut kernel = OcctKernel::new();
-    let profile_plain = make_circle_profile(&mut kernel, 0.02);
-    let path_plain = make_straight_path(&mut kernel, 0.1);
-    let plain = kernel
-        .execute(&GeometryOp::Sweep {
-            profile: profile_plain,
-            path: path_plain,
+    let profile = kernel
+        .execute(&GeometryOp::RectangleProfile {
+            width: metres(0.040),
+            height: metres(0.010),
         })
+        .expect("RectangleProfile should build")
+        .id;
+    let path = make_straight_path(&mut kernel, 0.1);
+    let guide = make_line(&mut kernel, [0.060, 0.0, 0.0], [0.0, 0.060, 0.1]);
+    let plain = kernel
+        .execute(&GeometryOp::Sweep { profile, path })
         .expect("plain Sweep should succeed");
-    let Xyz {
-        x: plain_x,
-        y: plain_y,
-        z: plain_z,
-    } = common::xyz_of(kernel.query(&GeometryQuery::Centroid(plain.id)), "Centroid");
-
-    // Fresh profile/path for the guided sweep — MakePipeShell consumes
-    // its inputs and we've already fed these to plain Sweep.
-    let profile_g = make_circle_profile(&mut kernel, 0.02);
-    let path_g = make_straight_path(&mut kernel, 0.1);
-    let guide_g = make_offset_guide(&mut kernel, 0.06, 0.03, 0.1);
     let guided = kernel
         .execute(&GeometryOp::SweepGuided {
-            profile: profile_g,
-            path: path_g,
-            guide: guide_g,
+            profile,
+            path,
+            guide,
         })
         .expect("SweepGuided should succeed");
-    let Xyz {
-        x: g_x,
-        y: g_y,
-        z: g_z,
-    } = common::xyz_of(kernel.query(&GeometryQuery::Centroid(guided.id)), "Centroid");
 
-    // Centroids should differ — the guide wire biases orientation, which
-    // in turn shifts the centroid away from the plain Sweep result.
-    // For a rotation-symmetric circular profile the shift is small
-    // (~3e-7 m, reflecting MakePipeShell's section parameterization vs
-    // plain MakePipe), but the delta is robustly non-zero and several
-    // orders of magnitude above OCCT's centroid numerical noise (~1e-12),
-    // so the threshold of 1e-8 reliably detects the guide's influence.
-    let dx = (g_x - plain_x).abs();
-    let dy = (g_y - plain_y).abs();
-    let dz = (g_z - plain_z).abs();
-    let delta = (dx * dx + dy * dy + dz * dz).sqrt();
+    let (plain_x, plain_y, _) = bbox_spans(&kernel, plain.id);
     assert!(
-        delta > 1e-8,
-        "guided centroid ({g_x}, {g_y}, {g_z}) should differ from plain \
-         centroid ({plain_x}, {plain_y}, {plain_z}); delta = {delta}"
+        (plain_x - 0.040).abs() < 1e-6 && (plain_y - 0.010).abs() < 1e-6,
+        "a plain sweep should span 40 x 10 mm, got {plain_x} x {plain_y} m"
+    );
+    let (_, guided_y, _) = bbox_spans(&kernel, guided.id);
+    assert!(
+        guided_y > 0.040,
+        "the guide should turn the section, got a y span of {guided_y} m"
     );
 }

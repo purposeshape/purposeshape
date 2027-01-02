@@ -86,6 +86,19 @@ fn a_link_s_presence_is_what_was_read_for_it_and_present_where_nothing_was() {
     );
 }
 
+/// A block read absent before the first trial has no verdict, so a link of
+/// one of its entries' verdicts is absent with it, and ties nothing.
+#[test]
+fn a_link_of_an_entry_s_verdict_is_there_where_its_block_is() {
+    let on_a = ConstraintName::below_owner(vec![
+        step_map::constraint(0),
+        step_map::element(&PathElement::Key(PathKey::new("a"))),
+    ]);
+    let constraints = [(constraint(0), LinkPresence::Absent)];
+    let link = Key::Owner(LevelKey::Constraint(on_a));
+    assert_eq!(presence_of(&link, &constraints, &[]), LinkPresence::Absent);
+}
+
 /// The links of `links`, each with the unknowns it ties, both in the order
 /// they stand in.
 fn listed<K>(links: Tied<K>) -> Vec<(K, Vec<UnknownName>)> {

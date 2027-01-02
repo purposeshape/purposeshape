@@ -13,7 +13,7 @@ use super::{
     PartUnknown, ShowsNothing, answer,
 };
 use crate::closeness::Closeness;
-use crate::ranks::{TermRead, TermReading, UsedTerm};
+use crate::ranks::{TermRead, TermReading, UnreadTerms, UsedTerm, UsedTerms};
 use crate::stretch::StretchAnswer;
 
 const D: UnknownSort = UnknownSort::Discrete;
@@ -95,7 +95,7 @@ fn fits(values: Vec<Value>, misses: &[f64]) -> Fitting<&'static str> {
     Fitting {
         values,
         closeness: Closeness::missing(misses),
-        terms: Vec::new(),
+        terms: UsedTerms::default(),
         verdicts: Vec::new(),
     }
 }
@@ -457,7 +457,7 @@ fn a_real_unknown_an_objective_reads_directly_is_not_unique() {
                 .map(|x| Fitting {
                     values: vec![Value::length(x)],
                     closeness: Closeness::missing(&[]),
-                    terms: vec![flat_term(readers)],
+                    terms: vec![flat_term(readers)].into(),
                     verdicts: Vec::new(),
                 })
                 .to_vec(),
@@ -473,6 +473,43 @@ fn a_real_unknown_an_objective_reads_directly_is_not_unique() {
             .collect::<Vec<_>>(),
         vec![reify_eval_instances::RankDid::Flat]
     );
+    assert_eq!(
+        decisions(answered),
+        vec![(
+            "x",
+            not_unique([Value::length(0.004), Value::length(0.006)])
+        )]
+    );
+    assert!(matches!(with_readers(&[]).answer, Compared::Default(_)));
+}
+
+/// An objective inside an instance a trial could not enter reads its unknown
+/// directly as one the trial read does (#13325): no term of it is known, so
+/// the unknown keeps its values, and the default does not choose among them.
+/// One no objective inside reads directly is the default's.
+#[test]
+fn a_real_unknown_an_unread_objective_reads_directly_is_not_unique() {
+    let with_readers = |readers: &[&'static str]| {
+        let mut part = listed(
+            &[("x", R)],
+            vec![[0.002, 0.004, 0.006, 0.008].map(Value::length).to_vec()],
+        );
+        let fitting = [0.004, 0.006].map(|x| Fitting {
+            terms: UsedTerms {
+                read: Vec::new(),
+                unread: vec![UnreadTerms {
+                    at: vec![PathStep::Member(PathName::new("o").expect("an identifier"))],
+                    writer: None,
+                    read_directly_by: readers.to_vec(),
+                }],
+            },
+            ..fits(vec![Value::length(x)], &[])
+        });
+        fit_all(&mut part, fitting.to_vec());
+        answer(part)
+    };
+    let answered = with_readers(&["x"]);
+    assert_eq!(answered.ranks, Vec::new(), "no line was read");
     assert_eq!(
         decisions(answered),
         vec![(
@@ -536,7 +573,7 @@ fn a_rank_that_conflicts_gives_every_unknown_still_open_its_reason() {
             .map(|(len, h)| Fitting {
                 values: vec![Value::Int(1), Value::length(len)],
                 closeness: Closeness::missing(&[]),
-                terms: vec![reads(&low, len), reads(&high, h)],
+                terms: vec![reads(&low, len), reads(&high, h)].into(),
                 verdicts: Vec::new(),
             })
             .to_vec(),
@@ -687,7 +724,7 @@ fn a_part_answered_before_the_ranks_records_them_not_reached() {
     let reading = |len: f64| Fitting {
         values: vec![Value::length(len)],
         closeness: Closeness::missing(&[]),
-        terms: vec![flat_term(&[])],
+        terms: vec![flat_term(&[])].into(),
         verdicts: Vec::new(),
     };
     let not_reached = vec![reify_eval_instances::RankRecord {
@@ -992,7 +1029,7 @@ fn reads(millimetres: f64, read: TermRead) -> Fitting<&'static str> {
     Fitting {
         values: vec![mm(millimetres)],
         closeness: Closeness::missing(&[]),
-        terms: vec![term_read(read, &[])],
+        terms: vec![term_read(read, &[])].into(),
         verdicts: Vec::new(),
     }
 }

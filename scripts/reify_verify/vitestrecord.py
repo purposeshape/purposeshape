@@ -22,11 +22,9 @@ The record is one JSON object; this docstring is its schema's home:
 
 <module> is relative to the gui root, as the reporter writes it; a null test
 names the module as a whole. Entries are sorted. They come from the LAST run
-in the stream, because scripts/gui-vitest-run.sh may re-run after a
-classified RPC flake:
+in the stream; the gui step makes one:
 
-- step_exit 0: no entries, whatever the stream says, so a retried-and-passed
-  flake is never recorded;
+- step_exit 0: no entries, whatever the stream says;
 - otherwise `failed` holds every test that ended 'failed', and every module
   that ended 'failed' with no failed test of its own (an import or hook
   failure), at module level;

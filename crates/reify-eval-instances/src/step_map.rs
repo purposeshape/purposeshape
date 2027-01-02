@@ -16,7 +16,7 @@ use reify_core::{
     InstancePath, PathElement, PathKey, PathName, PathStep,
 };
 use reify_eval_core::{InputKey, Link, Root, Space, Step, StepKey};
-use reify_eval_source::{HandedPath, InstanceQuery};
+use reify_eval_source::{HandedPath, InstanceQuery, ReadPlace};
 
 const MEMBER: Space = Space::Named("member");
 const FIXED: Space = Space::Named("fixed");
@@ -114,13 +114,27 @@ pub(crate) fn constrained(name: &PathName) -> Step {
     Step::new(CONSTRAINED, StepKey::Name(name.as_str().into()))
 }
 
-/// The member name `step` is the `constrained` step of; none for a step of
-/// another space.
-pub(crate) fn constrained_name(step: &Step) -> Option<PathName> {
-    match (step.space(), step.key()) {
-        (CONSTRAINED, StepKey::Name(text)) => PathName::new(&**text).ok(),
-        _ => None,
+/// Whether what `place` names of an instance is constrained: a member at
+/// [`constrained`], and the value handed in by a path in the same space,
+/// `/constrained[leaf.t]`, keyed by the path's text as [`handed`] is, which
+/// holds a `.` as no name does. No typed step names the second either.
+pub(crate) fn constrained_at(place: &ReadPlace) -> Step {
+    match place {
+        ReadPlace::Member(name) => constrained(name),
+        ReadPlace::Handed(path) => Step::new(CONSTRAINED, StepKey::Name(path.text().into())),
     }
+}
+
+/// The place `step` is the `constrained` step of; none for a step of
+/// another space.
+pub(crate) fn constrained_place(step: &Step) -> Option<ReadPlace> {
+    let (CONSTRAINED, StepKey::Name(text)) = (step.space(), step.key()) else {
+        return None;
+    };
+    PathName::new(&**text)
+        .ok()
+        .map(ReadPlace::Member)
+        .or_else(|| handed_path_of_text(text).map(ReadPlace::Handed))
 }
 
 /// The fixed child holding the definition table, in space `fixed` by its
@@ -217,6 +231,42 @@ pub(crate) fn open_chain(chain: &CallChain) -> Step {
 /// declarer wrote: `/made[c]`, `/open` or `/open[c]`.
 pub(crate) fn is_made_or_opened(step: &Step) -> bool {
     matches!(step.space(), MADE | OPEN) || *step == open()
+}
+
+/// Who wrote an instance, as [`writer_of`] finds it from the instance's
+/// steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriterOf<'s> {
+    /// The instance at these steps.
+    Below(&'s [Step]),
+    /// An instance above the one the steps are below.
+    Outside,
+    /// No instance: a node made or opened it. Also the answer for an
+    /// element whose collection is not among the steps, so that they do not
+    /// say who declares it.
+    NoOne,
+}
+
+/// The writer of the instance at `instance` below another: its declarer, a
+/// collection's element's the collection's declarer; outside for the other
+/// instance itself, at no steps; none for a made or an opened instance, and
+/// for an element with no collection's step above it. The one home of the
+/// rule, for what follows a cause (`cause_follow`) and for what names a
+/// solve's failure (`solve_failure`).
+pub(crate) fn writer_of(instance: &[Step]) -> WriterOf<'_> {
+    let Some((last, declarer)) = instance.split_last() else {
+        return WriterOf::Outside;
+    };
+    if is_made_or_opened(last) {
+        return WriterOf::NoOne;
+    }
+    if element_of(last).is_none() {
+        return WriterOf::Below(declarer);
+    }
+    match declarer.split_last() {
+        Some((_, collection_declarer)) => WriterOf::Below(collection_declarer),
+        None => WriterOf::NoOne,
+    }
 }
 
 /// The core links of `chain`, the one mapping of a made, an opened and an
@@ -822,17 +872,17 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
 
 /// The place the node at `node` is of, named as a relation names a place.
 /// An instance's problem, a node's made list, a structural query's list and
-/// whether a member is constrained are each of what holds them; any other
-/// node is its own place. A query's list and a `constrained` node have no
-/// typed step ([`typed`]), so a gap or a failure that starts at one is
-/// named by its holder.
+/// whether a member or a handed path is constrained are each of what holds
+/// them; any other node is its own place. A query's list and a
+/// `constrained` node have no typed step ([`typed`]), so a gap or a failure
+/// that starts at one is named by its holder.
 pub(crate) fn place_of(node: &[Step]) -> &[Step] {
     match node.split_last() {
         Some((last, held))
             if *last == problem()
                 || *last == made_list()
                 || structural_query_of(last).is_some()
-                || constrained_name(last).is_some() =>
+                || constrained_place(last).is_some() =>
         {
             held
         }
@@ -897,3 +947,6 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod writer_tests;

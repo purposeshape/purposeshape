@@ -26,7 +26,8 @@
 #                              touches zero crates" and is a POSITIVE answer,
 #                              not a failure to answer; see the function's own
 #                              header. A per-crate manifest touch additionally
-#                              contributes the crate-DAG gate's host crate.
+#                              contributes the crate-DAG gate's host crate, and a
+#                              doc compiled tests read its readers.
 #                              Always returns 0.
 #   affected_crates_closure [--class <class>]... <crate>...
 #                              prints the affected workspace crates for seed
@@ -221,12 +222,12 @@ _emit_affected() {
 # per line, sorted; or print the literal ALL if any C4/C5 condition fires; or
 # print NOTHING if every path is crate-unmappable-but-known (the non-crate
 # classes: inert, as scripts/reify_path_attribution.py::_INERT_GLOBS defines it,
-# gui/src/**, tests/infra/**).
+# gui/src/**, tests/infra/**) and none contributes a crate by union.
 # Always returns 0 so callers are safe under set -e and inside $() capture.
 #
 # THE EMPTY PRINT IS AN ANSWER, NOT A SHRUG (task 6268). Its meaning is exact:
-# every path was classified, none mapped to a crate, and an unmappable path
-# would have gone wide via C5 instead. It has exactly ONE producer — the
+# every path was classified, none seeded or unioned a crate, and an unmappable
+# path would have gone wide via C5 instead. It has exactly ONE producer — the
 # nothing-seeded early return below, which short-circuits BEFORE
 # affected_crates_closure, so it never shells out to `cargo metadata` and is
 # reproducible in a workspace-less fixture. affected_crates_closure holds up
@@ -282,9 +283,12 @@ affected_crates() {
         fi
     done
 
-    # Nothing seeded: print nothing. Load-bearing — "provably zero crates",
-    # not "could not tell". See this function's header.
+    # Nothing seeded, so there is no closure to compute: the answer is the
+    # unioned crates alone (a doc compiled tests read names them). None of those
+    # either prints nothing. Load-bearing — "provably zero crates", not "could
+    # not tell". See this function's header.
     if [ "${#direct[@]}" -eq 0 ] && [ "${#seed_classes[@]}" -eq 0 ]; then
+        [ "${#unioned_crates[@]}" -eq 0 ] || _emit_affected "${unioned_crates[@]}"
         return 0
     fi
 
@@ -307,10 +311,10 @@ affected_crates() {
         return 0
     fi
 
-    # A manifest touch additionally contributes the crate-DAG gate's host
-    # crate, unioned into the RESULT of the closure rather than seeded into it.
-    # Rule and rationale: docs/prds/verify-scope-contract.md §3, "Per-crate
-    # manifest touches also contribute the crate-DAG gate".
+    # Unioned crates join the RESULT of the closure and are never seeded into
+    # it. Rules and rationale: docs/prds/verify-scope-contract.md §3, "Per-crate
+    # manifest touches also contribute the crate-DAG gate" and "Docs compiled
+    # tests read".
     _emit_affected "$closure" "${unioned_crates[@]}"
     return 0
 }

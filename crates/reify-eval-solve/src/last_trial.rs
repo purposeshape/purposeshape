@@ -116,13 +116,16 @@ pub(crate) fn checked<U: PartUnknown>(
 #[cfg(test)]
 mod tests {
     use reify_core::PathStep;
-    use reify_eval_instances::{BestPoint, Decision, Reason, SettledBy, SolveFailure, StoppedBy};
+    use reify_eval_instances::{
+        BestPoint, BlockedAt, Decision, Reason, SettledBy, SolveFailure, StoppedBy,
+    };
     use reify_ir::Value;
 
     use super::{checked, fully_decided};
     use crate::acceptance::{JudgedTrial, Judgement};
     use crate::answers::ShowsNothing;
     use crate::closeness::Closeness;
+    use crate::ranks::UsedTerms;
 
     fn decided(value: i64) -> Decision {
         Decision::decided(Value::Int(value), SettledBy::Pinned)
@@ -174,14 +177,14 @@ mod tests {
                     0,
                     judged(Judgement::Fits {
                         closeness: Closeness::missing(&[]),
-                        terms: Vec::new(),
+                        terms: UsedTerms::default(),
                     }),
                 ),
                 (
                     1,
                     judged(Judgement::Fits {
                         closeness: Closeness::missing(&[0.5]),
-                        terms: Vec::new(),
+                        terms: UsedTerms::default(),
                     }),
                 ),
             ],
@@ -201,11 +204,11 @@ mod tests {
                 inner: None,
             },
             Judgement::Blocked {
-                by: vec![PathStep::Constraint(0)],
+                by: BlockedAt::Below(vec![PathStep::Constraint(0)]),
                 constraints: Vec::new(),
             },
             Judgement::ShowsNothing(ShowsNothing::Failure(SolveFailure::Blocked {
-                by: Vec::new(),
+                by: BlockedAt::Below(Vec::new()),
                 constraints: Vec::new(),
             })),
             Judgement::Cycle,
@@ -220,7 +223,7 @@ mod tests {
                         1,
                         judged(Judgement::Fits {
                             closeness: Closeness::missing(&[]),
-                            terms: Vec::new(),
+                            terms: UsedTerms::default(),
                         }),
                     ),
                 ],

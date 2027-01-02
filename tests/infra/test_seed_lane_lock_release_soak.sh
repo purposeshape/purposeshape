@@ -108,7 +108,7 @@ trap cleanup EXIT
 init_isolated_lane_root test-seed-lock-soak
 
 # _skip(reason) — emit SKIP on stderr, report the asserts run so far, exit 0.
-# Mirrors tests/infra/test_warm_lane_pool.sh's identically-named helper.
+# Mirrors warm_lane_pool_harness_lib.sh's identically-named helper.
 _skip() {
     echo "SKIP: $*" >&2
     test_summary

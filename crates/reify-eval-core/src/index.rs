@@ -584,47 +584,67 @@ impl Index {
         self.kept.keep(path, entry, paths, newly)
     }
 
-    /// The height of `entry`, the answer at `path`: one past the greatest
-    /// among the entries of this index at the places it read, back reads
-    /// apart, inherited ones not yet confirmed included.
-    fn height_of(&self, path: PathId, entry: &Entry, paths: &PathTable) -> u64 {
+    /// The height of `entry`, the answer at `path`, and whether something
+    /// above it may change it (`Entry::may_change_from_above`), both from
+    /// the entries of this index at the places it read, back reads apart,
+    /// inherited ones not yet confirmed included: one past the greatest
+    /// height among them; and whether one of them carries the mark, or lies
+    /// at or under a child that a run declared which is neither the run at
+    /// `path` nor one that declared the way down to it.
+    fn place_in_order(&self, path: PathId, entry: &Entry, paths: &PathTable) -> (u64, bool) {
         let read = linked_reads(path, entry, paths)
             .filter_map(|read| kept_path(&read))
-            .filter_map(|read| self.entries.get(&read))
-            .map(|read| read.height);
-        read.max().unwrap_or(0) + 1
+            .filter_map(|read| self.entries.get(&read));
+        read.fold((1, false), |(height, from_above), read| {
+            (
+                height.max(read.height + 1),
+                from_above || read.may_change_beyond(&entry.run_declarers, path),
+            )
+        })
     }
 
     /// Raises each kept entry a new snapshot may inherit that read the node
     /// at `path`, or its declaration, and is not above it, to one above it,
-    /// and so on to what read those, so that every such entry lies above
-    /// what it read. One a new snapshot does not inherit has no place in
-    /// the order a confirmation takes entries in, and is passed by. Back
-    /// reads are no links, so the readers it follows meet no ring: only a
-    /// read back from a run's declared children could close one. What that
-    /// cost: each entry it raised is an index entry touched, and each other
-    /// reader it looked at is a bookkeeping step.
+    /// and sets the mark `Entry::may_change_from_above` on each that what it
+    /// read there gives it to, and so on to what read those raised or
+    /// marked, so that every such entry lies above what it read and carries
+    /// each mark that comes to it from there. One a new snapshot does not
+    /// inherit has no place in the order a confirmation takes entries in,
+    /// and is passed by. Back reads are no links, so the readers it follows
+    /// meet no ring: only a read back from a run's declared children could
+    /// close one. What that cost: each entry it raised is an index entry
+    /// touched, and each other reader it looked at is a bookkeeping step,
+    /// one it only marked included.
     fn raise_readers(&mut self, path: PathId) -> Cost {
         let mut cost = Cost::default();
         let mut risen = vec![path];
-        while let Some(read) = risen.pop() {
-            let height = self.entries.get(&read).map_or(0, |entry| entry.height);
+        while let Some(at) = risen.pop() {
+            let Some(read) = self.entries.get(&at).cloned() else {
+                continue;
+            };
             let readers: Vec<_> = self
-                .kept_readers(&Site::Read(Read::Node(read)))
-                .chain(self.kept_readers(&Site::Read(Read::Declaration(read))))
+                .kept_readers(&Site::Read(Read::Node(at)))
+                .chain(self.kept_readers(&Site::Read(Read::Declaration(at))))
                 .collect();
             for reader in readers {
-                let rises = self
-                    .entries
-                    .get(&reader)
-                    .is_some_and(|entry| entry.height <= height && entry.is_inheritable());
-                if !rises {
-                    cost.bookkeeping += 1;
-                    continue;
+                let placed = self.entries.get(&reader);
+                let placed = placed.filter(|entry| entry.is_inheritable());
+                let rises = placed.is_some_and(|entry| entry.height <= read.height);
+                let marked = placed.is_some_and(|entry| {
+                    !entry.may_change_from_above
+                        && read.may_change_beyond(&entry.run_declarers, reader)
+                });
+                match rises {
+                    true => cost.touched += 1,
+                    false => cost.bookkeeping += 1,
                 }
-                self.amend(reader, |entry| entry.height = height + 1);
-                cost.touched += 1;
-                risen.push(reader);
+                if rises || marked {
+                    self.amend(reader, |entry| {
+                        entry.height = entry.height.max(read.height + 1);
+                        entry.may_change_from_above |= marked;
+                    });
+                    risen.push(reader);
+                }
             }
         }
         cost
@@ -648,25 +668,26 @@ impl Index {
     }
 
     /// Files `entry` at `path`, in place of what was filed there, if
-    /// anything, one above what it read; it counts as answered from then
-    /// on. A path that is kept keeps the new entry, and what it reads is
-    /// compared with what the kept one read, place by place (`Compared`):
-    /// each place it reads more often than the kept one did is kept first,
-    /// and only then is each place it reads less often let go, so that
-    /// what both read stays kept throughout and nothing is done there.
-    /// Each kept entry that read it and is not above it is raised, as
-    /// `raise_readers` says. What filing it cost: the other entries it
-    /// touched, those raised and the inherited entries not yet confirmed
-    /// that only what the kept one read kept, which leave; and as
-    /// bookkeeping steps, each read of the kept entry and of the new one
-    /// compared, each reader `raise_readers` looked at and did not raise,
-    /// each reader link made or forgotten, and what adding and taking read
-    /// keepers took (`add_read_keepers`, `remove_read_keepers`).
+    /// anything, at its place in the order a confirmation takes entries in
+    /// (`place_in_order`); it counts as answered from then on. A path that
+    /// is kept keeps the new entry, and what it reads is compared with what
+    /// the kept one read, place by place (`Compared`): each place it reads
+    /// more often than the kept one did is kept first, and only then is each
+    /// place it reads less often let go, so that what both read stays kept
+    /// throughout and nothing is done there. Each kept entry that read it is
+    /// raised above it and marked where it has to be, as `raise_readers`
+    /// says. What filing it cost: the other entries it touched, those raised
+    /// and the inherited entries not yet confirmed that only what the kept
+    /// one read kept, which leave; and as bookkeeping steps, each read of
+    /// the kept entry and of the new one compared, each reader
+    /// `raise_readers` looked at and did not raise, each reader link made or
+    /// forgotten, and what adding and taking read keepers took
+    /// (`add_read_keepers`, `remove_read_keepers`).
     fn file(&mut self, path: PathId, mut entry: Entry, paths: &PathTable) -> Cost {
         if let Some(settled) = &mut self.settled {
             settled.insert(path);
         }
-        entry.height = self.height_of(path, &entry, paths);
+        (entry.height, entry.may_change_from_above) = self.place_in_order(path, &entry, paths);
         let kept = self.kept.is_kept(path);
         let new_reads: Vec<_> = linked_reads(path, &entry, paths).collect();
         let new_back_reads: Vec<_> = back_reads(path, &entry, paths).collect();

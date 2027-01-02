@@ -65,6 +65,37 @@ structure BucklingGravityRefused {
 }
 "#;
 
+/// `BUCKLING_GRAVITY`'s column loaded only by a `PointForce` at its top, which
+/// buckling does not honour yet.
+const BUCKLING_POINT_FORCE: &str = r#"module buckling_point_force_refused
+
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.buckling
+import std.solver.elastic
+
+structure BucklingPointForceRefused {
+    param length : Length = 800mm
+    param width  : Length = 20mm
+    param height : Length = 20mm
+
+    let material = Steel_AISI_1045()
+    let top      = PointForce(
+        at: point3(length, width / 2, height / 2),
+        force: vec3(-1000N, 0N, 0N)
+    )
+    let base_support = FixedSupport(target: face(body, "base"))
+    let lc = LoadCase(name: "buckling_point_force", loads: [top], supports: [base_support])
+    let mi = FEAMaterialInput(material: material)
+
+    let result = solve_buckling(
+        mi.material, length, width, height, lc.loads, lc.supports, BucklingOptions()
+    )
+    let body = box(length, width, height)
+}
+"#;
+
 /// `reify eval` of `source`, written as `<stem>.ri` into a fresh tempdir: the
 /// stem must equal the scene's `module` line.
 fn eval_scene(stem: &str, source: &str) -> (ExitStatus, String, String) {
@@ -124,5 +155,17 @@ fn eval_refuses_a_gravity_load_on_buckling_naming_its_owner() {
         &["Gravity", "#7081"],
         "eigenvalue",
         eval_scene("buckling_gravity_refused", BUCKLING_GRAVITY),
+    );
+}
+
+/// A vector `PointForce` has no scalar reference load, so it is refused rather
+/// than read as its magnitude.
+#[test]
+fn eval_refuses_a_point_force_on_buckling_naming_its_owner() {
+    assert_refused_unsolved(
+        "BucklingPointForceRefused",
+        &["unsupported kind 'PointForce'", "#7081"],
+        "eigenvalue",
+        eval_scene("buckling_point_force_refused", BUCKLING_POINT_FORCE),
     );
 }

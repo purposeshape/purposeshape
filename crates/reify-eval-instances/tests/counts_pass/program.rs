@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use reify_core::{DefinitionName, InstancePath, PathName, Severity};
+use reify_core::{DefinitionName, DiagnosticCode, InstancePath, PathName, Severity};
 use reify_eval_core::{Input, InputKey};
 use reify_eval_instances::{Host, Loaded, MemberKinds, Registration, Settings, SnapshotInputs};
 use reify_eval_solve::ReferenceCandidates;
@@ -60,10 +60,13 @@ impl Program {
     ) -> Result<(Host, Loaded), String> {
         let output = compile_entry(Path::new("/nonexistent/counts-pass.ri"), &self.text)
             .map_err(|refusal| format!("the second output refused it: {refusal:?}"))?;
+        // A gate writes a value for each unknown of a design, and what its
+        // objectives then read is no unknown: that error is the gate's doing.
         let errors: Vec<&str> = output
             .diagnostics
             .iter()
             .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .filter(|diagnostic| diagnostic.code != Some(DiagnosticCode::ObjectiveInert))
             .map(|diagnostic| diagnostic.message.as_str())
             .collect();
         if !errors.is_empty() {

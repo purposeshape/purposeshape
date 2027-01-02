@@ -30,7 +30,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { Editor, EDITOR_DEBOUNCE_MS } from '../editor/Editor';
 import { createLspClient } from '../editor/lspClient';
 import type { WhenServerIsCurrent } from '../editor/lspDocumentSession';
@@ -71,7 +71,7 @@ function setupListenCapture() {
   let diagnosticsHandler: ((event: { payload: any }) => void) | undefined;
   mockListen.mockImplementation(async (_event: any, handler: any) => {
     diagnosticsHandler = handler;
-    return vi.fn(); // unlisten
+    return vi.fn<UnlistenFn>();
   });
   return () => diagnosticsHandler;
 }
@@ -1185,7 +1185,7 @@ describe('Editor integration: rapid file switch with diagnostics mid-switch', ()
     let diagnosticsHandler: ((event: { payload: any }) => void) | undefined;
     mockListen.mockImplementation(async (_event: any, handler: any) => {
       diagnosticsHandler = handler;
-      return vi.fn();
+      return vi.fn<UnlistenFn>();
     });
 
     // Track LSP calls

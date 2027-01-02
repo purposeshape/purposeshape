@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createRoot } from 'solid-js';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 
 vi.mock('../bridge', async () => (await import('./engineStoreBridgeMockFactory')).engineStoreBridgeMock());
 
@@ -205,7 +206,7 @@ describe('engineStore solverProgress', () => {
   it('(step-9b) onSolverProgress callback drives state.solverProgress', async () => {
     await createRoot(async (dispose) => {
       let progressCb: ((p: { solver_kind: string; iter: number; residual: number }) => void) | undefined;
-      mockOnSolverProgress.mockImplementation(async (cb) => { progressCb = cb as typeof progressCb; return vi.fn(); });
+      mockOnSolverProgress.mockImplementation(async (cb) => { progressCb = cb as typeof progressCb; return vi.fn<UnlistenFn>(); });
 
       const store = createEngineStore();
       await store.subscribeToEvents();

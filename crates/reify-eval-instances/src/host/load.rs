@@ -1,13 +1,13 @@
 //! The second output's definition list, as the snapshot inputs the kinds
 //! read.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use reify_core::DefinitionName;
 use reify_eval_core::{Input, InputKey, Limit};
-use reify_eval_source::DefinitionList;
+use reify_eval_source::{ConstraintReads, DefinitionList};
 
 use super::Settings;
 use crate::content::{content_of, member_table_content};
@@ -112,6 +112,22 @@ pub(crate) fn argument_texts(definitions: &DefinitionList) -> BTreeMap<InputKey,
         .collect()
 }
 
+/// What the constraints of each of `definitions` read that is decided below
+/// them, by the definition. It is no input either: each holds the line that
+/// would claim an unknown, which is source text.
+pub(crate) fn constraint_reads(
+    definitions: &DefinitionList,
+) -> HashMap<DefinitionName, Vec<ConstraintReads>> {
+    definitions
+        .iter()
+        .filter(|definition| !definition.constraint_reads.is_empty())
+        .map(|definition| {
+            let reads = definition.constraint_reads.clone();
+            (definition.name.clone(), reads)
+        })
+        .collect()
+}
+
 /// `inputs`, with each input of `extra` set beside them. Panics if a key
 /// of `extra` is one `inputs` already sets.
 pub(crate) fn with_extra(mut inputs: Inputs, extra: &Inputs) -> Inputs {
@@ -160,9 +176,9 @@ mod tests {
 
     use reify_core::InstancePath;
     use reify_eval_core::{Input, InputKey};
-    use reify_eval_source::{CollectionMember, DefinitionList, MemberTable, UnitId};
+    use reify_eval_source::{Claim, CollectionMember, DefinitionList, MemberTable, UnitId};
 
-    use super::{Inputs, argument_texts, changes, inputs, insert_once};
+    use super::{Inputs, argument_texts, changes, constraint_reads, inputs, insert_once};
     use crate::Settings;
     use crate::content::{content_of, member_table_content};
     use crate::host::{Host, HostAnswer, Loaded};
@@ -343,6 +359,34 @@ mod tests {
             panic!("`ks` is a keyed collection");
         };
         assert_eq!(text(entries[0].arguments[0].unit), Some("w = 15mm"));
+    }
+
+    /// An edit of how a sub is spaced changes no input (contract 3.1), and
+    /// changes the line that would claim an unknown inside it, which the host
+    /// keeps beside them.
+    #[test]
+    fn an_edit_of_how_a_sub_is_written_changes_its_claim_line_alone() {
+        let written = |sub: &str| {
+            program(&format!(
+                "structure def Peg {{ param l : Length = 1mm   param w : Length = auto }}\n\
+                 structure def Asm {{ {sub}   constraint self.a.w >= 1mm }}\n"
+            ))
+        };
+        let (before_definitions, before) = written("sub a : Peg { l = 2mm }");
+        let (respaced_definitions, respaced) = written("sub a : Peg {   l = 2mm   }");
+        let (edited_definitions, edited) = written("sub  a : Peg { l = 2mm }");
+        assert_eq!(changed(&before, &respaced), BTreeMap::new());
+        assert_eq!(changed(&before, &edited), BTreeMap::new());
+        let line = |definitions| {
+            let reads = &constraint_reads(definitions)[&in_entry("Asm")];
+            reads[0].unknowns[0].claim.clone()
+        };
+        let claimed = |line: &str| Claim::Line(line.to_string());
+        let expected = claimed("sub a : Peg { l = 2mm   w = auto }");
+        assert_eq!(line(&before_definitions), expected);
+        assert_eq!(line(&respaced_definitions), expected);
+        let expected = claimed("sub  a : Peg { l = 2mm   w = auto }");
+        assert_eq!(line(&edited_definitions), expected);
     }
 
     /// An edit of an argument's spacing changes no input at all, and one of

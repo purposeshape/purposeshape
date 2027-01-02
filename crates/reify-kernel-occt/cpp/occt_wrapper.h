@@ -617,14 +617,11 @@ RevolveSynthesisPostSortResult revolve_synthesis_post_sort_for_test(
 /// ordering in other translation units that include only this header.
 struct Transform3Props;
 
-/// Probe whether `a` and `b` are intersecting (non-positive minimum distance).
+/// Probe whether `a` and `b` are intersecting: true iff `query_distance` of the
+/// pair is 0.0, so face-touching pairs are reported as intersecting.
 ///
-/// Uses BRepExtrema_DistShapeShape: returns true iff dist.Value() <= 0.0.
-/// This is the same OCCT primitive as `min_clearance` and `query_distance`,
-/// significantly cheaper than a full BRepAlgoAPI_Common boolean because it
+/// Significantly cheaper than a full BRepAlgoAPI_Common boolean because it
 /// computes only distance (not intersection geometry) and can early-exit.
-/// Face-touching pairs (distance == 0) are reported as intersecting.
-/// Tolerance filtering belongs at task 2531's stdlib layer.
 bool shapes_intersect(const OcctShape& a, const OcctShape& b);
 
 /// Probe whether `a` and `b` interfere after pre-composing `t_rel` into the
@@ -632,7 +629,7 @@ bool shapes_intersect(const OcctShape& a, const OcctShape& b);
 ///
 /// Returns true iff `dist_with_pre_compose(a, b, t_rel) <= 0.0`.
 /// Face-touching pairs (distance == 0) count as interfering — same semantics as
-/// `shapes_intersect`. Tolerance filtering belongs at the stdlib layer.
+/// `shapes_intersect`.
 bool interferes_with_transform(
     const OcctShape& a,
     const OcctShape& b,
@@ -1033,6 +1030,9 @@ Point3 wire_start_point(const OcctShape& wire);
 
 // --- Queries ---
 
+// Volume, area, centroid and inertia are integrals converged to 1e-6 relative
+// or better; each query throws if its integral does not converge.
+
 double query_volume(const OcctShape& shape);
 
 /// `query_volume`'s number plus which arm produced it. Both functions delegate
@@ -1043,19 +1043,19 @@ VolumeMeasurement query_volume_measurement(const OcctShape& shape);
 double query_area(const OcctShape& shape);
 Point3 query_centroid(const OcctShape& shape);
 
-/// Centroid of a 2D sub-shape (TopoDS_Face), via `BRepGProp::SurfaceProperties`
-/// + `GProp_GProps::CentreOfMass`. Used by the `GeometryQuery::Centroid`
-/// dispatch when the stored `BRepKind` is `Face` (an extracted face has no
-/// enclosed volume, so volume-properties would default to the origin).
+/// Area centroid of a 2D sub-shape (TopoDS_Face). Used by the
+/// `GeometryQuery::Centroid` dispatch when the stored `BRepKind` is `Face` (an
+/// extracted face has no enclosed volume, so `query_centroid` would answer the
+/// origin).
 Point3 query_face_centroid(const OcctShape& shape);
 
-/// Tight axis-aligned box (`BRepBndLib::AddOptimal` without triangulation or
-/// shape tolerance): exact on analytic faces, a ≈1e-7 m residual on torus and
-/// B-spline faces, and independent of tessellation history. The user-visible
-/// `GeometryQuery::BoundingBox`. A shape with a face that has no surface (a
-/// triangulation-only face, as OCCT's STEP reader builds from AP242 tessellated
-/// geometry), or one `AddOptimal` leaves void, gets `query_bbox_conservative`'s
-/// box instead, read from the triangulation.
+/// Tight axis-aligned box, the user-visible `GeometryQuery::BoundingBox`. It
+/// contains the body to 1e-9 m and each side touches it, on every surface type
+/// and whatever the tessellation history; next to an edge whose curve leaves its
+/// faces, it contains the body to 1e-7 m. A shape that is not finitely trimmed
+/// (a half-space) gets `BRepBndLib::AddOptimal`'s box, or
+/// `query_bbox_conservative`'s, read from the triangulation, when a face has no
+/// surface (as OCCT's STEP reader builds from AP242 tessellated geometry).
 BBox query_bbox(const OcctShape& shape);
 
 /// Axis-aligned box guaranteed to enclose `shape`, enlarged by every
@@ -1064,6 +1064,11 @@ BBox query_bbox(const OcctShape& shape);
 /// never a user-visible measurement.
 BBox query_bbox_conservative(const OcctShape& shape);
 
+/// Minimum BREP distance between two shapes via BRepExtrema_DistShapeShape:
+/// exactly 0.0 when they are in contact (overlapping, touching, one inside the
+/// other, or within `CONTACT_FLOOR_M` of each other; the floor and its reason are
+/// at that constant in shape_queries.cpp), otherwise the gap. `min_clearance`,
+/// `distance_with_transform` and the two boolean probes share this contract.
 double query_distance(const OcctShape& shape1, const OcctShape& shape2);
 
 /// Minimum BREP distance between `a` and `b` via BRepExtrema_DistShapeShape.
@@ -1216,7 +1221,7 @@ double query_moment_of_inertia(const OcctShape& shape, double ax, double ay, dou
 
 /// Compute the full 3×3 inertia tensor about the shape's centroid,
 /// scaled by `density` to yield mass-weighted moments (kg·m²).
-/// Uses BRepGProp::VolumeProperties + GProp_GProps::MatrixOfInertia().
+/// Throws if a volume integral does not converge.
 /// Off-diagonal pairs `(i,j)` and `(j,i)` are averaged so the returned
 /// tensor is bit-exactly symmetric (`I_ij == I_ji`).  A relative-tolerance
 /// check (1e-9 relative + 1e-12 absolute floor) guards against gross asymmetry
@@ -1298,9 +1303,8 @@ std::unique_ptr<OcctShapeVec> split_shape(
     const BooleanProgressPort& port);
 
 /// Compute the total arc length of an edge (or any 1-dimensional sub-shape)
-/// in the same length units as the shape's coordinates. Backed by
-/// `BRepGProp::LinearProperties` followed by `props.Mass()` — for edges,
-/// "mass" under the linear density is the arc length.
+/// in the same length units as the shape's coordinates, converged to 1e-6
+/// relative or better. Throws if the integral does not converge.
 double query_edge_length(const OcctShape& shape);
 
 /// Compute the unit tangent of an edge sampled at the midpoint of its

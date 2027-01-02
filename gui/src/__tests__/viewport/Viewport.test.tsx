@@ -24,12 +24,14 @@ globalThis.cancelAnimationFrame = vi.fn((_id: number) => {}) as unknown as typeo
 
 // Mock three.js Box3 used for scene bounds computation
 vi.mock('three', () => ({
-  Box3: vi.fn(() => ({
-    expandByObject: vi.fn(),
-    isEmpty: vi.fn(() => true),
-    getCenter: vi.fn(),
-    getSize: vi.fn(),
-  })),
+  Box3: vi.fn(function () {
+    return {
+      expandByObject: vi.fn(),
+      isEmpty: vi.fn(() => true),
+      getCenter: vi.fn(),
+      getSize: vi.fn(),
+    };
+  }),
 }));
 
 // Hoisted mock for bakeColours (must be hoisted so vi.mock factory can reference it)

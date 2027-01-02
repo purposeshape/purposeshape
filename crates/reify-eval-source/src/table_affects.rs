@@ -1,18 +1,20 @@
 //! What each source of an instance can affect (PRD 5.3, leaf γ₁ #11836;
 //! specification 1, "Affect" and "Counts"): for each source a member table
-//! holds, the table's own constraints it can affect, and each instance one
-//! level below the table's instance that it reaches, with the inputs it
-//! reaches there and that instance's own constraints those inputs can
-//! affect, or reached whole. Built by the pass of [`crate::can_affect`] from
+//! holds, the table's own constraints it can affect, verdict by verdict
+//! ([`VerdictAt`]), and each instance one level below the table's instance
+//! that it reaches, with the inputs it reaches there and that instance's own
+//! constraints those inputs can affect, or reached whole. Built by the pass of [`crate::can_affect`] from
 //! source alone, never a value. The relation is compositional: a reader
 //! goes deeper through each instance's own relation, so a collection or a
-//! recursive definition stays finite.
+//! recursive definition stays finite. What only the inside of an instance
+//! tells, at any depth, is recorded of each instance one level below
+//! ([`InstanceBelow`]), from a fixpoint of its own (`crate::inside`).
 //!
 //! A [`TableAffects`] is of one form of the table's instance: what a source
 //! can affect depends on which of the definition's arguments the paths the
 //! instance is handed replace, since such an argument decides nothing. A
 //! table holds one for each such set of paths the program hands an instance
-//! ([`crate::affects_by_handed`], introduced by #13149).
+//! ([`crate::by_handed`], introduced by #13149).
 //!
 //! A value handed into an instance by path (`sub m : Mid { leaf.t = auto
 //! }` hands `Mid` the path `leaf.t`) is a source of that instance's own,
@@ -67,13 +69,6 @@ pub struct TableAffects {
     pub below_given: Vec<BelowGiven>,
     /// Each objective of the table, in table order.
     pub objectives: Vec<ObjectiveAffects>,
-    /// Each term of an objective the table writes in the braces of an
-    /// instance below, in table order, with what can affect it in the
-    /// table's own terms, what decides whether that instance is there
-    /// included (#13156): a link of the table's sources that is inside no
-    /// definition's own table, so no class of `below_ties` holds it (leaf
-    /// ψ₄ #12087). A definition's table only.
-    pub braces_terms: Vec<Vec<Source>>,
     /// Each guard of the table, by ascending number. A braces table's also
     /// hold those of the arguments written in the braces, in the terms of the
     /// instance the braces are written on, which know the writer only by what
@@ -102,12 +97,11 @@ pub struct TableAffects {
     /// elements, its constraints and its `auto` sites; a braces table its
     /// constraints alone.
     pub places: Vec<PlaceAffects>,
-    /// Each instance one level below the table's instance, by typed steps
-    /// as [`BelowReach::steps`] names it, in table order, each once, whether
-    /// or not a source reaches it, so that a reader can visit every one
-    /// below an instance reached whole (leaf γ₂ #11837). A definition's
-    /// table only.
-    pub instances_below: Vec<Vec<PathStep>>,
+    /// Each instance one level below the table's instance, in table order,
+    /// each once, whether or not a source reaches it, so that a reader can
+    /// visit every one below an instance reached whole (leaf γ₂ #11837), with
+    /// what the source says of its inside. A definition's table only.
+    pub instances_below: Vec<InstanceBelow>,
     /// Each `auto` the table writes by path (a claim, leaf ψ₄ #12087) whose
     /// path resolves, in the order of its sources, with the guard tests of
     /// each hop the path passes through. A definition's table only.
@@ -139,6 +133,51 @@ impl TableAffects {
             .find(|guard| guard.index == index)
             .map(|guard| guard.sources.as_slice())
     }
+}
+
+/// An instance one level below a table's own, and what the source says lies
+/// inside it: what a solve must know of an instance a trial could not enter
+/// (introduced by #13325).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InstanceBelow {
+    /// By typed steps, as [`BelowReach::steps`] names it; a list collection,
+    /// by its own.
+    pub steps: Vec<PathStep>,
+    /// Whether it, or for a list any element, may hold a constraint: one of
+    /// its definition, of the braces written for it, or of an instance below
+    /// it, at any depth; true where the pass does not see into it, or where
+    /// an instance it lists nowhere may be inside, as one an argument makes is.
+    pub may_hold_constraint: bool,
+    /// The sources of the table an objective inside it, at any depth, reads
+    /// directly (specification 1, "Reads directly"), its braces' included,
+    /// and what decides whether the instance is there, which each objective
+    /// inside is under; everything that reaches it where the pass does not
+    /// see into it. Complete only where no constraint may be inside: an
+    /// instance a line of a definition makes on the way, which is listed
+    /// nowhere, is said to hold a constraint alone.
+    pub objectives_read_directly_by: Vec<Source>,
+    /// Each objective the table writes in its braces, in table order: a term
+    /// of one is a link of the table's sources that is inside no definition's
+    /// own table, so no class of [`TableAffects::below_ties`] holds it (leaf
+    /// ψ₄ #12087). By objective, so that what one line can choose is read
+    /// from it (leaf ψ₅ #12089).
+    pub braces_objectives: Vec<BracesObjective>,
+}
+
+/// An objective a table writes in the braces of an instance one level below
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BracesObjective {
+    /// Which declaration of the instance writes it, of those that write the
+    /// same one, in two branches or from two traits: its position among them
+    /// in table order, those with no braces counted.
+    pub declaration: usize,
+    /// Its number among the objectives of that declaration's braces, in
+    /// table order.
+    pub number: usize,
+    /// What can affect each of its terms, in the table's own terms, what
+    /// decides whether the instance is there included (#13156).
+    pub terms: Vec<Vec<Source>>,
 }
 
 /// An `auto` written by path in a sub's or a keyed entry's braces (`sub m
@@ -466,11 +505,44 @@ pub enum GapPlace {
     /// An element of the list collection `name` read by index, whichever
     /// index: whether it exists.
     Element(PathName),
-    /// The own operation of the constraint numbered `k` among the table's
-    /// constraints (a braces table's: among its braces').
-    Constraint(u64),
+    /// The own operation of a verdict of the table's constraints (a braces
+    /// table's: of its braces'). Of a forall block over a keyed collection, a
+    /// place for its verdict on each entry, and one for the block itself
+    /// ([`VerdictAt::entry`] none), which is read before its verdicts.
+    Constraint(VerdictAt),
     /// An unknown with no name of its own, at its site.
     Auto(AutoSite),
+}
+
+/// A verdict of a table's constraints.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VerdictAt {
+    /// Its constraint, by number among the instance's constraints (a braces
+    /// table's: among its braces').
+    pub constraint: u64,
+    /// Of a forall block over a keyed collection, the entry it is about. None
+    /// for the one verdict of a constraint that is no block, and, of a block
+    /// whose elements the source does not name (a list collection's, a range's,
+    /// a list's or a set's), for every verdict of it together.
+    pub entry: Option<PathKey>,
+}
+
+/// Verdicts by their constraint's number, then by their entry's key as text,
+/// one with no entry first.
+impl Ord for VerdictAt {
+    fn cmp(&self, other: &Self) -> Ordering {
+        fn key(verdict: &VerdictAt) -> (u64, Option<&str>) {
+            let entry = verdict.entry.as_ref().map(PathKey::as_str);
+            (verdict.constraint, entry)
+        }
+        key(self).cmp(&key(other))
+    }
+}
+
+impl PartialOrd for VerdictAt {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// The tie classes of the inputs of one instance below.
@@ -708,10 +780,9 @@ fn site_order(a: &AutoSite, b: &AutoSite) -> Ordering {
 /// What one source can affect.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Reach {
-    /// The table's own constraints it can affect, by their number among the
-    /// instance's constraints (a braces table's: among its braces'),
-    /// ascending.
-    pub constraints: Vec<u64>,
+    /// The verdicts of the table's own constraints (a braces table's: of its
+    /// braces') it can affect, ascending.
+    pub constraints: Vec<VerdictAt>,
     /// Each instance one level below the table's instance that it reaches,
     /// in table order.
     pub below: Vec<BelowReach>,
@@ -756,10 +827,10 @@ pub struct InputsReached {
     /// `self`, that it can affect, ordered (#13156). A reader follows each
     /// into the braces' own table, as it follows an input.
     pub writer: Vec<WriterRead>,
-    /// The instance's own constraints its parameters and handed paths can
-    /// affect, by their number among its constraints, ascending.
-    pub constraints: Vec<u64>,
-    /// The constraints written in the instance's braces it can affect, by
-    /// their number among the braces', ascending.
-    pub braces_constraints: Vec<u64>,
+    /// The verdicts of the instance's own constraints its parameters and
+    /// handed paths can affect, ascending.
+    pub constraints: Vec<VerdictAt>,
+    /// The verdicts of the constraints written in the instance's braces it can
+    /// affect, ascending.
+    pub braces_constraints: Vec<VerdictAt>,
 }

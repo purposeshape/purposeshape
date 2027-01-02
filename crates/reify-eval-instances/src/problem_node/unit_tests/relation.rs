@@ -221,6 +221,56 @@ fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
     );
 }
 
+/// A forall block over a keyed collection is named verdict by verdict, each
+/// by the steps its entry's verdict has: in the block's own instance and, for
+/// a block in its braces, from the instance and from the writer. The relation
+/// lists the block's own place and each entry's.
+#[test]
+fn a_keyed_block_is_named_by_its_verdict_on_each_entry() {
+    let source = "structure def Leaf { param t : Length = 1mm }\n\
+         structure def Mid { param p : Length = 1mm   let x : Length = auto   \
+         sub ys : Keyed<Leaf> { \"a\" => { t = p }   \"b\" => { t = x } }   \
+         forall e in self.ys: constraint e.t <= 7mm }\n\
+         structure def Top { let u : Length = auto   \
+         sub m : Mid { p = self.u   forall e in ys: constraint e.t <= 9mm } }\n";
+    let definitions = compiled(source);
+    let mid = problem(&definitions, "Mid", Some(("Top", "m")))
+        .expect("Mid's problem")
+        .relation;
+    let p = mid
+        .of_input(&param("p"))
+        .unwrap_or_else(|| panic!("`p` is an input: {mid:#?}"));
+    let [on_p, on_x] = ["a", "b"].map(|key| {
+        [
+            at(&format!("/constraint[0][\"{key}\"]")),
+            at(&format!("/braces/constraint[0][\"{key}\"]")),
+        ]
+    });
+    assert_eq!(counted(p), on_p);
+    assert_eq!(counted(reach_of(&mid, "x")), on_x);
+    let constraints: Vec<Vec<PathStep>> = mid
+        .places
+        .iter()
+        .filter_map(|held| match &held.place {
+            Place::Constraint(name) => Some(name.typed()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        constraints,
+        ["/constraint[0]", "/braces/constraint[0]"]
+            .into_iter()
+            .flat_map(|block| ["", "[\"a\"]", "[\"b\"]"].map(|on| at(&format!("{block}{on}"))))
+            .collect::<Vec<_>>()
+    );
+
+    let top = problem(&definitions, "Top", None).expect("Top's problem");
+    assert_eq!(
+        counted(reach_of(&top.relation, "u")),
+        on_p.map(|verdict| [vec![PathStep::Member(name("m"))], verdict].concat())
+    );
+}
+
 /// An argument its declarer gives unguarded makes no unknown, and its
 /// parameter is an input reaching what it reaches; given under a guard, the
 /// parameter is both.
@@ -673,6 +723,50 @@ fn an_instance_made_with_values_by_path_relates_what_they_replace_to_nothing() {
     assert_eq!(written, related(""));
     let of_the_sub = answered_relation(&source(T_AND_S), &["Top"], "Top.m/problem");
     assert_eq!(written, of_the_sub, "the sub the value would be read from");
+}
+
+/// What is known of an instance below is named as the relation names
+/// everything (#13325): `x`, which decides whether `o` is there, and `p`,
+/// which its objective reads, are the affectors of it; and of its term, where
+/// `o`'s braces write it. At a root, where `p` is given nothing, `p` drops out.
+#[test]
+fn an_instance_below_names_what_an_objective_inside_it_reads() {
+    let x_and_p = Affectors {
+        unknowns: vec![member_unknown("x")],
+        inputs: vec![param("p")],
+    };
+    let x_alone = Affectors {
+        unknowns: vec![member_unknown("x")],
+        inputs: Vec::new(),
+    };
+    for (sub, in_braces) in [
+        ("sub o : Goal { t = self.p }", false),
+        ("sub o : Plain { maximize self.p }", true),
+    ] {
+        let definitions = compiled(&format!(
+            "structure def Plain {{ param t : Length = 1mm }}\n\
+             structure def Goal {{ param t : Length = 1mm   maximize t }}\n\
+             structure def Mid {{ param p : Length = 1mm   param x : Length = auto   \
+             where x > 6mm {{ {sub} }} }}\n\
+             structure def Top {{ sub m : Mid {{ p = 2mm }} }}\n"
+        ));
+        for (mid, expected) in [
+            (written_problem(&definitions, "Mid", "Top", "m"), &x_and_p),
+            (problem_in(&definitions, "Mid", None, None), &x_alone),
+        ] {
+            let [below] = mid.relation.instances_below.as_slice() else {
+                panic!("`o` alone is below `Mid`: {:#?}", mid.relation);
+            };
+            assert_eq!(below.steps, [PathStep::Member(name("o"))]);
+            assert!(!below.may_hold_constraint, "{sub}");
+            assert_eq!(&below.objectives_read_directly_by, expected, "{sub}");
+            let terms: &[Affectors] = match in_braces {
+                true => std::slice::from_ref(expected),
+                false => &[],
+            };
+            assert_eq!(below.braces_terms, terms, "{sub}");
+        }
+    }
 }
 
 /// Where M unknowns are joined, each place, constraint and term of the

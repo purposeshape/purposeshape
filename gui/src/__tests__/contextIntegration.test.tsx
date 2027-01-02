@@ -14,7 +14,7 @@ vi.mock('../stores/viewPersistence', async (importOriginal) => (await import('./
 import { ChatPanel } from '../panels/ChatPanel';
 import { ConstraintPanel } from '../panels/ConstraintPanel';
 import { StatusBar } from '../panels/StatusBar';
-import { createClaudeStore } from '../stores/claudeStore';
+import { createClaudeStore, type ClaudeStoreOptions } from '../stores/claudeStore';
 import * as bridge from '../bridge';
 import type { ConstraintData, ValueData, EvaluationStatus } from '../types';
 import { published } from './test_utils/publishedState';
@@ -22,7 +22,7 @@ import { makeGuiState } from './test_utils/guiState';
 import './appHarness/harness';
 import { renderAndWaitForReady } from './appHarness/harness';
 
-function makeStore(overrides?: { onSend?: ReturnType<typeof vi.fn>; onAbort?: ReturnType<typeof vi.fn> }) {
+function makeStore(overrides?: Partial<Pick<ClaudeStoreOptions, 'onSend' | 'onAbort'>>) {
   return createClaudeStore({
     onSend: overrides?.onSend ?? vi.fn(),
     onAbort: overrides?.onAbort ?? vi.fn(),

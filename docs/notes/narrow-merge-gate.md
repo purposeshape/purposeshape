@@ -46,12 +46,13 @@ The census has two halves.
 one of these is neither forced nor otherwise covered:
 
 - **B. Docs readers.** A non-comment line in `tests/`, `scripts/`, `hooks/`,
-  `crates/` or `gui/` that names an admitted path. An infra-test reader may
-  instead be covered by a `scripts/verify-pipeline-infra-tests.txt` row, which
-  the narrow docs command runs. Any other site may instead be listed in the
-  test's `NOT_A_LIVE_READ` table, each entry with its reason: a pointer in a
-  message, a citation carried as data, a fixture path, a path handed over as
-  a name.
+  `crates/`, `gui/` or `tree-sitter-reify/` that names an admitted path, whole
+  or as split segments (`'docs', 'x.md'`). An infra-test reader may instead be
+  covered by a `scripts/verify-pipeline-infra-tests.txt` row, which the narrow
+  docs command runs. Any other site may instead be listed in `NOT_A_LIVE_READ`,
+  each entry with its reason: a pointer in a message, a citation carried as
+  data, a fixture path, a path handed over as a name. The matcher and that
+  table live in `tests/infra/docs_reader_census.py`.
 - **C. Rust self-readers.** The `.rs` targets of `include_str!` and
   `include_bytes!`, every trybuild input, and every `.rs` path a trybuild
   `.stderr` quotes.
@@ -79,13 +80,13 @@ one of these is neither forced nor otherwise covered:
 | `scripts/prd-gate-fixture-census.py` | A report, not a gate. Its test builds scratch repos. |
 | `tests/infra/test_affected_crates_lib.sh` | Hands `docs/*.md` paths to `affected_crates` as names. |
 | `tests/infra/test_e3_*.py` | Read `.py` and `.json` under `docs/prds/v0_6/e3-granularity/analysis/`. |
-| `gui/src/__tests__/eventChannelConsumerContract.ts` | Reads `docs/gui-event-channels.md` through split path segments, as does `scripts/check_event_inventory.sh`. The guard already claims that doc. |
 
 Content readers no narrow set runs are forced: `docs/reify-language-spec.md`,
 `docs/prds/v0_6/units-length-gate-completion.md`,
 `docs/architecture-audit/g-tool-baseline-report.md`,
-`docs/prds/kernel-seam-contracts.md` and the capability manifests. Docs read
-only by an infra test take a map row instead.
+`docs/prds/kernel-seam-contracts.md`,
+`docs/prds/struct-ctor-field-type-conformance.survey.md` and the capability
+manifests. Docs read only by an infra test take a map row instead.
 
 (ii) Whole-tree `.rs` readers, in `tests/infra`, `scripts` and cargo tests:
 

@@ -31,7 +31,7 @@ async function resolvedSettings(verifyRole: string) {
     testTimeout: vitestConfig.testTimeout,
     hookTimeout: vitestConfig.hookTimeout,
     teardownTimeout: vitestConfig.teardownTimeout,
-    maxForks: vitestConfig.poolOptions?.forks?.maxForks,
+    maxWorkers: vitestConfig.maxWorkers,
   };
 }
 
@@ -41,15 +41,15 @@ describe('gui/sidecar/vitest.config.ts', () => {
   });
 
   it.each([
-    { role: '', teardownTimeout: 10_000, maxForks: undefined },
-    { role: 'merge', teardownTimeout: 120_000, maxForks: 4 },
-    { role: 'offline', teardownTimeout: 120_000, maxForks: 4 },
-  ])('allows for a CPU-starved host when the verify role is $role', async ({ role, teardownTimeout, maxForks }) => {
+    { role: '', teardownTimeout: 10_000, maxWorkers: undefined },
+    { role: 'merge', teardownTimeout: 120_000, maxWorkers: 4 },
+    { role: 'offline', teardownTimeout: 120_000, maxWorkers: 4 },
+  ])('allows for a CPU-starved host when the verify role is $role', async ({ role, teardownTimeout, maxWorkers }) => {
     expect(await resolvedSettings(role)).toEqual({
       testTimeout: 15_000,
       hookTimeout: 90_000,
       teardownTimeout,
-      maxForks,
+      maxWorkers,
     });
   });
 
@@ -57,8 +57,8 @@ describe('gui/sidecar/vitest.config.ts', () => {
     const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reify-sidecar-counts-'));
     const countsPath = path.join(scratchDir, 'counts.jsonl');
     try {
-      // Asynchronous: a synchronous child would block this worker's event loop, which is how
-      // vitest's 60 s worker RPC bound gets hit on a loaded host.
+      // Asynchronous: a synchronous child would block this worker's event loop until it exits, so
+      // the test's own timeout could not fire and the worker would report nothing meanwhile.
       await execFileAsync(VITEST, ['run', ONE_TEST_FILE], {
         cwd: SIDECAR_ROOT,
         env: { ...process.env, REIFY_VITEST_TEST_COUNTS: countsPath },

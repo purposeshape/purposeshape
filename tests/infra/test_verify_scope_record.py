@@ -76,6 +76,7 @@ SPEC_SEED_CLOSURE = frozenset({"reify-spec-conformance", "reify-audit"})
 # The crates whose own tests read the spec: tree-sitter-reify include_str!s it,
 # reify-syntax's keyword test reads its §2.10.
 SPEC_UNIONED = frozenset({"tree-sitter-reify", "reify-syntax"})
+RENAMED_DOC = "docs/zz-scope-record-renamed.md"
 CARGO_STEP = re.compile(r"\bcargo (?:build|check|clippy|nextest|test)\b")
 
 
@@ -264,6 +265,11 @@ STAGED_SCENARIOS = {
         lambda c: c.git("mv", SPEC, "docs/zz-scope-record-spec.md"),
         {"run_rust": 1},
     ),
+    "crate source renamed into docs/": (
+        lambda c: c.git("mv", "crates/reify-doc/src/util.rs", RENAMED_DOC),
+        {"run_rust": 1, "run_gui": 1},
+    ),
+    "script renamed into docs/": (lambda c: c.git("mv", "scripts/land.sh", RENAMED_DOC), {"run_rust": 1}),
     "a prose doc beside the spec stays docs-only": (
         lambda c: c.stage(PROSE_DOC),
         {"run_rust": 0, "run_gui": 0, "run_occt_gate": 0},
@@ -337,6 +343,26 @@ class TestScopeDecisionMatchesPlanHeader(InClone):
                 staged = [p for p in self.clone.name_list("--cached") if not p.startswith(".task/")]
                 self.assertEqual(record["scope"]["changed_paths"], staged, label)
                 self.assert_record_stderr_within_plan_stderr(py, shim, label)
+
+    def test_every_rename_source_is_recorded(self):
+        self.clone.git("mv", DOCS_PATH, RENAMED_DOC)
+        record, _, shim = self.side_by_side("staged")
+        self.assert_record_flags_match_plan_header(record, shim)
+        self.assertEqual(record["scope"]["changed_paths"], [RENAMED_DOC])
+        self.assertEqual(record["scope"]["rename_sources"], [DOCS_PATH])
+        self.assert_expected(record, {"run_rust": 0, "run_gui": 0}, "a docs to docs rename")
+
+    def test_a_task_dir_rename_source_is_not_recorded(self):
+        source = ".task/zz-scope-record"
+        self.clone.stage_ignored(source)
+        self.clone.commit("scope-record probe: a tracked .task/ file")
+        self.clone.git("mv", source, RENAMED_DOC)
+        self.assertEqual(
+            self.clone.git("diff", "--cached", "--name-status", "-M"), f"R100\t{source}\t{RENAMED_DOC}",
+            "premise: git reads the change as a rename",
+        )
+        scope = scope_record(self.clone.py(STAGED_SCOPE, base_env()))["scope"]
+        self.assertEqual((scope["changed_paths"], scope["rename_sources"]), ([RENAMED_DOC], []))
 
     def test_branch_runs_to_the_working_tree(self):
         for label, path in BRANCH_SCENARIOS.items():

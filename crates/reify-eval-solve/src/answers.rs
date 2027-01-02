@@ -78,7 +78,7 @@ use reify_ir::Value;
 
 use crate::best_points::{BestPoints, Point};
 use crate::closeness::Closeness;
-use crate::ranks::{self, Candidate, Ranked, TermReading};
+use crate::ranks::{self, Candidate, Ranked, UsedTerms};
 use crate::si_number::{real, si_number};
 use crate::stretch::StretchAnswer;
 
@@ -196,13 +196,13 @@ impl<U> PartOutcome<U> {
 }
 
 /// A fitting candidate: its values in the part's order, how close it meets
-/// its `==`s, each term the part uses as its trial read it, and every
+/// its `==`s, what its trial gave of the terms the part uses, and every
 /// verdict its trial read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Fitting<U> {
     pub(crate) values: Vec<Value>,
     pub(crate) closeness: Closeness,
-    pub(crate) terms: Vec<TermReading<U>>,
+    pub(crate) terms: UsedTerms<U>,
     pub(crate) verdicts: Vec<TrialVerdict>,
 }
 
@@ -1025,12 +1025,11 @@ fn not_unique<U>(left: &[&Candidate<U>], at: usize) -> Decision {
     })
 }
 
-/// Whether a term the part uses reads `unknown` directly, under any
-/// candidate left.
+/// Whether an objective the part uses reads `unknown` directly, under any
+/// candidate left ([`UsedTerms::read_directly`]).
 fn read_directly<U: PartialEq>(left: &[&Candidate<U>], unknown: &U) -> bool {
     left.iter()
-        .flat_map(|candidate| &candidate.terms)
-        .any(|reading| reading.read_directly_by.contains(unknown))
+        .any(|candidate| candidate.terms.read_directly(unknown))
 }
 
 /// Whether the `==` comparison leaves the unknown at `at` separate values:

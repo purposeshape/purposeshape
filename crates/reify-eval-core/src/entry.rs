@@ -86,6 +86,25 @@ pub(crate) struct Entry {
     /// given when it is filed, and raised as what it read comes to lie
     /// higher.
     pub height: u64,
+    /// Whether something that lies above it in the order of keys may change
+    /// it, so that its height does not say when it is as it was (contract
+    /// 4.4, 7.1). What a child a run declared reads of its declaration is a
+    /// back read, which counts for no height, so the child, and whatever
+    /// reads it, can lie below the run's node, which may yet declare it
+    /// otherwise. The mark says that this entry read, directly or through
+    /// others, a node at or under a child that a run declared, other than
+    /// its own run or one that declared the way down to it, which
+    /// `run_declarers` tells of. Like the height, it is given when the
+    /// entry is filed and set as what it read comes to carry it; it stays
+    /// until the entry is filed again, which can only make a confirmation
+    /// more careful.
+    ///
+    /// Whoever lets an entry be made dirty, or answered again, by one that
+    /// does not lie below it, sets this mark on it where it is filed
+    /// (`Index::file`): a confirmation then settles nothing on its strength
+    /// while anything else is unsettled, and what reads it, directly or
+    /// through others, carries the mark too.
+    pub may_change_from_above: bool,
     pub views: Views,
     pub run_declarers: RunDeclarers,
     /// The claim of the result it answers with (contract 5.6), as its run
@@ -137,6 +156,7 @@ impl Entry {
             reads: Arc::new([]),
             seq: 0,
             height: 0,
+            may_change_from_above: false,
             views: Views::NoneOpened,
             run_declarers: RunDeclarers::default(),
             claim: None,
@@ -152,6 +172,13 @@ impl Entry {
             height: self.height,
             seq: self.seq,
         }
+    }
+
+    /// Whether something that lies above this entry may change it, other
+    /// than the node at `reader`, which read it, and those at `others`: it
+    /// carries the mark, or another run declared the way down to it.
+    pub fn may_change_beyond(&self, others: &RunDeclarers, reader: PathId) -> bool {
+        self.may_change_from_above || self.run_declarers.any_beyond(others, reader)
     }
 
     /// Whether a new snapshot may inherit it (contract 4.4, 7.1, PRD
@@ -388,6 +415,7 @@ impl Fingerprinted for Entry {
             reads,
             seq,
             height,
+            may_change_from_above,
             views,
             run_declarers,
             claim,
@@ -403,6 +431,7 @@ impl Fingerprinted for Entry {
         canon.item(dependence)?;
         canon.item(reads)?;
         canon.serial(Serial::Filed(*seq)).number(*height);
+        canon.flag(*may_change_from_above);
         canon.item(views)?;
         canon.item(run_declarers)?;
         canon.item(claim)?;

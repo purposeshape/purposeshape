@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use reify_core::{DefinitionName, PathStep};
 
 use crate::affect_closures::AffectClosures;
-use crate::affect_forms::Form;
 use crate::affect_sources::Sources;
+use crate::definition_forms::Form;
 use crate::table_affects::{BelowDirectly, ReachedDirectly, Source};
 
 /// The routes by which a form's sources come directly into the instances

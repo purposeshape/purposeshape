@@ -13,14 +13,14 @@ resolve_scope drops git's stderr.
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from fnmatch import fnmatchcase
 from functools import reduce
 from pathlib import Path
 
-from reify_path_attribution import SPEC_COUPLED_PATHS, PathFacts, Tree, attribute
+from reify_path_attribution import COMPILED_DOC_READERS, PathFacts, Tree, attribute
 from reify_verify import bashcall, gitcall
 from reify_verify.bashcall import BashCall, DataFile, DataFileUnreadable
 from reify_verify.childproc import CallResult
@@ -30,13 +30,6 @@ from reify_verify.policy import ROLE_TABLE
 
 OCCT_DECLARED_SET = BashCall("scripts/occt-scope-lib.sh", "occt_declared_set")
 GUI_EVENT_CHANNELS = "docs/gui-event-channels.md"
-# SPEC_COUPLED_PATHS (imported above, defined once beside the seeds) are inert
-# docs that compiled tests read, so an edit runs Rust and the gui.
-# docs/prds/verify-scope-contract.md §3, "Spec-coupled paths".
-RENAME_SOURCE = re.compile(
-    r"tests/prd-gate/fixtures/.*\.ri|docs/gui-event-channels\.md"
-    r"|docs/reify-language-spec\.(?:md|tombstones)"
-)
 TASK_DIR = ".task/"
 FIXTURES_DIR = "tests/prd-gate/fixtures/"
 FIXTURE_GLOB = "tests/prd-gate/fixtures/*.ri"
@@ -126,6 +119,20 @@ def merge_in_progress(repo_root: Path, env: Mapping[str, str]) -> bool:
 
 
 @dataclass(frozen=True)
+class ChangedSet:
+    """The primary diff's paths, a rename's destination among them, and every rename's source; neither
+    holds a .task/ path."""
+
+    files: tuple[str, ...] = ()
+    rename_sources: tuple[str, ...] = ()
+
+    @property
+    def touched_paths(self) -> tuple[str, ...]:
+        """Every path the diff adds, edits or removes: a rename is a removal plus an addition."""
+        return (*self.files, *self.rename_sources)
+
+
+@dataclass(frozen=True)
 class ScopeDecision:
     mode: Scope
     merge_base: str | None
@@ -134,8 +141,7 @@ class ScopeDecision:
     run_gui: bool
     run_occt_gate: bool
     gui_path_signal: bool
-    changed_paths: tuple[str, ...]
-    rename_sources: tuple[str, ...]
+    changed: ChangedSet
     narrow_merge_gate: bool = False
 
     def __post_init__(self):
@@ -149,14 +155,10 @@ class ScopeDecision:
                 f"ScopeDecision: gui_path_signal implies run_gui "
                 f"(gui_path_signal={self.gui_path_signal}, run_gui={self.run_gui})"
             )
-        if self.mode is Scope.ALL and (self.changed_paths or self.rename_sources):
-            raise ValueError(
-                f"ScopeDecision: scope all carries no paths (changed_paths="
-                f"{self.changed_paths!r}, rename_sources={self.rename_sources!r})"
-            )
+        if self.mode is Scope.ALL and self.touched_paths:
+            raise ValueError(f"ScopeDecision: scope all carries no paths ({self.changed!r})")
         families = (self.run_rust, self.run_gui, self.run_occt_gate, self.gui_path_signal)
-        has_paths = bool(self.changed_paths or self.rename_sources)
-        if self.widened is not None and (has_paths or not all(families)):
+        if self.widened is not None and (self.touched_paths or not all(families)):
             raise ValueError(
                 f"ScopeDecision: a request widened by {self.widened.value} runs every family "
                 f"over no paths ({self!r})"
@@ -169,6 +171,10 @@ class ScopeDecision:
                 f"branch delta ({self!r})"
             )
 
+    @property
+    def touched_paths(self) -> tuple[str, ...]:
+        return self.changed.touched_paths
+
     @classmethod
     def wide(cls, resolved: ResolvedScope, widened: Widening | None) -> "ScopeDecision":
         """Every check family on, no paths: a requested scope all, or a request `widened` to it."""
@@ -180,12 +186,11 @@ class ScopeDecision:
             run_gui=True,
             run_occt_gate=True,
             gui_path_signal=True,
-            changed_paths=(),
-            rename_sources=(),
+            changed=ChangedSet(),
         )
 
     @classmethod
-    def narrow_merge_gate_over(cls, resolved: ResolvedScope, changed: "ChangedSet") -> "ScopeDecision":
+    def narrow_merge_gate_over(cls, resolved: ResolvedScope, changed: ChangedSet) -> "ScopeDecision":
         """The narrow merge gate: every check family off whatever the delta holds; the delta's
         paths stay, for the infra selection."""
         return cls(
@@ -196,8 +201,7 @@ class ScopeDecision:
             run_gui=False,
             run_occt_gate=False,
             gui_path_signal=False,
-            changed_paths=changed.files,
-            rename_sources=changed.rename_sources,
+            changed=changed,
             narrow_merge_gate=True,
         )
 
@@ -210,22 +214,10 @@ class ScopeDecision:
             "run_gui": int(self.run_gui),
             "run_occt_gate": int(self.run_occt_gate),
             "gui_path_signal": int(self.gui_path_signal),
-            "changed_paths": list(self.changed_paths),
-            "rename_sources": list(self.rename_sources),
+            "changed_paths": list(self.changed.files),
+            "rename_sources": list(self.changed.rename_sources),
             "narrow_merge_gate": int(self.narrow_merge_gate),
         }
-
-
-@dataclass(frozen=True)
-class ChangedSet:
-    """The primary diff's paths (minus .task/) and the rename sources the classifier reads."""
-
-    files: tuple[str, ...]
-    rename_sources: tuple[str, ...]
-
-    @property
-    def classified(self) -> tuple[str, ...]:
-        return (*self.files, *self.rename_sources)
 
 
 @dataclass(frozen=True)
@@ -256,11 +248,14 @@ def gather_changed(
     )
     if renames.returncode != 0:
         return _fail_wide(mode, "rename-source diff", renames)
-    files = tuple(path for path in primary.lines if not path.startswith(TASK_DIR))
-    sources = tuple(
-        source for source in map(_second_field, renames.lines) if RENAME_SOURCE.fullmatch(source)
+    return ChangedSet(
+        files=_outside_task_dir(primary.lines),
+        rename_sources=_outside_task_dir(map(_second_field, renames.lines)),
     )
-    return ChangedSet(files, sources)
+
+
+def _outside_task_dir(paths: Iterable[str]) -> tuple[str, ...]:
+    return tuple(path for path in paths if not path.startswith(TASK_DIR))
 
 
 def _fail_wide(mode: Scope, what: str, found: CallResult) -> GatherFailure:
@@ -380,7 +375,7 @@ def _basename(path: str) -> str:
 
 @dataclass(frozen=True)
 class ScopeFacts:
-    """What decide_scope reads about the classified paths; None = not gathered."""
+    """What decide_scope reads about the touched paths; None = not gathered."""
 
     paths: Mapping[str, PathFacts]
     occt_declared: frozenset[str] | None
@@ -390,9 +385,9 @@ class ScopeFacts:
 def gather_facts(
     mode: Scope, changed: ChangedSet, repo_root: Path, env: Mapping[str, str]
 ) -> tuple[ScopeFacts, tuple[str, ...]]:
-    """PathFacts for every classified path in one pass; the OCCT set only if a crate path
+    """PathFacts for every touched path in one pass; the OCCT set only if a crate path
     seeds, and the fixture coupling only if a path is a prd-gate fixture (PRD D6)."""
-    paths = {path: attribute(path) for path in changed.classified}
+    paths = {path: attribute(path) for path in changed.touched_paths}
     occt_declared = None
     coupling = None
     warnings: list[str] = []
@@ -417,6 +412,7 @@ class Signals:
 
 
 NOTHING = Signals()
+RUST = Signals(rust=True)
 GUI = Signals(gui=True)
 RUST_AND_GUI = Signals(rust=True, gui=True)
 EVERYTHING = Signals(rust=True, gui=True, gate=True)
@@ -424,7 +420,7 @@ EVERYTHING = Signals(rust=True, gui=True, gate=True)
 
 def decide_scope(resolved: ResolvedScope, changed: ChangedSet, facts: ScopeFacts) -> ScopeDecision:
     """The check families the changed paths need: an OR over one classification per path."""
-    signals = reduce(Signals.__or__, (_classify(path, facts) for path in changed.classified), NOTHING)
+    signals = reduce(Signals.__or__, (_classify(path, facts) for path in changed.touched_paths), NOTHING)
     rust = signals.rust or GUI_EVENT_CHANNELS in changed.rename_sources
     return ScopeDecision(
         mode=resolved.mode,
@@ -434,8 +430,7 @@ def decide_scope(resolved: ResolvedScope, changed: ChangedSet, facts: ScopeFacts
         run_gui=rust or signals.gui,
         run_occt_gate=signals.gate,
         gui_path_signal=signals.gui,
-        changed_paths=changed.files,
-        rename_sources=changed.rename_sources,
+        changed=changed,
     )
 
 
@@ -443,8 +438,10 @@ def _classify(path: str, facts: ScopeFacts) -> Signals:
     """Verify's policy arms first, then the arms over the path's facts (S22 ruling)."""
     if path == GUI_EVENT_CHANNELS:
         return GUI
-    if path in SPEC_COUPLED_PATHS:
-        return RUST_AND_GUI
+    if path in COMPILED_DOC_READERS:
+        # No gui signal: crates read these docs, no script does. No gate signal though a reader may be
+        # OCCT-touching: run_occt_gate only labels the plan header.
+        return RUST
     if fnmatchcase(path, FIXTURE_GLOB):
         return _fixture_signals(path, facts)
     path_facts = facts.paths.get(path)

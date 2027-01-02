@@ -75,10 +75,25 @@ impl Unit {
     /// Whether evaluating this unit may make an instance: rule B's question
     /// answered with the bodies of the source functions the unit reaches
     /// ([`Unit::functions`]), so a call of one makes an instance only where
-    /// its callee may. For the flat problem (solve-on-the-core 5.6); rule B's
-    /// [`Unit::may_make_instances`] stays conservative for its other readers.
+    /// its callee may. For the flat problem (solve-on-the-core 5.6), and for
+    /// what the source tells of an instance's contents (5.3,
+    /// [`crate::below_contents`]); rule B's [`Unit::may_make_instances`] stays
+    /// conservative for its other readers.
     pub fn may_make_instances_looking_into_functions(&self) -> bool {
         instance_making::may_make_instances_looking_into(&self.tree, &self.functions)
+    }
+
+    /// Whether evaluating this unit, whose value is an instance the affect
+    /// pass sees made ([`crate::made_reads::made_value`]), may make another
+    /// beside it, by the same test.
+    pub(crate) fn may_make_another_looking_into_functions(&self) -> bool {
+        instance_making::may_make_another_looking_into(&self.tree, &self.functions)
+    }
+
+    /// Whether evaluating this unit may make more than one instance, by the
+    /// same test.
+    pub(crate) fn may_make_several_looking_into_functions(&self) -> bool {
+        instance_making::may_make_several_looking_into(&self.tree, &self.functions)
     }
 
     /// Each `auto` the tree writes as a constructor call's argument, with the

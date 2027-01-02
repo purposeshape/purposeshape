@@ -1,6 +1,7 @@
 // Builds a shape offset from an existing shape's faces or edges, OCCT's
 // BRepOffsetAPI family plus zone slabs.
 #include "occt_wrapper_internal.h"
+#include "converged_gprops.h"
 
 // stdlib
 #include <algorithm>
@@ -60,8 +61,8 @@ static TopoDS_Shape planar_slab_prism(
 //
 // Planar face guarantee: for a planar face the result is a right prism (closed solid)
 // with V = width·Area exactly (GProp-analytic); centroid.z ≈ 0 (symmetric centering).
-// Curved face guarantee: for a surface patch (e.g. cylindrical) the result is a
-// non-degenerate extruded solid with volume > 0 (PRD G6 smoke bar).
+// Curved face: the prism's volume is width × the patch's net area projected along the
+// extrusion direction, so 0 for a full cylinder wall, whose two halves cancel.
 //
 // NOTE — approximation for curved faces: this implementation extracts a single surface
 // normal at the first (U,V) parameter and extrudes the entire face along that one
@@ -343,15 +344,10 @@ static TopoDS_Shape offset_curve_planar_wire(const OcctShape& shape, double dist
         }
         return maker.Shape();
     };
-    auto length_of = [](const TopoDS_Shape& s) -> double {
-        GProp_GProps props;
-        BRepGProp::LinearProperties(s, props);
-        return props.Mass();
+    const auto length_of = [](const TopoDS_Shape& s) {
+        return converged_linear_properties(s).Mass();
     };
-
-    GProp_GProps spine_props;
-    BRepGProp::LinearProperties(wire, spine_props);
-    const double spine_len = spine_props.Mass();
+    const double spine_len = length_of(wire);
 
     TopoDS_Shape positive = build_offset(distance);
     return (length_of(positive) >= spine_len) ? positive : build_offset(-distance);

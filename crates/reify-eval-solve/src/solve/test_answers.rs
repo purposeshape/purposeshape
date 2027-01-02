@@ -2,7 +2,8 @@
 
 use reify_core::{InstancePath, PathStep};
 use reify_eval_instances::{
-    AnswerFailure, DecisionAnswer, HostAnswer, ReasonAnswer, SettledBy, SolveAnswer, SolveFailure,
+    AnswerFailure, BlockedAt, DecisionAnswer, HostAnswer, ReasonAnswer, SettledBy, SolveAnswer,
+    SolveFailure,
 };
 use reify_ir::Value;
 
@@ -30,11 +31,11 @@ pub(super) fn member(name: &str) -> PathStep {
     PathStep::Member(reify_core::PathName::new(name).expect("an identifier"))
 }
 
-/// The solve blocked at `by`, naming `constraints` as the counting
-/// constraints whose failure started there (esc-11843-1).
+/// The solve blocked at `by` below its instance, naming `constraints` as
+/// the counting constraints whose failure started there (esc-11843-1).
 pub(super) fn blocked_by(by: Vec<PathStep>, constraints: Vec<Vec<PathStep>>) -> HostAnswer {
     HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::Blocked {
-        by,
+        by: BlockedAt::Below(by),
         constraints,
     }))
 }

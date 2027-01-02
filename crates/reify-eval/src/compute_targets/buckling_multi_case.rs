@@ -155,7 +155,7 @@ mod tests {
     };
     use crate::compute_targets::stdlib_inputs::test_support::{
         assert_one_coded_error, assert_partitions_its_structure, down, fixed_support,
-        hand_built_material, named_target, point_load, steel_youngs_modulus,
+        hand_built_material, named_target, point_force, point_load, steel_youngs_modulus,
     };
     use crate::compute_targets::{length, scalar, structure};
     use crate::{CancellationHandle, ComputeOutcome};
@@ -317,6 +317,38 @@ mod tests {
     #[test]
     fn the_load_case_declaration_partitions_load_case() {
         assert_partitions_its_structure(&BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET);
+    }
+
+    /// A kind the buckling column does not honour fails the sweep as it fails
+    /// `solve_buckling`, naming the live owner.
+    #[test]
+    fn a_case_holding_a_point_force_fails_naming_its_owner() {
+        let case = structure(
+            "LoadCase",
+            vec![
+                ("name", Value::String("a".to_string())),
+                (
+                    "loads",
+                    Value::List(vec![point_force(
+                        [0.0005, 0.005, 0.01],
+                        [0.0, 0.0, -1.0],
+                        0.0,
+                    )]),
+                ),
+                ("supports", tiny_column_supports()),
+            ],
+        );
+        let outcome = sweep(vec![case], tiny_column_options(&[]));
+        let diagnostic = assert_one_coded_error(
+            &outcome,
+            DiagnosticCode::FeaLoadKindUnsupported,
+            "unsupported kind 'PointForce'",
+        );
+        assert!(
+            diagnostic.message.contains("#7081"),
+            "the message cites the owner: {:?}",
+            diagnostic.message
+        );
     }
 
     #[test]

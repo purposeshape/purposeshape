@@ -44,3 +44,17 @@ fn eval_stackup_empty_chain_fixture_fails_with_diagnostic() {
         "stderr should contain 'E_StackupEmptyChain'; got: {stderr}"
     );
 }
+
+/// A design that requires its RSS range to lie inside its worst case passes
+/// `reify check` when the tolerances are one-sided. Strict, because a plain check also
+/// exits 0 when it cannot evaluate a constraint.
+#[test]
+fn check_stackup_asym_rss_stays_inside_worst_case() {
+    let path = common::fixture_path("stackup_asym_centring.ri");
+    let (status, stdout, stderr) = common::run_with_args(&["check", "--strict", &path]);
+
+    assert!(
+        status.success(),
+        "reify check --strict stackup_asym_centring.ri should exit 0;\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}

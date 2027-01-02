@@ -4,18 +4,19 @@
 
 use std::collections::BTreeMap;
 
-use reify_core::{InstancePath, PathElement, PathName, PathStep};
+use reify_core::{PathElement, PathKey, PathName, PathStep};
+use reify_eval_core::Step;
 
-use super::{Affects, DirectReach, PartReach, reach_at};
+use super::{Affects, DirectReach, PartReach, held, reach_at};
 use crate::affect::{
-    Affectors, Input, ObjectiveRelation, Place, PlaceRelation, ProblemRelation, TermRelation,
+    Affectors, Input, ObjectiveRelation, Place, PlaceRelation, ProblemRelation, Reach,
+    TermRelation, UnknownAffects,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::relation_index::RelationIndex;
 use crate::relation_steps::{assert_costs_what_is_listed, taken_by};
 use crate::step_map;
-use crate::test_support::{Wide, compiled, in_entry, wide_group};
-use crate::{Host, HostAnswer, MemberKinds, Settings};
+use crate::test_support::{Wide, relation_in, wide_group};
 
 /// gap-cause-followed-through-let's LetForm and BracketLet, an `Asm`
 /// giving two Beams each its own unknown by a call-form argument, and a
@@ -41,26 +42,6 @@ fn name(text: &str) -> PathName {
 /// The relation the host answers with the problem at `path` of [`MODELS`].
 fn relation(root: &str, path: &str) -> ProblemRelation {
     relation_in(MODELS, root, path)
-}
-
-/// The relation the host answers with the problem at `path`, the root
-/// `root` of `source` loaded with no solve kind.
-fn relation_in(source: &str, root: &str, path: &str) -> ProblemRelation {
-    let definitions = compiled(source);
-    let mut host = Host::debugging();
-    let loaded = host.load(
-        &definitions,
-        &MemberKinds::built(),
-        &[in_entry(root)],
-        &Settings::default(),
-    );
-    let at: InstancePath = path
-        .parse()
-        .unwrap_or_else(|error| panic!("{path} is a path: {error}"));
-    match host.answer(&loaded, &at) {
-        Ok(HostAnswer::Problem(answer)) => answer.relation,
-        other => panic!("the host answers a problem at {path}: {other:?}"),
-    }
 }
 
 fn unknown(member: &str) -> UnknownName {
@@ -165,6 +146,90 @@ fn a_count_reaches_every_element_whole() {
     );
 }
 
+/// The steps of the verdict of `block` on the entry `key`.
+fn on(block: &Step, key: &str) -> Vec<Step> {
+    let entry = step_map::element(&PathElement::Key(PathKey::new(key)));
+    vec![block.clone(), entry]
+}
+
+/// A relation in which the unknown `u` reaches the verdict of `block`, over a
+/// keyed collection, on the entry "a", and nothing reaches the one on "b".
+fn reaching_one_entry(block: &Step) -> ProblemRelation {
+    let place = |steps: Vec<Step>, by: &[&str]| PlaceRelation {
+        place: Place::Constraint(ConstraintName::below_owner(steps)),
+        affected_by: Affectors {
+            unknowns: by.iter().map(|text| unknown(text)).collect(),
+            inputs: Vec::new(),
+        },
+    };
+    ProblemRelation {
+        unknowns: vec![UnknownAffects {
+            unknown: unknown("u"),
+            reach: Reach {
+                constraints: vec![ConstraintName::below_owner(on(block, "a"))],
+                below: Vec::new(),
+            },
+            directly: Vec::new(),
+        }],
+        places: vec![
+            place(vec![block.clone()], &[]),
+            place(on(block, "a"), &["u"]),
+            place(on(block, "b"), &[]),
+        ],
+        ..ProblemRelation::default()
+    }
+}
+
+/// A block's verdict on one entry counts for the unknown that reaches that
+/// entry, and its verdict on another does not; something of the block counts,
+/// so a reader that goes by constraint takes the block. Reached whole, every
+/// verdict of it counts. A block listed by its own name counts at every
+/// element.
+#[test]
+fn one_entry_s_verdict_counts_without_the_others() {
+    for block in [step_map::constraint(0), step_map::braces_constraint(0)] {
+        let relation = reaching_one_entry(&block);
+        let [whole, on_a, on_b] = [vec![block.clone()], on(&block, "a"), on(&block, "b")]
+            .map(ConstraintName::below_owner);
+        let part = PartReach::of_part(&[unknown("u")]);
+        assert_eq!(part.counting(&relation), std::slice::from_ref(&on_a));
+        let counted = part.counted(&relation);
+        assert!(counted.any_of(&whole), "something of {block:?} counts");
+        assert!(counted.verdict(&on_a) && !counted.verdict(&on_b));
+        assert!(!counted.any_of(&constraint(1)));
+        let counted = PartReach::Whole.counted(&relation);
+        assert!(counted.any_of(&whole) && counted.verdict(&on_a) && counted.verdict(&on_b));
+
+        let mut listed_whole = relation;
+        listed_whole.unknowns[0].reach.constraints = vec![whole.clone()];
+        let counted = part.counted(&listed_whole);
+        assert!(counted.any_of(&whole) && counted.verdict(&on_a) && counted.verdict(&on_b));
+    }
+}
+
+/// A gap that starts at a block's verdict on an entry is at that entry's
+/// place, which the part may not affect where it affects another's; one at a
+/// list's element or a set's member is at the block's, which names them all.
+#[test]
+fn a_place_at_a_block_s_entry_is_the_entry_s_and_at_any_other_element_the_block_s() {
+    for block in [step_map::constraint(0), step_map::braces_constraint(0)] {
+        let relation = reaching_one_entry(&block);
+        let part = PartReach::of_part(&[unknown("u")]);
+        for (key, affects) in [("a", Affects::Yes), ("b", Affects::No)] {
+            let (holder, place) = held(&on(&block, key)).expect("a verdict is held");
+            assert!(holder.is_empty(), "{holder:?}");
+            assert_eq!(
+                place,
+                Place::Constraint(ConstraintName::below_owner(on(&block, key)))
+            );
+            assert_eq!(part.affects(&relation, &place), affects, "{key}");
+        }
+        let second = step_map::element(&PathElement::Index(1));
+        let of_block = Place::Constraint(ConstraintName::below_owner(vec![block.clone()]));
+        assert_eq!(held(&[block.clone(), second]), Some((Vec::new(), of_block)));
+    }
+}
+
 /// A place the relation does not list answers `Unlisted`, never "no":
 /// where it cannot tell, an unknown can affect.
 #[test]
@@ -263,7 +328,7 @@ fn a_part_reaching_an_instance_through_an_argument_reads_directly_only_what_read
     };
     let beam_l = objectives_relation("AsmY", "AsmY.a/problem");
     assert_eq!(through_len.uses(&RelationIndex::of(&beam_l)), [(0, 0)]);
-    assert!(through_len.reads_directly(&beam_l.objectives[0]));
+    assert!(through_len.meets(&beam_l.objectives[0].reads_directly));
     let beam = objectives_relation("AsmK", "AsmK.a/problem");
     assert_eq!(
         through_len.uses(&RelationIndex::of(&beam)),
@@ -271,11 +336,11 @@ fn a_part_reaching_an_instance_through_an_argument_reads_directly_only_what_read
         "`minimize k` is used for `len`"
     );
     assert!(
-        !through_len.reads_directly(&beam.objectives[0]),
+        !through_len.meets(&beam.objectives[0].reads_directly),
         "`minimize k` reaches `len` only through Beam's own solve"
     );
-    assert!(PartReach::Whole.reads_directly(&beam.objectives[0]));
-    assert!(!PartReach::of_part(&[]).reads_directly(&beam_l.objectives[0]));
+    assert!(PartReach::Whole.meets(&beam.objectives[0].reads_directly));
+    assert!(!PartReach::of_part(&[]).meets(&beam_l.objectives[0].reads_directly));
 }
 
 /// The negative of `minimize k` used for `len`: `BeamW`'s own unknown `k`

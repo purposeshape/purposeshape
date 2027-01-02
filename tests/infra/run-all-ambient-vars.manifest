@@ -4,7 +4,7 @@
 # about a given var), and of every upstream-injected var run_all.sh strips
 # before a member can inherit it.
 #
-# Co-maintained with the four live injection sources:
+# Co-maintained with the five live injection sources:
 #   (1) scripts/verify.sh's run_all.sh plan line (grep for
 #       `REIFY_AUDIT_NO_COLD_BUILD=1 REIFY_RUN_ALL_EXCLUDE_HOST_INFRA=1` in
 #       scripts/verify.sh — a bare grep for `tests/infra/run_all.sh` also
@@ -29,6 +29,9 @@
 #       deploy/systemd/reify-*.service units do not qualify (each is its own
 #       oneshot or timer process tree, never an ancestor of a verify), even
 #       where they set the same var (reify-warm-lane-gc.service does).
+#   (5) what verify itself hands the run_all.sh step while dark-factory's
+#       test-unit cache has a session open: testunits.INFRA_HAND_OVER in
+#       scripts/reify_verify/testunits.py (task 12931).
 #
 # Line numbers are deliberately NOT cited above: both prior citations
 # (verify.sh:1430 and dark-factory-orchestrator.yaml:148-152, landed by task
@@ -44,7 +47,7 @@
 # listed once, in run_all_ambient_isolation_lib.sh's header.
 #
 # tests/infra/test_run_all_ambient_isolation.sh derives the LIVE injected-var
-# set from all four sources above and cross-checks it against this file's key
+# set from all five sources above and cross-checks it against this file's key
 # set for SET EQUALITY. A var newly injected by any source without a matching
 # entry here (or a stale entry here for a var no longer injected) fails that
 # guard's drift assertion — so extending any injection source requires a
@@ -178,3 +181,12 @@ DF_VERIFY_ROLE
 # test_warm_lane_preflight.sh and test_warm_lane_audit.sh, --status-cmd in
 # test_warm_lane_sizing_lifecycle.sh).
 REIFY_LANE_LEAK_STATUS_CMD strip
+
+# --- a test-unit cache session, which verify hands the run_all.sh step (testunits.INFRA_HAND_OVER) ---
+# run_all.sh reads these, and scripts/run-test-unit.sh or the cache's client
+# removes them before a member starts, so a member that runs run_all.sh or
+# verify itself behaves as it does without a session.
+DF_VERIFY_UNITS strip
+DF_VERIFY_UNITS_SESSION strip
+DF_VERIFY_UNITS_ON strip
+REIFY_TEST_UNITS_POLICY strip

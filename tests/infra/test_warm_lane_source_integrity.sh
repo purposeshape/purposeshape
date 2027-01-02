@@ -52,10 +52,9 @@
 #   F — FAIL-OPEN / USAGE: a missing lane, a non-worktree lane, a lane whose
 #       index has been poisoned into unreadability (task #7106's own
 #       mechanism) and a malformed command line all exit 2 with actionable
-#       stderr and never report a deletion. A detector that hard-fails an
-#       agent session start is worse than one that says nothing -- and one
-#       that turns a broken index into a four-figure deletion count is worse
-#       than either.
+#       stderr and never report a deletion. A detector that hard-fails a
+#       lane acquire is worse than one that says nothing -- and one that turns
+#       a broken index into a four-figure deletion count is worse than either.
 #   G — NON-MUTATION: the lane's source tree is byte-identical (paths, modes,
 #       mtimes, sizes, contents) and its porcelain status unchanged across a
 #       run that DID find a real deletion -- the run most tempting to "fix".
@@ -67,15 +66,15 @@
 #       Pinned as a visible exit-2 wiring error, with the true root and the
 #       no-argument-from-a-subdirectory form as controls.
 #   I — DEFAULT-FORM RESOLUTION UNDER A POISONED VIEW: the no-argument form is
-#       the deployed one (a dark-factory agent-session-start invocation), and
-#       inheriting a foreign git view is exactly what happens there -- so it is
-#       pinned under the SAME poisoning Block C applies to --lane, which the
-#       suite otherwise exercised only under a clean environment. Blocks A and
-#       H therefore could not see that resolving the default lane through
-#       `git rev-parse --show-toplevel` handed the whole run to the foreign
-#       tree. Both measured flips are pinned, plus the clean-foreign case where
-#       git reports nothing at all and only the foreign-view notice separates
-#       "clean lane" from "lane never measured".
+#       the one run by hand from inside a lane, where a foreign git view is
+#       inherited from whatever shell it is run in -- so it is pinned under
+#       the SAME poisoning Block C applies to --lane, which the suite otherwise
+#       exercised only under a clean environment. Blocks A and H therefore
+#       could not see that resolving the default lane through `git rev-parse
+#       --show-toplevel` handed the whole run to the foreign tree. Both measured
+#       flips are pinned, plus the clean-foreign case where git reports nothing
+#       at all and only the foreign-view notice separates "clean lane" from
+#       "lane never measured".
 #   J — EACH POISONING VARIABLE ALONE: every other block sets GIT_DIR and
 #       GIT_WORK_TREE together, which is the one shape both identity arms see,
 #       so the suite could not show either arm was load-bearing. GIT_DIR alone
@@ -90,6 +89,11 @@
 #       parses it as the next entry and reads the rest of the lane off by one.
 #       Pinned on a source name whose second character is `D`, so the misparse
 #       produces a false exit-3 sentinel rather than harmless noise.
+#   L — --record: a sighting is appended to the store's main-gate log, naming
+#       the lane, its branch and HEAD, and each vanished path up to a cap.
+#       Nothing short of the exit-3 sentinel is recorded, the bare form never
+#       records, and a run whose record did not land in full, for want of the
+#       log's writer or of a working append, says so without losing the sentinel.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; classified
 # `pool` by its `# run-all-bucket:` line (hermetic: temp-dir git repos only,
@@ -208,10 +212,9 @@ run_detector_poisoned() {
 
 # ── run_detector_poisoned_in ──────────────────────────────────────────────────
 # run_detector_poisoned with the child's cwd set as well -- the combination
-# Block I needs, and the one the deployed invocation actually runs in: the
-# no-`--lane` default form, from inside a lane, with a foreign view inherited
-# from the environment. Same assignment placement, same reason, as
-# run_detector_poisoned.
+# Block I needs: the no-`--lane` default form, from inside a lane, with a
+# foreign view inherited from the environment. Same assignment placement, same
+# reason, as run_detector_poisoned.
 run_detector_poisoned_in() {
     local gitdir="$1" worktree="$2" dir="$3"; shift 3
     local rc=0
@@ -581,11 +584,11 @@ run_detector --lane
 assert "F10: --lane with no value is a usage error (exit 2)" test "$RC" -eq 2
 
 # F11-F15: `--lane ""`. This is NOT a restatement of F10: an explicitly-passed
-# EMPTY value is what an unset or empty shell variable expands to at the
-# deployed call site (dark-factory's session-start invocation passing a lane
-# path), and it used to fall through to the walk-up branch instead of being
-# refused -- classifying whatever repository the CALLER's cwd sat in and
-# stamping it `view=lane`, which positively asserts that lane was measured.
+# EMPTY value is what an unset or empty shell variable expands to in a caller
+# passing a lane variable, as seed-warm-lane.sh does, and it used to fall
+# through to the walk-up branch instead of being refused -- classifying
+# whatever repository the CALLER's cwd sat in and stamping it `view=lane`,
+# which positively asserts that lane was measured.
 # Measured pre-fix from a repo with a deleted tracked file: `deleted=1 ...
 # lane=other view=lane` exit 3, under the "do NOT restore" hint, naming a
 # directory nobody asked about. The cwd here is deliberately a DIFFERENT repo
@@ -668,8 +671,8 @@ assert "G3: nothing was staged" \
 # without these the "only filesystem writes are to a private mktemp dir" half of
 # A1 is asserted nowhere. It was measurably FALSE before the detector passed
 # --no-optional-locks: a plain `git status` rewrites .git/index and takes
-# .git/index.lock, which against the deployed target -- a LIVE lane, at agent
-# session start -- can collide with that agent's own `git add`/`git commit`.
+# .git/index.lock, which against a LIVE lane can collide with that agent's own
+# `git add`/`git commit`.
 #
 # The fixture must be stat-dirty or the pin is vacuous: git rewrites the index
 # only when it has stale cached stat data to refresh, so a freshly-committed
@@ -806,14 +809,14 @@ assert "H8: the rejected subdirectory is untouched — nothing was created in it
 echo ""
 echo "--- Block I: the no-argument form under a foreign git view ---"
 
-# The default form is the DEPLOYED one -- a dark-factory agent-session-start
-# invocation, where environment inheritance is exactly what happens -- yet
-# Blocks A and H exercised it only under a clean environment while Blocks C, D
-# and H poisoned only the `--lane` form. That gap hid a real defect, measured
-# on this host against the pre-fix script, which resolved the default lane with
-# `git rev-parse --show-toplevel`: rev-parse honours the inherited view, so
-# LANE became the FOREIGN worktree and the root guard, the on-disk re-stat and
-# the `lane=` field all described that tree instead.
+# The default form is the one run by hand from inside a lane, where the shell's
+# environment is inherited -- yet Blocks A and H exercised it only under a clean
+# environment while Blocks C, D and H poisoned only the `--lane` form. That gap
+# hid a real defect, measured on this host against the pre-fix script, which
+# resolved the default lane with `git rev-parse --show-toplevel`: rev-parse
+# honours the inherited view, so LANE became the FOREIGN worktree and the root
+# guard, the on-disk re-stat and the `lane=` field all described that tree
+# instead.
 #
 #   I1/I2 — a lane whose own tracked file really is gone must still be reported
 #     against THE LANE. Pre-fix this printed `lane=poison`: the right counts
@@ -882,8 +885,8 @@ assert "I3d: ...so the poisoned view is still OBSERVED, not scrubbed away" \
     _has 'phantom' "$ERR_OUT"
 
 # CLEAN FOREIGN VIEW: git has nothing to report, so the counts cannot carry the
-# signal. The run must still say whose tree it answered about, or a session
-# start under a poisoned environment reads as a clean bill of health.
+# signal. The run must still say whose tree it answered about, or a run
+# under a poisoned environment reads as a clean bill of health.
 run_detector_poisoned_in "$I_CLEAN/.git" "$I_CLEAN" "$I_LANE"
 assert "I4a: a clean foreign view yields a zero summary — against the LANE's name" \
     test "$OUT" = "$(_summary 0 0 "$I_LANE" foreign)"
@@ -1174,6 +1177,147 @@ assert "K8: ...and the source field never becomes a deletion of its own" \
     _lacks 'deleted: mesh.rs' "$ERR_OUT"
 assert "K9: ...so the lane's own evidence still raises the sentinel (exit 3)" \
     test "$RC" -eq 3
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block L — --record: THE DURABLE SIGHTING
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block L: --record ---"
+
+# _records <lane> — every record line in the lane's store log, without the
+# `main-gate <timestamp>: ` prefix main_gate_log puts on it. Empty when the
+# store has no log. The trailing `: ` matters: _mktmpd's own prefix carries
+# `source-integrity`, so a shorter token would match a lane path.
+_records() {
+    local log
+    log="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)/reify-main-gate.log"
+    [ -e "$log" ] || return 0
+    sed -n 's/^main-gate [^ ]*: \(source-integrity: .*\)$/\1/p' "$log"
+}
+
+L_LANE="$(cd "$(_mktmpd L)" && pwd -P)/lane"
+_mk_repo "$L_LANE" a.txt src/lib.rs 'with space.txt'
+rm "$L_LANE/src/lib.rs" "$L_LANE/with space.txt"
+
+run_detector --lane "$L_LANE"
+assert "L1a: CONTROL — the bare form still raises the sentinel (exit 3)" \
+    test "$RC" -eq 3
+assert "L1b: ...and records nothing: the record is opt-in" \
+    test -z "$(_records "$L_LANE")"
+
+run_detector --lane "$L_LANE" --record
+assert "L2a: --record leaves the sentinel alone (exit 3)" test "$RC" -eq 3
+assert "L2b: ...and stdout is the same one line the bare form prints" \
+    test "$OUT" = "$(_summary 2 0 "$L_LANE")"
+assert "L2c: the store log gains exactly one summary line, then one line per path" \
+    test "$(_records "$L_LANE")" = "\
+source-integrity: deleted=2 phantom=0 lane=$L_LANE branch=main head=$(git -C "$L_LANE" rev-parse HEAD)
+source-integrity: deleted: src/lib.rs lane=$L_LANE
+source-integrity: deleted: with space.txt lane=$L_LANE"
+assert "L2d: recording restores nothing (src/lib.rs)" test ! -e "$L_LANE/src/lib.rs"
+assert "L2e: ...nor the spaced path" test ! -e "$L_LANE/with space.txt"
+
+run_detector --lane "$A_LANE" --record
+assert "L3a: a clean lane with --record exits 0" test "$RC" -eq 0
+assert "L3b: ...and records nothing" test -z "$(_records "$A_LANE")"
+
+# The record shares the sentinel's predicate (A3), so nothing a foreign view
+# reports may reach a log as this lane's evidence -- not the lane's own store,
+# and not the store the inherited view names.
+run_detector_poisoned "$C_POISON/.git" "$C_POISON" --lane "$C_LANE" --record
+assert "L4a: a phantom-only run with --record exits 0" test "$RC" -eq 0
+assert "L4b: ...records nothing in the lane's store" test -z "$(_records "$C_LANE")"
+assert "L4c: ...and nothing in the foreign store" test -z "$(_records "$C_POISON")"
+
+# laneA is where Block J4 left it: src/kernel.rs is really gone, and laneB's
+# index adds two paths laneA never tracked.
+run_detector_index_only "$J_SIB_INDEX" --lane "$J_SHARED/laneA" --record
+assert "L5a: a sibling's index with --record exits 0" test "$RC" -eq 0
+assert "L5b: ...marked view=foreign" \
+    test "$OUT" = "$(_summary 3 0 "$J_SHARED/laneA" foreign)"
+assert "L5c: ...and records nothing in the store both lanes share" \
+    test -z "$(_records "$J_SHARED/laneA")"
+
+# A FREE lane is a linked worktree on a detached HEAD, so its record has no
+# branch to name and must land in the store's common dir, not the lane's gitdir.
+_git_q -C "$J_SHARED/laneA" checkout -q --detach
+L_FREE="$(cd "$J_SHARED/laneA" && pwd -P)"
+run_detector --lane "$J_SHARED/laneA" --record
+assert "L6a: a detached linked worktree still raises the sentinel (exit 3)" \
+    test "$RC" -eq 3
+assert "L6b: ...and records branch=detached in the SHARED store's log" \
+    test "$(_records "$J_SHARED/host")" = "\
+source-integrity: deleted=1 phantom=0 lane=$L_FREE branch=detached head=$(git -C "$L_FREE" rev-parse HEAD)
+source-integrity: deleted: src/kernel.rs lane=$L_FREE"
+
+L_UNBORN="$(cd "$(_mktmpd Lunborn)" && pwd -P)/lane"
+_git_q init -q -b main "$L_UNBORN"
+printf 'x\n' > "$L_UNBORN/only.txt"
+_git_q -C "$L_UNBORN" add only.txt
+rm "$L_UNBORN/only.txt"
+run_detector --lane "$L_UNBORN" --record
+assert "L7a: a lane with no commit yet still raises the sentinel (exit 3)" \
+    test "$RC" -eq 3
+assert "L7b: ...and records head=unborn" \
+    _has "branch=main head=unborn" "$(_records "$L_UNBORN")"
+
+# The detector copied away from hooks/ cannot reach the log's one writer. That
+# loses the record, never the sentinel, and the loss is said out loud.
+L_ALONE="$(_mktmpd Lalone)/scripts/warm-lane-source-integrity.sh"
+mkdir -p "$(dirname "$L_ALONE")"
+cp "$SCRIPT" "$L_ALONE"
+SCRIPT="$L_ALONE" run_detector --lane "$B_LANE" --record
+assert "L8a: an unreachable log writer does not cost the sentinel (exit 3)" \
+    test "$RC" -eq 3
+assert "L8b: ...or the stdout line" test "$OUT" = "$(_summary 1 0 "$B_LANE")"
+assert "L8c: ...stderr says the sighting was NOT recorded" _has 'NOT recorded' "$ERR_OUT"
+assert "L8d: ...and nothing was" test -z "$(_records "$B_LANE")"
+
+# The log's writer is silent about an append that fails, so the detector has to
+# say it. A file-size limit fails a write after a good open, as a full disk
+# does. Here it leaves room for the summary line alone, in a log that already
+# holds the identical sighting L2 recorded.
+L_LOG="$L_LANE/.git/reify-main-gate.log"
+L_BEFORE="$(_records "$L_LANE")"
+L_ROOM="$(sed -n 1p "$L_LOG" | wc -c)"
+printf '%*s\n' "$((8 * 1024 - L_ROOM - $(wc -c < "$L_LOG") - 1))" '' >> "$L_LOG"
+L_FULL="$(_mktmpd Lfull)/run-with-a-full-log.sh"
+cat > "$L_FULL" <<EOF
+trap '' XFSZ
+ulimit -f 8
+exec bash '$SCRIPT' "\$@"
+EOF
+SCRIPT="$L_FULL" run_detector --lane "$L_LANE" --record
+assert "L9a: FIXTURE — the summary line landed and the path lines did not" \
+    test "$(_records "$L_LANE")" = "$L_BEFORE
+$(sed -n 1p <<<"$L_BEFORE")"
+assert "L9b: a failed append does not cost the sentinel (exit 3)" test "$RC" -eq 3
+assert "L9c: ...or the stdout line" test "$OUT" = "$(_summary 2 0 "$L_LANE")"
+assert "L9d: ...and stderr says the sighting was NOT recorded" \
+    _has 'NOT recorded' "$ERR_OUT"
+
+L_BULK="$(cd "$(_mktmpd Lbulk)" && pwd -P)/lane"
+_mk_repo "$L_BULK" keep.txt bulk/{01..52}.rs
+rm "$L_BULK"/bulk/*.rs
+run_detector --lane "$L_BULK" --record
+L_RECORDS="$(_records "$L_BULK")"
+assert "L10a: a bulk loss is recorded as the summary, 50 paths and one closing line" \
+    test "$(wc -l <<<"$L_RECORDS")" -eq 52
+assert "L10b: ...the summary carries the full count" \
+    _has "source-integrity: deleted=52 phantom=0 lane=$L_BULK " "$(sed -n 1p <<<"$L_RECORDS")"
+assert "L10c: ...the closing line says how many paths were left out" \
+    test "$(sed -n '51,$p' <<<"$L_RECORDS")" = "\
+source-integrity: deleted: bulk/50.rs lane=$L_BULK
+source-integrity: deleted: ... and 2 more lane=$L_BULK"
+assert "L10d: ...stderr still names every path" _has 'deleted: bulk/52.rs' "$ERR_OUT"
+assert "L10e: ...and does not call the capped record a lost one" \
+    _lacks 'NOT recorded' "$ERR_OUT"
+
+_git_q -C "$L_BULK" checkout -q -- bulk/51.rs bulk/52.rs
+run_detector --lane "$L_BULK" --record
+assert "L11: a loss of exactly 50 files names them all, with no closing line" \
+    test "$(_records "$L_BULK" | sed 1,52d | tail -n +2)" = \
+    "$(printf "source-integrity: deleted: bulk/%s.rs lane=$L_BULK\n" {01..50})"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Label uniqueness

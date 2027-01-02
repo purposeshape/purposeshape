@@ -3,8 +3,8 @@ one home of all three.
 
 ``attribute(path)`` returns a ``PathFacts``: whether the path is a C4
 workspace global, the crates and the scope classes it seeds, the crates it
-unions into a closure's result (a manifest's crate-DAG gate, the language
-spec's readers), whether it is inert (documentation, configuration, or a JSON
+unions into a closure's result (a manifest's crate-DAG gate, a doc's compiled
+readers), whether it is inert (documentation, configuration, or a JSON
 record under plans/; the list is ``_INERT_GLOBS``), and which tree it lies in.
 The facts are independent; precedence between them belongs to each consumer.
 ``compile_closure`` is the cargo-accurate compile closure over
@@ -18,7 +18,7 @@ Consumers:
   - scripts/occt-scope-lib.sh — _reify_compile_closure (occt_touching_set and
     affected-crates-lib.sh's affected_crates_closure), via ``closure``;
   - scripts/reify_verify/scope.py — decide_scope's planner, imports
-    ``attribute``;
+    ``attribute`` and ``COMPILED_DOC_READERS``;
   - crates/reify-syntax/tests/common/tracked_corpus.rs — swept_ri_paths drops
     every tracked .ri this module marks ``inert``, so reify-syntax's repo-wide
     .ri sweeps follow an ``_INERT_GLOBS`` edit, via ``attribute``;
@@ -58,28 +58,44 @@ from dataclasses import dataclass
 from enum import StrEnum
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import TextIO
 
 DAG_GATE_CRATE = "reify-build-utils"
 
-# The language spec and its tombstones are inert prose AND compiled-test
-# inputs. Both seed the conformance crate, whose anchor index, coverage and
-# corpus tests read them. The spec also unions the two crates whose own tests
-# read it: tree-sitter-reify include_str!s it, and reify-syntax's keyword test
-# reads its §2.10. Unioned, not seeded: tree-sitter-reify is a C4 global and
-# reify-syntax sits under most of the workspace, so seeding either would drag
-# in their whole reverse closures. tests/infra/test_affected_crates_lib.sh's
-# SPEC-READERS-DRIFT derives the readers from the Rust sources. Rule:
-# docs/prds/verify-scope-contract.md §3, "Spec-coupled paths".
-SPEC_CONFORMANCE_CRATE = "reify-spec-conformance"
-SPEC_PATH = "docs/reify-language-spec.md"
-SPEC_TOMBSTONES_PATH = "docs/reify-language-spec.tombstones"
-# The one list of spec-coupled paths: seeded here, and read by verify's policy
-# arm in scripts/reify_verify/scope.py's _classify.
-SPEC_COUPLED_PATHS = (SPEC_PATH, SPEC_TOMBSTONES_PATH)
-_SPEC_UNIONED_CRATES: dict[str, frozenset[str]] = {
-    SPEC_PATH: frozenset({"tree-sitter-reify", "reify-syntax"}),
-}
+
+@dataclass(frozen=True)
+class DocReaders:
+    """The crates whose tests read one doc: seeds, whose dependents run too, and unioned crates, which
+    run alone."""
+
+    seeds: frozenset[str] = frozenset()
+    unioned: frozenset[str] = frozenset()
+
+
+# Every docs/ file a compiled test reads. A row makes an edit of the doc run
+# Rust (scripts/reify_verify/scope.py's _classify) and puts its readers in the
+# affected closure; the doc stays inert prose. Union a reader
+# whose own tests open the doc: the edit changes no crate, and a seed would pull
+# in everything that depends on the reader. Seed it only when its library reads
+# the doc, so that its dependents read it too. tests/infra/test_verify_docs_readers.py
+# derives the readers and holds this table to them, both ways. Rule:
+# docs/prds/verify-scope-contract.md §3, "Docs compiled tests read".
+COMPILED_DOC_READERS: Mapping[str, DocReaders] = MappingProxyType({
+    "docs/reify-language-spec.md": DocReaders(
+        seeds=frozenset({"reify-spec-conformance"}),
+        unioned=frozenset({"tree-sitter-reify", "reify-syntax"}),
+    ),
+    "docs/reify-language-spec.tombstones": DocReaders(seeds=frozenset({"reify-spec-conformance"})),
+    "docs/prds/v0_6/units-length-gate-completion.md": DocReaders(unioned=frozenset({"reify-cli"})),
+    "docs/prds/kernel-seam-contracts.md": DocReaders(unioned=frozenset({"reify-audit"})),
+    "docs/notes/old-evaluation-core-hold.toml": DocReaders(seeds=frozenset({"reify-audit"})),
+    "docs/prds/struct-ctor-field-type-conformance.capability-manifest.md": DocReaders(
+        unioned=frozenset({"reify-audit"})
+    ),
+    "docs/prds/struct-ctor-field-type-conformance.survey.md": DocReaders(unioned=frozenset({"reify-compiler"})),
+})
+_NO_DOC_READERS = DocReaders()
 
 
 class ScopeClass(StrEnum):
@@ -168,9 +184,7 @@ def _seed_crates(path: str) -> frozenset[str]:
         return frozenset({name}) if name else frozenset()
     if fnmatchcase(path, _GUI_CRATE_GLOB):
         return frozenset({_GUI_CRATE})
-    if path in SPEC_COUPLED_PATHS:
-        return frozenset({SPEC_CONFORMANCE_CRATE})
-    return frozenset()
+    return COMPILED_DOC_READERS.get(path, _NO_DOC_READERS).seeds
 
 
 def _seed_classes(path: str) -> frozenset[ScopeClass]:
@@ -180,11 +194,11 @@ def _seed_classes(path: str) -> frozenset[ScopeClass]:
 
 
 def _unioned_crates(path: str) -> frozenset[str]:
-    """A per-crate manifest contributes the crate-DAG gate's host crate, and the
-    language spec the crates whose tests read it."""
+    """A per-crate manifest contributes the crate-DAG gate's host crate, and a
+    doc compiled tests read its unioned readers."""
     if _matches_any(path, _CRATE_MANIFEST_GLOBS):
         return frozenset({DAG_GATE_CRATE})
-    return _SPEC_UNIONED_CRATES.get(path, frozenset())
+    return COMPILED_DOC_READERS.get(path, _NO_DOC_READERS).unioned
 
 
 def _tree(path: str) -> Tree:

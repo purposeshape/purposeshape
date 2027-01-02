@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
 
-use reify_core::{DefinitionName, DimensionVector, PathName};
+use reify_core::{DefinitionName, DimensionVector, InstancePath, PathName};
 use reify_eval_core::{Kind, Step};
 use reify_eval_source::{
     Argument, DefinitionList, HandedPath, Member, MemberKind, Unit, compile_entry,
@@ -28,6 +28,7 @@ use crate::step_map;
 use crate::table_site::TableSite;
 use crate::written_arguments::{WrittenArguments, WrittenFor};
 use crate::written_braces::WrittenBraces;
+use crate::{Host, HostAnswer, Settings};
 
 /// A definition with an unknown of its own, `t`, and subs that write
 /// `auto` for `len` in either form, a value for `len`, and a value for `t`.
@@ -238,6 +239,26 @@ pub(crate) fn written_problem(
 /// The problem of a root of `definition`, written in `source`.
 pub(crate) fn root_problem(source: &str, definition: &str) -> Problem {
     problem_in(&compiled(source), definition, None, None)
+}
+
+/// The relation the host answers with the problem at `path`, the root
+/// `root` of `source` loaded with no solve kind.
+pub(crate) fn relation_in(source: &str, root: &str, path: &str) -> ProblemRelation {
+    let definitions = compiled(source);
+    let mut host = Host::debugging();
+    let loaded = host.load(
+        &definitions,
+        &MemberKinds::built(),
+        &[in_entry(root)],
+        &Settings::default(),
+    );
+    let at: InstancePath = path
+        .parse()
+        .unwrap_or_else(|error| panic!("{path} is a path: {error}"));
+    match host.answer(&loaded, &at) {
+        Ok(HostAnswer::Problem(answer)) => answer.relation,
+        other => panic!("the host answers a problem at {path}: {other:?}"),
+    }
 }
 
 /// An `Asm` of M whole-number unknowns `n0`, `n1` and on, joined in a

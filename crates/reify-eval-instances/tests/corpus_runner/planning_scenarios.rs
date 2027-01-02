@@ -167,7 +167,7 @@ fn scenario_h2_solve() {
 }
 
 /// A root that writes an objective and no unknown.
-const OBJECTIVE_ONLY: &str = "structure def X { let w : Length = 3mm   minimize w }\n";
+const OBJECTIVE_ONLY: &str = "pub structure def X { let w : Length = 3mm   minimize w }\n";
 
 fn summary(answer: &HostAnswer) -> &SummaryAnswer {
     match answer {
@@ -220,15 +220,16 @@ fn the_summary_counts_the_planning_node_of_an_instance_writing_an_objective() {
 
 /// An objective under a guard.
 const OBJECTIVE_UNDER_GUARD: &str =
-    "structure def X { let w : Length = 3mm   where w > 1mm { minimize w } }\n";
+    "pub structure def X { let w : Length = 3mm   where w > 1mm { minimize w } }\n";
 
 /// An objective under a guard in a sub's braces.
-const BRACES_OBJECTIVE_UNDER_GUARD: &str = "structure def S { param w : Length = 2mm }\nstructure \
-                                            def B { sub s : S { where w > 1mm { minimize w } } }\n";
+const BRACES_OBJECTIVE_UNDER_GUARD: &str = "structure def S { param w : Length = 2mm }\n\
+                                            pub structure def B { sub s : S { where w > 1mm { \
+                                            minimize w } } }\n";
 
 /// An objective written plainly in a sub's braces.
 const BRACES_OBJECTIVE: &str =
-    "structure def S { param w : Length = 2mm }\nstructure def B { sub s : S { minimize w } }\n";
+    "structure def S { param w : Length = 2mm }\npub structure def B { sub s : S { minimize w } }\n";
 
 /// The summary reads the planning node of an instance that writes an
 /// objective (PRD 5.4) wherever the objective is written, so a failure of it

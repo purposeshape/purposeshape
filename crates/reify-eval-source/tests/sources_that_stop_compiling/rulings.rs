@@ -34,6 +34,8 @@ pub enum Ruling {
     PurposeApplication,
     FreeAutoOnValue,
     CostRobustnessTradeoff,
+    ObjectiveChoosesNothing,
+    ObjectiveReadsNoUnknown,
     ArgumentNamesAParameter,
 }
 
@@ -112,6 +114,14 @@ impl Ruling {
             Self::CostRobustnessTradeoff => {
                 "solve-on-the-core 5.7 and D14: `cost_robustness_tradeoff` is not accepted"
             }
+            Self::ObjectiveChoosesNothing => {
+                "solve-on-the-core 5.7 and D14 (ruled 2026-12-13 and 2026-12-15): an objective that \
+                 can choose nothing is a compile error naming the lines to write"
+            }
+            Self::ObjectiveReadsNoUnknown => {
+                "solve-on-the-core 5.7 and D14 (ruled 2026-12-15): an objective that reads no \
+                 unknown anywhere is a compile error, and nothing is inherited (2026-12-13)"
+            }
             Self::ArgumentNamesAParameter => {
                 "5.7, what a sub's braces may hold, row `name = expr` (#10871): an argument a sub \
                  writes, in its braces or its call form, names a parameter of its definition"
@@ -151,6 +161,8 @@ pub fn ruling(code: DiagnosticCode) -> Option<Ruling> {
         }
         C::FreeAutoOnValue => Ruling::FreeAutoOnValue,
         C::CostRobustnessTradeoffNotAccepted => Ruling::CostRobustnessTradeoff,
+        C::ObjectiveCanChooseNothing => Ruling::ObjectiveChoosesNothing,
+        C::ObjectiveInert => Ruling::ObjectiveReadsNoUnknown,
         C::SubArgumentNamesNoParameter => Ruling::ArgumentNamesAParameter,
         _ => return None,
     })

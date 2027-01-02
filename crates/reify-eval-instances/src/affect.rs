@@ -3,7 +3,7 @@
 //! directly"): the relation a problem carries for the arguments and braces
 //! its instance was actually given, built from the second output's relation
 //! of its definition for the paths the instance is handed
-//! (`reify_eval_source::AffectsByHanded`) without evaluating anything.
+//! (`reify_eval_source::ByHanded`) without evaluating anything.
 //!
 //! The relation is compositional. A problem names its own constraints and
 //! those of each instance one level below it; it names an instance below by
@@ -11,7 +11,8 @@
 //! or that it reaches the instance whole. A reader goes deeper through that
 //! instance's own problem, so a collection or a recursive definition stays
 //! finite. Places below the owner are named as every answer of a solve
-//! names them: a constraint by [`ConstraintName`], an unknown by
+//! names them: a constraint by [`ConstraintName`], and a forall block over a
+//! keyed collection by its verdict on each entry (#13237); an unknown by
 //! [`UnknownName`]; an instance below, which no such type names, by typed
 //! steps. A claim, an `auto` written by path (leaf ψ₄, #12087), is followed
 //! the same way, one level at a time: its writer's relation reaches the sub
@@ -47,11 +48,6 @@ pub struct ProblemRelation {
     pub inputs: Vec<InputAffects>,
     /// Each objective, in the problem's order.
     pub objectives: Vec<ObjectiveRelation>,
-    /// What can affect each term of an objective the instance writes in the
-    /// braces of an instance below: that instance's objective, which the
-    /// problem does not list, but whose term the inputs and unknowns it
-    /// names meet in (leaf ψ₄ #12087), and which so links its unknowns.
-    pub braces_terms: Vec<Affectors>,
     /// The groups its unknowns fall into, every guard and count taken as
     /// "present if" (specification 1, "Group"), ordered by their first
     /// unknown.
@@ -64,11 +60,10 @@ pub struct ProblemRelation {
     /// what can affect it: the definition table's places, then the
     /// constraints its braces write.
     pub places: Vec<PlaceRelation>,
-    /// Each instance one level below the problem's instance, by typed steps
-    /// as [`BelowReach::steps`] names it, in table order, whether or not
-    /// anything reaches it: below an instance reached whole, every one is
-    /// reached (leaf γ₂ #11837).
-    pub instances_below: Vec<Vec<PathStep>>,
+    /// Each instance one level below the problem's instance, in table order,
+    /// whether or not anything reaches it: below an instance reached whole,
+    /// every one is reached (leaf γ₂ #11837).
+    pub instances_below: Vec<InstanceBelow>,
     /// Each instance one level below, by the steps [`BelowReach::steps`]
     /// names it by, whose braces give a solve of its own something they read
     /// of the problem's instance, with what (#13156).
@@ -127,6 +122,25 @@ impl ProblemRelation {
     }
 }
 
+/// An instance one level below the problem's, and what the source says lies
+/// inside it (introduced by #13325), named as the relation names everything:
+/// what a walk that cannot enter the instance knows of it ([`crate::unread`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InstanceBelow {
+    /// By typed steps, as [`BelowReach::steps`] names it; a list collection,
+    /// by its own.
+    pub steps: Vec<PathStep>,
+    /// Whether it, or any element of it, may hold a constraint, at any depth.
+    pub may_hold_constraint: bool,
+    /// What an objective inside it, at any depth, reads directly.
+    pub objectives_read_directly_by: Affectors,
+    /// What can affect each term of an objective the problem's instance
+    /// writes in its braces: that instance's objective, which the problem does
+    /// not list, but whose term the inputs and unknowns it names meet in (leaf
+    /// ψ₄ #12087), and which so links its unknowns.
+    pub braces_terms: Vec<Affectors>,
+}
+
 /// A place where an undetermined verdict's cause can start (PRD 5.3, leaf
 /// γ₂ #11837), named below the problem's instance as the relation names
 /// everything.
@@ -139,7 +153,10 @@ pub enum Place {
     /// presence.
     Element(PathName),
     /// A constraint's own operation (a division by zero): the instance's
-    /// own `/constraint[k]`, or its braces' `/braces/constraint[k]`.
+    /// own `/constraint[k]`, or its braces' `/braces/constraint[k]`. Of a
+    /// forall block over a keyed collection, the operation of its verdict on
+    /// each entry, `/constraint[k]["a"]`, and the block itself, which is read
+    /// before its verdicts.
     Constraint(ConstraintName),
     /// An unknown with no name of its own, at its site.
     Auto(AutoSite),
@@ -187,6 +204,11 @@ pub struct InputAffects {
     pub input: Input,
     /// What it can affect, by any route.
     pub reach: Reach,
+    /// The verdicts of `reach` the tables themselves list it for, in its
+    /// order: for what the braces read of their writer, those of the braces
+    /// that read it, and none it reaches only through the answer of an unknown
+    /// of the instance that the braces tie to it (#13214).
+    pub(crate) listed_for: Vec<ConstraintName>,
     /// Each instance one level below it reaches directly, as
     /// [`UnknownAffects::directly`] says of an unknown.
     pub directly: Vec<BelowReach>,
@@ -216,15 +238,18 @@ pub enum Input {
     Writer(WriterRead),
 }
 
-/// What one unknown or input can affect: the constraints that count for it,
+/// What one unknown or input can affect: the verdicts that count for it,
 /// the instance's own and those one level below, and each instance below
 /// that it reaches.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Reach {
-    /// The constraints it can affect: the instance's own, then those
-    /// written in its braces, each ascending, then, for each instance below
-    /// it reaches through inputs, that instance's own and its braces'. Those
-    /// of an instance reached whole are not named: every one counts.
+    /// The verdicts it can affect: those of the instance's own constraints,
+    /// then of those written in its braces, each ascending, then, for each
+    /// instance below it reaches through inputs, of that instance's own and
+    /// its braces'. A forall block over a keyed collection is named by its
+    /// verdict on each entry it can affect; any other block by its own name,
+    /// for every verdict of it. Those of an instance reached whole are not
+    /// named: every one counts.
     pub constraints: Vec<ConstraintName>,
     /// Each instance one level below that it reaches, in table order.
     pub below: Vec<BelowReach>,
@@ -310,6 +335,13 @@ pub struct Affectors {
 }
 
 impl Affectors {
+    /// These and `others`, one that both name named twice.
+    pub(crate) fn joined(mut self, others: &Affectors) -> Self {
+        self.unknowns.extend(others.unknowns.iter().cloned());
+        self.inputs.extend(others.inputs.iter().cloned());
+        self
+    }
+
     /// Whether no unknown it names is among `unknowns`, so that nothing of
     /// that group can affect what it is the affectors of.
     pub(crate) fn names_none_of(&self, unknowns: &HashSet<&UnknownName>) -> bool {

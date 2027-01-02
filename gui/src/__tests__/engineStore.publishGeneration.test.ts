@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createRoot } from 'solid-js';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 import type { GuiState, ValueData, FeaDiagnosticInfo } from '../types';
 
 vi.mock('../bridge', async () => (await import('./engineStoreBridgeMockFactory')).engineStoreBridgeMock());
@@ -36,15 +37,15 @@ describe('engineStore publish-generation guard', () => {
     let feaDiagnosticsChanged: ((diags: FeaDiagnosticInfo[]) => void) | undefined;
     mockOnEvalGeneration.mockImplementation(async (cb) => {
       announce = cb;
-      return vi.fn();
+      return vi.fn<UnlistenFn>();
     });
     mockOnValueUpdate.mockImplementation(async (cb) => {
       valueUpdate = cb;
-      return vi.fn();
+      return vi.fn<UnlistenFn>();
     });
     mockOnFeaDiagnosticsChanged.mockImplementation(async (cb) => {
       feaDiagnosticsChanged = cb as (diags: FeaDiagnosticInfo[]) => void;
-      return vi.fn();
+      return vi.fn<UnlistenFn>();
     });
     const onEngineReinitialized = vi.fn();
     const store = createEngineStore({ onEngineReinitialized });

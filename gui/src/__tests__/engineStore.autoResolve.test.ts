@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createRoot } from 'solid-js';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 
 vi.mock('../bridge', async () => (await import('./engineStoreBridgeMockFactory')).engineStoreBridgeMock());
 
@@ -223,7 +224,7 @@ describe('engineStore autoResolve subscribeToEvents wiring', () => {
   it('(b) auto-resolve-start callback flips active=true and defers the clear', async () => {
     await createRoot(async (dispose) => {
       let startCb: (() => void) | undefined;
-      mockOnAutoResolveStart.mockImplementation(async (cb) => { startCb = cb; return vi.fn(); });
+      mockOnAutoResolveStart.mockImplementation(async (cb) => { startCb = cb; return vi.fn<UnlistenFn>(); });
 
       const store = createEngineStore();
       store.applyAutoResolveIteration(sampleIteration);
@@ -240,7 +241,7 @@ describe('engineStore autoResolve subscribeToEvents wiring', () => {
   it('(c) auto-resolve-iteration callback appends to iterations', async () => {
     await createRoot(async (dispose) => {
       let iterCb: ((iter: typeof sampleIteration) => void) | undefined;
-      mockOnAutoResolveIteration.mockImplementation(async (cb) => { iterCb = cb as typeof iterCb; return vi.fn(); });
+      mockOnAutoResolveIteration.mockImplementation(async (cb) => { iterCb = cb as typeof iterCb; return vi.fn<UnlistenFn>(); });
 
       const store = createEngineStore();
       await store.subscribeToEvents();
@@ -257,9 +258,9 @@ describe('engineStore autoResolve subscribeToEvents wiring', () => {
       let startCb: (() => void) | undefined;
       let iterCb: ((iter: typeof sampleIteration) => void) | undefined;
       let completeCb: (() => void) | undefined;
-      mockOnAutoResolveStart.mockImplementation(async (cb) => { startCb = cb; return vi.fn(); });
-      mockOnAutoResolveIteration.mockImplementation(async (cb) => { iterCb = cb as typeof iterCb; return vi.fn(); });
-      mockOnAutoResolveComplete.mockImplementation(async (cb) => { completeCb = cb; return vi.fn(); });
+      mockOnAutoResolveStart.mockImplementation(async (cb) => { startCb = cb; return vi.fn<UnlistenFn>(); });
+      mockOnAutoResolveIteration.mockImplementation(async (cb) => { iterCb = cb as typeof iterCb; return vi.fn<UnlistenFn>(); });
+      mockOnAutoResolveComplete.mockImplementation(async (cb) => { completeCb = cb; return vi.fn<UnlistenFn>(); });
 
       const store = createEngineStore();
       await store.subscribeToEvents();

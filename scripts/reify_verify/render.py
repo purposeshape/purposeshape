@@ -18,6 +18,7 @@ by DEFERRED_FAILURE_NOTE, the one exception to COMMANDS_MARKER's rule.
 
 import json
 
+from reify_verify import knobs
 from reify_verify.jsondata import record_data, to_data
 from reify_verify.plan import (
     CONFIRM_RECORDER,
@@ -38,6 +39,7 @@ from reify_verify.plan import (
     Exported,
     Guarded,
     HeadStamp,
+    InfraCheck,
     InfraLeafLoop,
     JobserverUnset,
     Launcher,
@@ -207,6 +209,8 @@ def render_command(command: Command) -> str:
             return (
                 f"if test -f {manifest} && [ ! -f {artifact} ]; then echo '{error}' >&2; false; fi 2>&1"
             )
+        case InfraCheck(script=script, wall=wall, runner=runner):
+            return f"{KILL_AFTER} {wall} {_unit_start(runner, script.path, wall, _script(script))}"
         case InfraLeafLoop():
             return _infra_leaf_loop(command)
         case NameTestPrograms():
@@ -449,12 +453,21 @@ def node_lane_command(start: NodeLaneStart) -> str:
     return LD_SCRUB + " && ".join(render_command(project) for project in start.projects)
 
 
+def _unit_start(runner: Script, unit: str, wall: str, command: str) -> str:
+    """`command`, started by the test-unit runner as the infra unit `unit`. The plan starts a script once, so this
+    is its first attempt; its limit is the wall the plan gives it."""
+    return (
+        f"{_launch(runner)} --class infra --unit {unit} --attempt 1 --limit {knobs.duration_secs(wall)} -- {command}"
+    )
+
+
 def _infra_leaf_loop(leaf: InfraLeafLoop) -> str:
     env = "".join(f"{name}={value} " for name, value in leaf.env)
     unset = "".join(f" -u {name}" for name in leaf.unset)
+    start = _unit_start(leaf.runner, '"$_vt"', leaf.wall, 'bash "$_vt"')
     return (
         f'( for _vt in {leaf.glob}; do [ -f "$_vt" ] || continue; '
-        f'{env}{KILL_AFTER} {leaf.wall} {leaf.scrub_prefix}{unset} bash "$_vt" {INFRA_MEMBER_EXIT_ARM}; done )'
+        f'{env}{KILL_AFTER} {leaf.wall} {leaf.scrub_prefix}{unset} {start} {INFRA_MEMBER_EXIT_ARM}; done )'
     )
 
 

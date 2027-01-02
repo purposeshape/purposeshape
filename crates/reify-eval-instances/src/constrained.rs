@@ -1,35 +1,46 @@
 //! Whether a member of an instance is constrained (decision D3; PRD 5.5,
-//! "As built (ρ, #10661)"): whether some present constraint written in the
-//! text of the instance's definition, or of a definition below it through
-//! the arguments that definition writes, can read the member.
+//! "As built (ρ, #10661)" and "As built (#13150)"): whether some present
+//! constraint written in the text of the instance's definition, or of a
+//! definition below it through the arguments that definition writes, by
+//! name or by path, can read the member.
 //!
 //! The kind is every instance's child `/constrained[name]`, one per name of
-//! its definition's own table, bound to that instance, the holder, and
-//! passed its table and definition. It reads the holder's member table,
-//! which is source, the holder's guard cells, the presence of the instances
-//! the holder writes and their braces guard cells, and the `constrained`
-//! nodes of those instances' parameters; nothing else. So a sub, a made
-//! instance and an opened value of one definition answer alike, and no
-//! cell holds a definition's name.
+//! its definition's own table, and `/constrained[leaf.t]`, one per path
+//! something is handed on by through the instance, bound to that instance,
+//! the holder, and passed its table and definition. It reads the holder's
+//! member table, which is source, the holder's guard cells, the presence of
+//! the instances the holder writes and their braces guard cells, and the
+//! `constrained` nodes of what those instances are given; nothing else. So a
+//! sub, a made instance and an opened value of one definition, handed the
+//! same by path, answer alike, and no cell holds a definition's name.
 //!
-//! What can read the member is the member table's reads
+//! A path is followed one instance at a time: an instance handed a path
+//! gives it on to the sub it passes through first, one hop shorter, as any
+//! argument is given, so each instance on the way counts its own
+//! constraints that read the value.
+//!
+//! What can read the subject is the member table's reads
 //! ([`reify_eval_source::TableReads`]), as the pass of reify-eval-source
 //! records them: a constraint's guards' reads included, and the subject of a
-//! `constrained` predicate no read. It is
-//! visited in this order, stopping at the first present constraint: the
-//! holder's own constraints; then, per instance the holder writes, the
+//! `constrained` predicate no read. The record is the one for the paths the
+//! holder is handed, in which an argument another holds in place of is not
+//! read.
+//!
+//! They are visited in this order, stopping at the first present
+//! constraint: the holder's own constraints; then, per instance the holder
+//! writes, once the guards of the declaration that writes it hold, the
 //! constraints written in its braces, once that instance is present, and
-//! the `constrained` node of each parameter whose argument can read the
-//! member, which counts that instance's definition's text alone. A
-//! constraint is present when every guard it is under holds; an absent
-//! instance has none present. A failed read blocks the node at once. A
-//! node below that refuses is such a read, since a read cannot tell a
-//! refusal from a failure, so it blocks the holder whatever a candidate
+//! the `constrained` node of each input it is given, a parameter or a path,
+//! that can read the subject, which counts that instance's definition's
+//! text alone. A constraint is present when every guard it is under holds;
+//! an absent instance has none present. A failed read blocks the node at
+//! once. A node below that refuses is such a read, since a read cannot tell
+//! a refusal from a failure, so it blocks the holder whatever a candidate
 //! after it answers, and which of the two the holder answers can turn on
 //! the order its subs are declared in; neither is a wrong value. A
 //! constraint written in an else branch or a match arm is present under
 //! its guard tests as any guarded one is. A unit of the holder's text that
-//! may make instances and can read the member is not built (#11501), and
+//! may make instances and can read the subject is not built (#11501), and
 //! is refused unless a present constraint answers first. Otherwise a
 //! constraint whose presence is undetermined leaves the node undefined, of
 //! that guard's class, and with none it is false.
@@ -39,15 +50,17 @@
 //! definition's table, which the node reads; the declarer's own node
 //! counts the first, and a purpose only checks.
 
-use reify_core::{DefinitionName, PathElement, PathName};
+use reify_core::{DefinitionName, PathElement};
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
-use reify_eval_source::{MemberTable, Readable, WrittenReads, written_with_braces};
+use reify_eval_source::{
+    HandedIn, MemberTable, ReadPlace, Readable, TableReads, WrittenReads, written_with_braces,
+};
 use reify_ir::Value;
 
 use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
 use crate::core_seam::{self, Answered};
-use crate::declarations::{DECLARER, DEFINITION, SUBJECT, TABLE};
+use crate::declarations::{DECLARER, DEFINITION, HANDED_IN, SUBJECT, TABLE};
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::guards::{self, GuardCell, Guarded};
 use crate::kind_ids;
@@ -60,7 +73,7 @@ pub(crate) struct ConstrainedKind;
 impl Kind for ConstrainedKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::CONSTRAINED;
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
         match constrained(cx).await {
@@ -82,78 +95,100 @@ impl Kind for ConstrainedKind {
 async fn constrained(cx: &Cx) -> Result<Produced<CellResult>, Produced<CellResult>> {
     let table = core_seam::need::<MemberTable, _>(cx, &Ref::binding(TABLE)).await?;
     let definition = core_seam::need::<DefinitionName, _>(cx, &Ref::binding(DEFINITION)).await?;
-    let subject = core_seam::need::<PathName, _>(cx, &Ref::binding(SUBJECT)).await?;
+    let subject = core_seam::need::<ReadPlace, _>(cx, &Ref::binding(SUBJECT)).await?;
+    let handed = core_seam::need::<HandedIn, _>(cx, &Ref::binding(HANDED_IN)).await?;
+    let reads = table.reads_by_handed().where_handed(&handed);
     let mut found = Found::default();
-    for counted in counted(&table, &definition, &subject) {
+    for counted in counted(&table, reads, &definition, &subject) {
         if found.visit(cx, counted).await? {
             return Ok(core_seam::value(boolean(true)));
         }
     }
-    if table.reads().making.cells.contains(subject.as_str()) {
+    if reads.making.reads(&subject) {
         found.refuse(InstanceFailure::NotBuilt(Unbuilt::ConstrainedThroughMake));
     }
     Ok(found.answer())
 }
 
-/// A constraint that can read the subject, present while each of its guard
-/// cells, outermost first, holds under its test.
-struct Constraint {
-    guards: Vec<GuardCell>,
-}
+/// The guard cells something is written under, outermost first: it is there
+/// while each holds under its test.
+type Guards = Vec<GuardCell>;
 
 /// What may make the subject constrained, in the order it is visited.
 enum Counted {
-    /// A constraint of the holder's definition's table.
-    Own(Constraint),
-    /// The constraints written in the braces of the instance at `at`, which
-    /// the holder writes.
-    Braces {
+    /// A constraint of the holder's definition's table that can read the
+    /// subject.
+    Own(Guards),
+    /// What the holder writes for the instance at `at` that can read the
+    /// subject.
+    Written {
+        /// Those of the declaration that writes it, among the holder's.
+        guards: Guards,
         at: Ref,
-        constraints: Vec<Constraint>,
+        /// The constraints written in its braces.
+        constraints: Vec<Guards>,
+        /// The `constrained` node of each of its inputs, a parameter or a
+        /// path handed into it, given something that can read the subject.
+        inputs: Vec<Ref>,
     },
-    /// The `constrained` node, at this ref, of a parameter of an instance
-    /// the holder writes, given an argument that can read the subject.
-    Below(Ref),
 }
 
 /// Everything in the holder's `table`, of `definition`, that may make its
-/// member `subject` constrained, in the order it is visited.
-fn counted(table: &MemberTable, definition: &DefinitionName, subject: &PathName) -> Vec<Counted> {
+/// `subject` constrained, in the order it is visited, by the record `reads`
+/// of what the table can read.
+fn counted(
+    table: &MemberTable,
+    reads: &TableReads,
+    definition: &DefinitionName,
+    subject: &ReadPlace,
+) -> Vec<Counted> {
     let holder = Ref::binding(DECLARER);
     let site = TableSite::Definition(definition);
-    let reads = &table.reads().constraints;
-    let mut counted: Vec<Counted> = reading(table, site, reads, &holder, subject)
+    let mut counted: Vec<Counted> = reading(table, site, &reads.constraints, &holder, subject)
         .into_iter()
         .map(Counted::Own)
         .collect();
-    for (written, braces) in written_with_braces(table) {
-        let at = instance_at(&holder, written);
-        if let Some(braces) = braces {
-            let site = TableSite::Braces { writer: definition };
-            let constraints = reading(braces, site, &written.braces_constraints, &at, subject);
-            if !constraints.is_empty() {
-                counted.push(Counted::Braces {
-                    at: at.clone(),
-                    constraints,
+    let mut written = written_with_braces(table, reads).into_iter().peekable();
+    each_member(
+        table,
+        site,
+        &Placement::default(),
+        &mut |member, placement| {
+            while let Some(written) = written.next_if(|next| std::ptr::eq(next.member, member)) {
+                let at = instance_at(&holder, written.reads);
+                let constraints = written.braces.map_or_else(Vec::new, |braces| {
+                    let site = TableSite::Braces { writer: definition };
+                    let reads = &written.reads.braces_constraints;
+                    reading(braces, site, reads, &at, subject)
                 });
+                let inputs: Vec<Ref> = written
+                    .reads
+                    .inputs
+                    .iter()
+                    .filter(|given| given.read.reads(subject))
+                    .map(|given| at.clone().step(step_map::constrained_at(&given.input)))
+                    .collect();
+                if !constraints.is_empty() || !inputs.is_empty() {
+                    counted.push(Counted::Written {
+                        guards: guards::below(&holder, &placement.under(site, member.guard)),
+                        at,
+                        constraints,
+                        inputs,
+                    });
+                }
             }
-        }
-        counted.extend(
-            written
-                .arguments
-                .iter()
-                .filter(|argument| argument.read.cells.contains(subject.as_str()))
-                .map(|argument| {
-                    Counted::Below(at.clone().step(step_map::constrained(&argument.parameter)))
-                }),
-        );
-    }
+        },
+    );
+    assert!(
+        written.next().is_none(),
+        "each instance the table writes is met at the member that writes it"
+    );
     counted
 }
 
 /// The constraints of `table`, written at `site` and declared by the
 /// instance at `base`, whose reads, in the table's numbering, `reads` gives,
-/// that can read `subject`, each under its guard tests.
+/// that can read `subject`, each as the guard cells it is under.
 ///
 /// # Panics
 ///
@@ -164,8 +199,8 @@ fn reading(
     site: TableSite<'_>,
     reads: &[Readable],
     base: &Ref,
-    subject: &PathName,
-) -> Vec<Constraint> {
+    subject: &ReadPlace,
+) -> Vec<Guards> {
     let mut k = 0;
     let mut found = Vec::new();
     each_member(
@@ -179,9 +214,8 @@ fn reading(
                     .get(k - 1)
                     .expect("each constraint's reads are recorded")
             });
-            if read.is_some_and(|read| read.cells.contains(subject.as_str())) {
-                let guards = guards::below(base, &placement.under(site, member.guard));
-                found.push(Constraint { guards });
+            if read.is_some_and(|read| read.reads(subject)) {
+                found.push(guards::below(base, &placement.under(site, member.guard)));
             }
         },
     );
@@ -206,8 +240,8 @@ struct Found {
 }
 
 impl Found {
-    /// Visits `counted`: whether it is a present constraint. `Err` where a
-    /// read failed.
+    /// Visits `counted`: whether a present constraint is found there. `Err`
+    /// where a read failed.
     ///
     /// # Panics
     ///
@@ -215,37 +249,57 @@ impl Found {
     /// other than a `Bool` cell: each is this crate's fault.
     async fn visit(&mut self, cx: &Cx, counted: Counted) -> Result<bool, Produced<CellResult>> {
         match counted {
-            Counted::Own(constraint) => self.constraint(cx, constraint).await,
-            Counted::Braces { at, constraints } => match guards::read(cx, &at).await {
-                Answered::NotACell => {
-                    for constraint in constraints {
-                        if self.constraint(cx, constraint).await? {
+            Counted::Own(guards) => self.holds(cx, guards).await,
+            Counted::Written {
+                guards,
+                at,
+                constraints,
+                inputs,
+            } => {
+                if !self.holds(cx, guards).await? {
+                    return Ok(false);
+                }
+                if !constraints.is_empty() && self.present(cx, at).await? {
+                    for guards in constraints {
+                        if self.holds(cx, guards).await? {
                             return Ok(true);
                         }
                     }
-                    Ok(false)
                 }
-                Answered::Absent => Ok(false),
-                Answered::PresenceUndetermined(class) => Ok(self.undetermined(at, class)),
-                Answered::Failed => Err(core_seam::blocked_by(at)),
-                other => panic!("the instance at {at:?} is no cell, but it answered {other:?}"),
-            },
-            Counted::Below(at) => match node_answer(&guards::read(cx, &at).await) {
-                NodeAnswer::Known(holds) => Ok(holds),
-                NodeAnswer::Undetermined(class) => Ok(self.undetermined(at, class)),
-                NodeAnswer::Failed => Err(core_seam::blocked_by(at)),
-            },
+                for at in inputs {
+                    if self.constrained_below(cx, at).await? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
         }
     }
 
-    /// Visits `constraint`: whether it is present. `Err` where a guard
+    /// Whether the instance at `at` is present. `Err` where it failed.
+    async fn present(&mut self, cx: &Cx, at: Ref) -> Result<bool, Produced<CellResult>> {
+        match guards::read(cx, &at).await {
+            Answered::NotACell => Ok(true),
+            Answered::Absent => Ok(false),
+            Answered::PresenceUndetermined(class) => Ok(self.undetermined(at, class)),
+            Answered::Failed => Err(core_seam::blocked_by(at)),
+            other => panic!("the instance at {at:?} is no cell, but it answered {other:?}"),
+        }
+    }
+
+    /// What the `constrained` node at `at` answers. `Err` where it failed.
+    async fn constrained_below(&mut self, cx: &Cx, at: Ref) -> Result<bool, Produced<CellResult>> {
+        match node_answer(&guards::read(cx, &at).await) {
+            NodeAnswer::Known(holds) => Ok(holds),
+            NodeAnswer::Undetermined(class) => Ok(self.undetermined(at, class)),
+            NodeAnswer::Failed => Err(core_seam::blocked_by(at)),
+        }
+    }
+
+    /// Whether what is written under `guards` is there. `Err` where a guard
     /// failed.
-    async fn constraint(
-        &mut self,
-        cx: &Cx,
-        constraint: Constraint,
-    ) -> Result<bool, Produced<CellResult>> {
-        match guards::read_list(cx, constraint.guards).await {
+    async fn holds(&mut self, cx: &Cx, guards: Guards) -> Result<bool, Produced<CellResult>> {
+        match guards::read_list(cx, guards).await {
             Guarded::Holds => Ok(true),
             Guarded::DoesNotHold => Ok(false),
             Guarded::Undetermined { at, class } => Ok(self.undetermined(at, class)),

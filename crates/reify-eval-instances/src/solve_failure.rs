@@ -9,26 +9,83 @@
 //! the corpus's own text.
 
 use reify_core::PathStep;
-use reify_eval_core::{Failure, Hash128};
+use reify_eval_core::{Failure, Hash128, Step};
 
+use crate::constraint_name::{Located, PlaceName, typed};
 use crate::content::content_of;
+use crate::step_map::{self, WriterOf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SolveFailure {
-    /// Something the solve must read failed: by its typed steps below the
-    /// solve's instance (decision D10). `constraints` names, by their typed
-    /// steps below the same instance, the counting constraints whose failure
-    /// blocked the solve there, in the order first read; none where no
-    /// constraint's did (a given argument or a guard read before the
-    /// first trial, or a structure read). A reader of the unknown that the
+    /// Something the solve must read failed: `by` names what (decision
+    /// D10). `constraints` names, by their typed steps below the solve's
+    /// instance, the counting constraints whose failure blocked the solve
+    /// there, in the order first read; where what failed is a read of the
+    /// writer made before the first trial, the constraints of the braces
+    /// that read it, in the relation's order (#13245). None where no
+    /// constraint's did (a given argument, a value handed on by path or a
+    /// guard read before the first trial, what only an objective reads of
+    /// the writer, or a structure read). A reader of the unknown that the
     /// solve names here is blocked where the solve is, at `by`; every other
     /// reader is blocked by the unknown (leaf η #11843, esc-11843-1).
     Blocked {
-        by: Vec<PathStep>,
+        by: BlockedAt,
         constraints: Vec<Vec<PathStep>>,
     },
     /// A kind of problem not built yet.
     NotBuiltYet { kind: UnbuiltSolve },
+}
+
+/// What blocks a solve: the typed steps of what failed, and the instance
+/// they are below.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum BlockedAt {
+    /// Below the solve's own instance.
+    Below(Vec<PathStep>),
+    /// Below the instance that wrote the solve's: what the solve's braces
+    /// read through `self` (#13245).
+    AtWriter(Vec<PathStep>),
+}
+
+impl BlockedAt {
+    /// What blocks a solve whose failure, followed from its instance,
+    /// starts at `place`: at the writer where the place is outside the
+    /// instance; below it where it is, or where what the node at `place`
+    /// read could not be located, which names that node.
+    // G-allow: reify-eval-solve's acceptance names by it what blocks a solve under a trial
+    pub fn of(place: &PlaceName) -> BlockedAt {
+        match place.located() {
+            Located::Below | Located::Unresolved => BlockedAt::Below(place.typed()),
+            Located::Outside => BlockedAt::AtWriter(place.typed()),
+        }
+    }
+
+    /// Its typed steps, below the instance its kind says.
+    // G-allow: the solve crate's and the corpus runner's readers of a blocked answer
+    pub fn steps(&self) -> &[PathStep] {
+        match self {
+            BlockedAt::Below(steps) | BlockedAt::AtWriter(steps) => steps,
+        }
+    }
+
+    /// The same place as the solve of an instance above names it, where the
+    /// solve it blocks is that of `instance`, by its steps below that outer
+    /// instance, the owner. What is at the writer of `instance` is below the
+    /// owner, where that writer is; at the owner's own writer where
+    /// `instance` is the owner. An instance with no writer, made or opened,
+    /// has no braces to read one, so none is known to be named so; it is
+    /// named itself, never dropped, as a place that cannot be located is.
+    fn below(self, instance: &[Step]) -> BlockedAt {
+        let prefixed = |to: &[Step], steps| joined(&typed(to), steps);
+        match self {
+            BlockedAt::Below(steps) => BlockedAt::Below(prefixed(instance, steps)),
+            BlockedAt::AtWriter(steps) => match step_map::writer_of(instance) {
+                WriterOf::Below(writer) => BlockedAt::Below(prefixed(writer, steps)),
+                WriterOf::Outside => BlockedAt::AtWriter(steps),
+                WriterOf::NoOne => BlockedAt::Below(typed(instance)),
+            },
+        }
+    }
 }
 
 /// A kind of problem a solve answers "not built yet" for.
@@ -85,20 +142,27 @@ impl SolveFailure {
     }
 
     /// The failure as the solve of an instance above would name it, where
-    /// `instance` is the typed steps, below that outer instance, of the
-    /// instance whose solve answered it: a `Blocked`'s steps, `by` and each
-    /// constraint's, prefixed by `instance`, since they are below the
-    /// solving instance; every other failure unchanged. The one home of the
+    /// `instance` is the steps, below that outer instance, of the instance
+    /// whose solve answered it: each constraint a `Blocked` names prefixed by
+    /// `instance`, since it is below the solving instance, and `by` named
+    /// from the outer instance whichever instance its steps are below
+    /// ([`BlockedAt`]); every other failure unchanged. The one home of the
     /// rule, for the trial walk ([`crate::trial_walk`]), which alone knows
     /// the solving instance where it reads an inner solve's own failure
-    /// (C4), and the host's `blocked_by`.
-    pub(crate) fn below(self, instance: &[PathStep]) -> SolveFailure {
-        let prefixed = |steps: Vec<PathStep>| instance.iter().cloned().chain(steps).collect();
+    /// (C4), the follower of a failure (`cause_follow`) and the host's
+    /// `blocked_by`.
+    pub(crate) fn below(self, instance: &[Step]) -> SolveFailure {
         match self {
-            SolveFailure::Blocked { by, constraints } => SolveFailure::Blocked {
-                by: prefixed(by),
-                constraints: constraints.into_iter().map(prefixed).collect(),
-            },
+            SolveFailure::Blocked { by, constraints } => {
+                let solving = typed(instance);
+                SolveFailure::Blocked {
+                    by: by.below(instance),
+                    constraints: constraints
+                        .into_iter()
+                        .map(|constraint| joined(&solving, constraint))
+                        .collect(),
+                }
+            }
             not_built @ SolveFailure::NotBuiltYet { .. } => not_built,
         }
     }
@@ -122,6 +186,11 @@ impl SolveFailure {
     pub fn is_solves_own(failure: &Failure) -> bool {
         Self::own_of(failure).is_some()
     }
+}
+
+/// `steps` below the instance at `to`, both typed.
+fn joined(to: &[PathStep], steps: Vec<PathStep>) -> Vec<PathStep> {
+    to.iter().cloned().chain(steps).collect()
 }
 
 /// A solve's own failure ([`SolveFailure::own_of`]): the core's cycle,
@@ -180,12 +249,15 @@ impl UnbuiltSolve {
 
 #[cfg(test)]
 mod tests {
-    use reify_core::{PathName, PathStep};
+    use reify_core::{CallChain, PathElement, PathKey, PathName, PathStep};
     use reify_eval_core::{Description, Failure, Hash128, KindId, Ref};
     use reify_eval_source::MemberKind;
 
-    use super::{SolveFailure, UnbuiltSolve};
+    use super::{BlockedAt, SolveFailure, UnbuiltSolve};
+    use crate::constraint_name::{Located, PlaceName};
     use crate::failure::InstanceFailure;
+    use crate::step_map;
+    use crate::test_support::member_step;
 
     #[test]
     fn a_solve_not_built_yet_names_the_task_of_its_kind() {
@@ -246,9 +318,7 @@ mod tests {
     #[test]
     fn a_blocked_solve_has_its_code_and_no_task() {
         let blocked = SolveFailure::Blocked {
-            by: vec![PathStep::Member(
-                PathName::new("load").expect("a test name is a name"),
-            )],
+            by: BlockedAt::Below(vec![name("load")]),
             constraints: Vec::new(),
         };
         assert_eq!(blocked.code(), "blocked");
@@ -259,11 +329,15 @@ mod tests {
     fn a_failure_s_content_covers_its_kind_and_what_blocks_it() {
         let not_built = |kind| SolveFailure::NotBuiltYet { kind };
         let blocked = |k| SolveFailure::Blocked {
-            by: vec![PathStep::Constraint(k)],
+            by: BlockedAt::Below(vec![PathStep::Constraint(k)]),
+            constraints: Vec::new(),
+        };
+        let at_writer = SolveFailure::Blocked {
+            by: BlockedAt::AtWriter(vec![PathStep::Constraint(0)]),
             constraints: Vec::new(),
         };
         let named = |k| SolveFailure::Blocked {
-            by: vec![PathStep::Constraint(0)],
+            by: BlockedAt::Below(vec![PathStep::Constraint(0)]),
             constraints: vec![vec![PathStep::Constraint(k)]],
         };
         let failures = [
@@ -273,6 +347,7 @@ mod tests {
             not_built(UnbuiltSolve::PresenceAffectedInGroup),
             blocked(0),
             blocked(1),
+            at_writer,
             named(1),
             named(2),
         ];
@@ -298,13 +373,13 @@ mod tests {
     #[test]
     fn a_blocked_failure_below_an_instance_is_prefixed_by_its_steps() {
         let blocked = SolveFailure::Blocked {
-            by: vec![name("blank")],
+            by: BlockedAt::Below(vec![name("blank")]),
             constraints: vec![vec![PathStep::Constraint(2)], vec![PathStep::Constraint(0)]],
         };
         assert_eq!(
-            blocked.below(&[name("a"), name("b")]),
+            blocked.below(&[member_step("a"), member_step("b")]),
             SolveFailure::Blocked {
-                by: vec![name("a"), name("b"), name("blank")],
+                by: BlockedAt::Below(vec![name("a"), name("b"), name("blank")]),
                 constraints: vec![
                     vec![name("a"), name("b"), PathStep::Constraint(2)],
                     vec![name("a"), name("b"), PathStep::Constraint(0)],
@@ -313,12 +388,77 @@ mod tests {
         );
     }
 
+    /// A failure that starts outside the solve's instance blocks it at its
+    /// writer; one that starts below it, or at a node below it a read of
+    /// which could not be located, blocks it there.
+    #[test]
+    fn what_blocks_a_solve_is_at_the_writer_where_the_failure_starts_outside_it() {
+        let at = |located| {
+            let steps = vec![member_step("bad"), member_step("w")];
+            BlockedAt::of(&PlaceName::new(steps, located))
+        };
+        let typed = || vec![name("bad"), name("w")];
+        assert_eq!(at(Located::Below), BlockedAt::Below(typed()));
+        assert_eq!(at(Located::Unresolved), BlockedAt::Below(typed()));
+        assert_eq!(at(Located::Outside), BlockedAt::AtWriter(typed()));
+    }
+
+    /// An inner solve blocked at what its braces read of their writer,
+    /// re-answered by an outer solve, names that place below the instance
+    /// that wrote the inner one: a sub's declarer, a keyed entry's
+    /// collection's declarer. The owner's own writer is outside it, so the
+    /// owner's own failure keeps naming it there. An instance a node made
+    /// was written by none, and is named itself. The constraints, of the
+    /// braces, are below the solving instance in each.
+    #[test]
+    fn a_failure_blocked_at_the_writer_is_named_below_the_instance_that_wrote_the_inner_one() {
+        let braces = |k| vec![PathStep::Braces, PathStep::Constraint(k)];
+        let bad = || vec![name("bad"), name("w")];
+        let blocked = SolveFailure::Blocked {
+            by: BlockedAt::AtWriter(bad()),
+            constraints: vec![braces(1)],
+        };
+        let element = PathElement::Key(PathKey::new("a"));
+        let chain = CallChain::new(vec![0]).expect("a chain of one site");
+        for (instance, by, solving) in [
+            (
+                vec![member_step("m"), member_step("other")],
+                BlockedAt::Below([vec![name("m")], bad()].concat()),
+                vec![name("m"), name("other")],
+            ),
+            (
+                vec![
+                    member_step("m"),
+                    member_step("xs"),
+                    step_map::element(&element),
+                ],
+                BlockedAt::Below([vec![name("m")], bad()].concat()),
+                vec![name("m"), name("xs"), PathStep::Element(element.clone())],
+            ),
+            (vec![], BlockedAt::AtWriter(bad()), vec![]),
+            (
+                vec![member_step("d"), step_map::made(&chain)],
+                BlockedAt::Below(vec![name("d"), PathStep::Made(chain.clone())]),
+                vec![name("d"), PathStep::Made(chain.clone())],
+            ),
+        ] {
+            assert_eq!(
+                blocked.clone().below(&instance),
+                SolveFailure::Blocked {
+                    by,
+                    constraints: vec![[solving, braces(1)].concat()],
+                },
+                "{instance:?}"
+            );
+        }
+    }
+
     /// The constraints a `Blocked` names are part of what it is: two that
     /// differ only in them, or in their order, are different failures.
     #[test]
     fn a_blocked_failure_s_content_covers_the_constraints_it_names() {
         let blocked = |constraints: Vec<Vec<PathStep>>| SolveFailure::Blocked {
-            by: vec![name("blank")],
+            by: BlockedAt::Below(vec![name("blank")]),
             constraints,
         };
         let c = |k| vec![PathStep::Constraint(k)];
@@ -344,7 +484,7 @@ mod tests {
         let not_built = SolveFailure::NotBuiltYet {
             kind: UnbuiltSolve::RealSearch,
         };
-        assert_eq!(not_built.clone().below(&[name("a")]), not_built);
+        assert_eq!(not_built.clone().below(&[member_step("a")]), not_built);
     }
 
     /// Below no steps, the outer instance is the solving one: nothing
@@ -352,7 +492,7 @@ mod tests {
     #[test]
     fn a_failure_below_no_steps_is_unchanged() {
         let blocked = SolveFailure::Blocked {
-            by: vec![name("blank")],
+            by: BlockedAt::Below(vec![name("blank")]),
             constraints: vec![vec![PathStep::Constraint(2)]],
         };
         assert_eq!(blocked.clone().below(&[]), blocked);

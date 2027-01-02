@@ -25,6 +25,7 @@ use std::ops::ControlFlow;
 
 use faer::sparse::{SparseRowMat, Triplet};
 
+use reify_compute_contract::PointTargetKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector};
 use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{
@@ -62,7 +63,6 @@ use crate::compute_targets::modal_result::{
     ModalResultParts, ModeParts, build_modal_result, decode_modal_result_modes, placeholder_part,
 };
 use crate::compute_targets::node_patch::{self, PointTarget, nearest_node};
-use crate::compute_targets::point_support;
 use crate::compute_targets::result_topology::carried_topology_from_result;
 use crate::compute_targets::shift_diagnostics::{
     shift_at_eigenvalue_error, shift_skipped_modes_warning,
@@ -75,6 +75,7 @@ use crate::compute_targets::stdlib_inputs::{
     structure_fields, support_structure_name, with_honored_set_warnings,
 };
 use crate::compute_targets::synthetic_grid::{SyntheticSolve, synthetic_grid};
+use crate::compute_targets::{point_diagnostics, point_support};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail};
 
 // ---------------------------------------------------------------------------
@@ -1580,7 +1581,13 @@ fn solve_checked_modal_analysis(
     // C5): an under-restrained model keeps W_ModalRigidBodyMode.
     if !points.is_empty() {
         let h_max = node_patch::max_tet_edge_length(&mesh.nodes, &mesh.tets);
-        let off_body = point_support::off_body_errors(&points, modal_mesh.nodes(), h_max);
+        let off_body = point_diagnostics::off_body_errors(
+            points
+                .iter()
+                .map(|target| (PointTargetKind::Support, target)),
+            modal_mesh.nodes(),
+            h_max,
+        );
         if !off_body.is_empty() {
             let mut diagnostics = grid_diagnostics;
             diagnostics.extend(off_body);

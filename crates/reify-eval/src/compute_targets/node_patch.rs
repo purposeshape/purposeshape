@@ -1,10 +1,12 @@
 //! The resolution of a coordinate to the mesh nodes a coordinate-addressed
-//! target acts on (coordinate-target-fea C2), kind-agnostic: it names no
-//! stdlib kind, decodes no `Value` and builds no `Diagnostic`, so every
-//! coordinate kind and both the static and modal solve paths share one rule.
+//! target acts on (coordinate-target-fea C2) and to the share of its
+//! resultant each of them carries (C3), kind-agnostic: it names no stdlib
+//! kind, decodes no `Value` and builds no `Diagnostic`, so every coordinate
+//! kind and both the static and modal solve paths share one rule.
 //! Semantics and limits: docs/notes/fea-point-supports.md.
 
 use reify_core::SourceSpan;
+use reify_solver_elastic::tet_volume_p1;
 
 /// One decoded coordinate target (coordinate-target-fea C2): the SI point
 /// `at`, the SI patch `radius` (finite, non-negative), and the
@@ -45,6 +47,50 @@ pub(crate) fn patch_nodes(target: &PointTarget, coords: &[[f64; 3]]) -> Vec<usiz
     } else {
         patch
     }
+}
+
+/// The share of a resultant each node of `patch` carries, as `(node, weight)`
+/// in the patch's order, the weights summing to 1 (coordinate-target-fea C3).
+///
+/// A node's volume is the sum, over the tets containing it, of the tet's
+/// volume divided by its node count `N` (4, or 10 with midside nodes), and
+/// its weight is that volume over the patch's total. A resultant spread so is
+/// the one of a uniform body force over the patch, whatever the grading of
+/// the mesh (D9). The volume is the corner tet's, so the curvature of a
+/// tet10's edges is not seen.
+///
+/// # Panics
+///
+/// When a patch of two or more nodes has no positive, finite volume. Every
+/// node of a mesh that reaches a solve belongs to a non-degenerate tet, so
+/// that is a broken mesh, not a user's mistake.
+pub(crate) fn patch_weights<const N: usize>(
+    coords: &[[f64; 3]],
+    elements: &[[usize; N]],
+    patch: &[usize],
+) -> Vec<(usize, f64)> {
+    const { assert!(N == 4 || N == 10, "a tet has 4 or 10 nodes") };
+    if let [node] = patch {
+        return vec![(*node, 1.0)];
+    }
+    let mut volumes = vec![0.0; coords.len()];
+    for element in elements {
+        let corners = std::array::from_fn(|k| coords[element[k]]);
+        let share = tet_volume_p1(&corners) / N as f64;
+        for &node in element {
+            volumes[node] += share;
+        }
+    }
+    let total: f64 = patch.iter().map(|&node| volumes[node]).sum();
+    assert!(
+        total.is_finite() && total > 0.0,
+        "the patch {patch:?} has nodal volume {total}: each of its nodes must belong to a \
+         non-degenerate tet"
+    );
+    patch
+        .iter()
+        .map(|&node| (node, volumes[node] / total))
+        .collect()
 }
 
 /// The longest edge over the corner connectivity of `tets`.
@@ -190,6 +236,7 @@ mod tests {
     use super::test_mesh::freudenthal_row;
     use super::{
         OffBody, PointTarget, check_on_body, max_tet_edge_length, nearest_node, patch_nodes,
+        patch_weights,
     };
 
     fn target(at: [f64; 3], radius: f64) -> PointTarget {
@@ -271,6 +318,107 @@ mod tests {
         assert_eq!(
             patch_nodes(&target([0.75, 0.25, 0.0], 0.4), &UNIT_TET10),
             vec![1, 4, 7]
+        );
+    }
+
+    // ── patch_weights (coordinate-target-fea C3) ────────────────────────────
+
+    fn assert_weights(got: &[(usize, f64)], expected: &[(usize, f64)]) {
+        assert_eq!(got.len(), expected.len(), "{got:?}");
+        for (&(node, weight), &(expected_node, expected_weight)) in got.iter().zip(expected) {
+            assert_eq!(node, expected_node, "the patch's own order: {got:?}");
+            assert!(
+                (weight - expected_weight).abs() < 1e-12,
+                "node {node}: weight {weight}, expected {expected_weight}"
+            );
+        }
+        let total: f64 = got.iter().map(|(_, weight)| weight).sum();
+        assert!((total - 1.0).abs() < 1e-12, "the weights sum to {total}");
+    }
+
+    /// The unit cube's 6 equal tets: the c0/c6 diagonal's nodes 0 and 7 touch
+    /// all 6, every other node touches 2.
+    #[test]
+    fn a_patch_node_weighs_its_share_of_the_patch_s_nodal_volume() {
+        let (cube, tets) = freudenthal_row(1);
+        let all: Vec<usize> = (0..8).collect();
+        let expected: Vec<(usize, f64)> = all
+            .iter()
+            .map(|&n| (n, if n == 0 || n == 7 { 0.25 } else { 1.0 / 12.0 }))
+            .collect();
+        assert_weights(&patch_weights(&cube, &tets, &all), &expected);
+        assert_weights(
+            &patch_weights(&cube, &tets, &[0, 1]),
+            &[(0, 0.75), (1, 0.25)],
+        );
+        assert_weights(
+            &patch_weights(&cube, &tets, &[1, 0]),
+            &[(1, 0.25), (0, 0.75)],
+        );
+    }
+
+    #[test]
+    fn a_single_node_patch_carries_everything_exactly() {
+        let (cube, tets) = freudenthal_row(1);
+        for node in 0..8 {
+            assert_eq!(patch_weights(&cube, &tets, &[node]), vec![(node, 1.0)]);
+        }
+    }
+
+    /// Two tets on the face 0-1-2, apex 3 one unit above it and apex 4 three
+    /// below: V2 is 3 × V1. A weight is a volume share, never an element count.
+    const UNEQUAL_TETS: ([[f64; 3]; 5], [[usize; 4]; 2]) = (
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -3.0],
+        ],
+        [[0, 1, 2, 3], [0, 2, 1, 4]],
+    );
+
+    #[test]
+    fn a_shared_node_accumulates_the_volume_of_every_element_holding_it() {
+        let (coords, tets) = UNEQUAL_TETS;
+        // Node 0 holds (V1 + V2)/4 and node 3 holds V1/4: 4 to 1.
+        assert_weights(
+            &patch_weights(&coords, &tets, &[0, 3]),
+            &[(0, 0.8), (3, 0.2)],
+        );
+        // Nodes 3 and 4 hold V1/4 and V2/4: 1 to 3.
+        assert_weights(
+            &patch_weights(&coords, &tets, &[3, 4]),
+            &[(3, 0.25), (4, 0.75)],
+        );
+    }
+
+    /// A tet10 gives each of its 10 nodes an equal share, corner and midside
+    /// alike, and a midside node accumulates over the elements that hold it.
+    #[test]
+    fn a_tet10_s_midside_nodes_carry_a_share_like_its_corners() {
+        use reify_solver_elastic::assembly::test_support::promote_tets_to_p2;
+        let (coords, tets) = UNEQUAL_TETS;
+        let (lone_nodes, lone) = promote_tets_to_p2(&coords[..4], &tets[..1]);
+        let all: Vec<usize> = (0..10).collect();
+        assert_weights(
+            &patch_weights(&lone_nodes, &lone, &all),
+            &all.iter().map(|&n| (n, 0.1)).collect::<Vec<_>>(),
+        );
+
+        let (nodes, pair) = promote_tets_to_p2(&coords, &tets);
+        let midside = |a: usize, b: usize| {
+            nearest_node(
+                &nodes,
+                std::array::from_fn(|k| 0.5 * (coords[a][k] + coords[b][k])),
+            )
+        };
+        // The 0-1 midpoint is in both elements, the 0-3 midpoint in the
+        // first alone: (V1 + V2)/10 to V1/10.
+        let (shared, private) = (midside(0, 1), midside(0, 3));
+        assert_weights(
+            &patch_weights(&nodes, &pair, &[shared, private]),
+            &[(shared, 0.8), (private, 0.2)],
         );
     }
 

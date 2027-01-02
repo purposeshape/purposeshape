@@ -966,6 +966,72 @@ pub fn a_grandchild_under_a_call_declaring_its_child_only_when_on() -> Family {
     }
 }
 
+/// Two calls that each declare a child as a cell over what the child of a
+/// third call, maker, answers: by_child reads maker's child itself, and
+/// by_reader a plain cell over it. maker declares its child as the
+/// constant 0 or 5, as the input "made" says, and the child each of the
+/// two declares reads the input "v" too. r is over the three calls: 0, or
+/// 25 with "made" at 5, plus 2 v. Its fault class: an inherited child
+/// settled under the declaration its declarer's inherited answer recorded,
+/// though what decides that declaration is about to change (contract 4.4,
+/// 7.1). maker's child lies below everything else, and maker above the two
+/// children, so a walk that takes what lies low for unchanged settles them
+/// before maker is answered again. Every path compared is asked for after
+/// r, so no child is demanded while that walk decides on it. "made", "v"
+/// and the unrelated input vary.
+pub fn calls_over_a_child_another_call_declares() -> Family {
+    let made = Binding::Declarer(vec![Step::named("maker"), child_at(1)]);
+    let over =
+        |read: Binding| toy::call([read], toy::input("calls")).bind("k", toy::sibling(&["k0"]));
+    let callee = toy::cell_over([
+        toy::constant(0),
+        Binding::Passed(Ref::binding("k")),
+        toy::input("v"),
+    ]);
+    let calls_read = ["maker", "by_child", "by_reader"].map(|call| toy::sibling(&[call]));
+    let [members, root] = toy::root_scope(
+        "root",
+        toy::members([
+            ("t0", toy::cell_over([toy::constant(0)])),
+            ("t1", toy::cell_over([toy::sibling(&["t0"])])),
+            ("k0", toy::cell_over([toy::constant(0)])),
+            (
+                "maker",
+                toy::call([toy::sibling(&["t1"])], toy::input("made")),
+            ),
+            ("between", toy::cell_over([made.clone()])),
+            ("by_child", over(made)),
+            ("by_reader", over(toy::sibling(&["between"]))),
+            ("r", toy::cell_over(calls_read)),
+        ]),
+    );
+    let v = |value: i64| Some(toy::input_of(value));
+    Family {
+        name: "calls over a child another call declares",
+        fixed: vec![
+            members,
+            root,
+            toy::named("calls", toy::Calls(vec![toy::site(&[1], false, 0, callee)])),
+        ],
+        varied: vec![
+            varied("made", vec![("0", calls(1, 0)), ("5", calls(1, 5))]),
+            varied("v", vec![("0", v(0)), ("100", v(100))]),
+            unrelated(),
+        ],
+        asked: vec![toy::member("r")],
+        never_asked: vec![
+            toy::member("by_child"),
+            toy::member("by_child").child(child_at(1)),
+            toy::member("by_reader").child(child_at(1)),
+            toy::member("maker").child(child_at(1)),
+            toy::member("nothing"),
+        ],
+        places: Vec::new(),
+        holds: Holds::NoSolve,
+        resource: Resource::Absent,
+    }
+}
+
 /// The members of a root whose probe, an opaque view-opener, supposes u
 /// to be 0 in its one trial and reads `seen` through its view, and whose
 /// reader answers, hashed by value, how many of the probe's reads

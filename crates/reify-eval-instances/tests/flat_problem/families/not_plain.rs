@@ -237,6 +237,25 @@ fn reads_and_guards() -> Vec<Case> {
         .left_out(&["t"], "Asm/constraint[1]", OverElements),
         Case::stating(
             Design::new(
+                "a forall block over a keyed collection, one entry given the unknown, beside \
+                 plain bounds",
+                "Asm",
+                "structure def Bar { param length : Length = 100mm }\n\
+                 structure def Asm { let t : Length = {t}   constraint t >= 50mm   \
+                 constraint t <= 100mm   \
+                 sub bs : Keyed<Bar> { \"a\" => { length = t }   \"b\" => { length = 120mm } }   \
+                 forall b in self.bs: constraint b.length <= 80mm }",
+            )
+            .unknown(
+                "t",
+                "Asm.t",
+                &[Mm(40.0), Mm(50.0), Mm(80.0), Mm(100.0), Mm(110.0)],
+            ),
+        )
+        .left_out(&["t"], "Asm/constraint[2]", OverElements)
+        .unentered(&["t"], "Asm.bs[\"a\"]"),
+        Case::stating(
+            Design::new(
                 "a constraint tying two unknowns, flattened for one of them",
                 "Asm",
                 "structure def Asm { let a : Length = {a}   let b : Length = {b}   \

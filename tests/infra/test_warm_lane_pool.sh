@@ -4,13 +4,18 @@
 # End-to-end integration gate for the warm-lane CoW pool mechanism.
 # Task: #4662
 #
-# Architecture — two layers:
+# It runs the four warm-lane scripts together, in two layers. The substrate
+# detectors and the pass-set runner come from warm_lane_pool_harness_lib.sh.
+# refresh-warm-base.sh's own behaviours (refusals, swap, GC) are tested in
+# test_refresh_warm_base.sh.
 #
 #   ALWAYS-RUN layer (no substrate needed, runs everywhere):
 #     Block A  — script-presence / CLI-stability preconditions for all 4
 #                warm-lane scripts (provision/seed/refresh/preflight).
 #     Block FC — fail-closed wiring (B2 non-reflink-loud, B5 RUSTFLAGS-mismatch,
-#                B5 preflight against unmounted mount) via the PATH-stub idiom.
+#                B5 preflight against unmounted mount); the seed runs on
+#                seed_warm_lane_harness_lib.sh's PATH stubs.
+#     Block HX — this file stays declared host-exclusive.
 #
 #   SUBSTRATE-GATED real end-to-end layer (skips gracefully when no reflink
 #   substrate or no cargo; runs on the provisioned host or with opt-in):
@@ -19,6 +24,8 @@
 #     Block PS    — identical test pass-set warm vs cold.
 #     Block B7    — reset-in-place stability over K cycles.
 #     Block B6+B1 — lifecycle: in-flight clone independence + provision idempotency.
+#     Block B11   — torn-base coherence: a reflink clone across a generation flip.
+#     Block B13   — a re-seeded stale lane builds warmer than a reset-in-place one.
 #
 # Env knobs:
 #   REIFY_WARM_LANE_MOUNT        — pre-existing XFS-reflink mount to use as
@@ -27,9 +34,27 @@
 #                                  ephemeral loopback via provision-warm-lane-fs.sh
 #                                  when no mount is available.
 #   REIFY_WARM_LANE_GATE_DEP_FNS — number of trivial fns in the heavy dep crate
-#                                  (default: 200; tune for timing signal).
+#                                  (default: 500; tune for timing signal).
 #   REIFY_WARM_LANE_GATE_RESET_CYCLES — number of reset-in-place cycles for B7
 #                                  (default: 3).
+#
+# Arming the substrate-gated layer on a pool host, without sudo/losetup:
+# warm-lane worktrees live ON the XFS pool volume, so pointing TMPDIR at a
+# scratch dir INSIDE the worktree makes detect_substrate's rung-2 reflink probe
+# succeed —
+#
+#   mkdir -p .b11-scratch && TMPDIR="$PWD/.b11-scratch" bash tests/infra/test_warm_lane_pool.sh
+#
+# — and Blocks B11/B13 actually run for real. Under DEFAULT env (no TMPDIR
+# override) both rung 1 and rung 2 fail on a pool host: /tmp is ext4 (no
+# reflink support, so rung 2's default ${TMPDIR:-/tmp} probe fails), and the
+# pool volume's ROOT is not writable from inside a lane's Landlock scope (so
+# an explicit REIFY_WARM_LANE_MOUNT pointed at the volume root would fail
+# rung 1 too). The whole substrate-gated layer then SKIPs ("SKIP: no XFS
+# reflink substrate") and the suite reports an all-green result that proves
+# NOTHING about B11/B13 — this is exactly the discoverability gap that let
+# the B11 fixture bug (reader releasing flock -s before the flip's Step-6 GC
+# ran) live on main undetected by the merge gate. Task #5866.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -38,12 +63,22 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-[ -f "$SCRIPT_DIR/test_helpers.sh" ] || {
-    echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"
+# The substrate detectors and their teardown, _skip, run_passset and
+# _spawn_pinning_reader, plus test_helpers.sh, which it sources.
+[ -f "$SCRIPT_DIR/warm_lane_pool_harness_lib.sh" ] || {
+    echo "ERROR: warm_lane_pool_harness_lib.sh not found at $SCRIPT_DIR/warm_lane_pool_harness_lib.sh"
     exit 1
 }
-# shellcheck source=tests/infra/test_helpers.sh
-source "$SCRIPT_DIR/test_helpers.sh"
+# shellcheck source=tests/infra/warm_lane_pool_harness_lib.sh
+source "$SCRIPT_DIR/warm_lane_pool_harness_lib.sh"
+
+# The stubbed seed Block FC drives: run_helper, reset_calls and CALLS_FILE.
+[ -f "$SCRIPT_DIR/seed_warm_lane_harness_lib.sh" ] || {
+    echo "ERROR: seed_warm_lane_harness_lib.sh not found at $SCRIPT_DIR/seed_warm_lane_harness_lib.sh"
+    exit 1
+}
+# shellcheck source=tests/infra/seed_warm_lane_harness_lib.sh
+source "$SCRIPT_DIR/seed_warm_lane_harness_lib.sh"
 
 # slot_holder_handshake_lib.sh (task 6247) — home of the causal holder-handshake
 # barriers (holder_wait_for_marker) that stand in for a fixed pause after
@@ -58,9 +93,9 @@ source "$SCRIPT_DIR/slot_holder_handshake_lib.sh"
 echo "=== warm-lane pool end-to-end integration gate (task #4662) ==="
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Resolved paths for the four warm-lane scripts (systems-under-test; read-only)
+# Resolved paths for the four warm-lane scripts (systems-under-test; read-only).
+# The harness lib provides the fourth, PROVISION_SCRIPT.
 # ─────────────────────────────────────────────────────────────────────────────
-PROVISION_SCRIPT="$REPO_ROOT/scripts/provision-warm-lane-fs.sh"
 SEED_SCRIPT="$REPO_ROOT/scripts/seed-warm-lane.sh"
 REFRESH_SCRIPT="$REPO_ROOT/scripts/refresh-warm-base.sh"
 PREFLIGHT_SCRIPT="$REPO_ROOT/scripts/warm-lane-preflight.sh"
@@ -69,22 +104,9 @@ PREFLIGHT_SCRIPT="$REPO_ROOT/scripts/warm-lane-preflight.sh"
 # Shared temp state + cleanup trap
 # ─────────────────────────────────────────────────────────────────────────────
 _TMPDIRS=()
-_GATE_DIR=""            # set by detect_substrate to the reflink-capable dir
-_GATE_DIR_CLEANUP=0     # 1 = we provisioned the mount; teardown on EXIT
-_B11_GATE_DIR=""        # set by detect_private_substrate to B11's private dir
-_B11_GATE_DIR_CLEANUP=0 # 1 = detect_private_substrate self-provisioned; teardown on EXIT
 cleanup() {
     for d in "${_TMPDIRS[@]+${_TMPDIRS[@]}}"; do rm -rf "$d"; done
-    if [ "${_GATE_DIR_CLEANUP:-0}" = "1" ] && [ -n "${_GATE_DIR:-}" ]; then
-        ${REIFY_WARM_LANE_SUDO:-sudo} umount "${_GATE_DIR}" 2>/dev/null || true
-    fi
-    # Guarded `!=`: when detect_private_substrate's rung 3 reused the SAME
-    # idempotent loopback the main gate already provisioned, _GATE_DIR_CLEANUP
-    # above already tears it down — avoid a double-unmount.
-    if [ "${_B11_GATE_DIR_CLEANUP:-0}" = "1" ] && [ -n "${_B11_GATE_DIR:-}" ] \
-        && [ "${_B11_GATE_DIR}" != "${_GATE_DIR:-}" ]; then
-        ${REIFY_WARM_LANE_SUDO:-sudo} umount "${_B11_GATE_DIR}" 2>/dev/null || true
-    fi
+    release_substrates
 }
 trap cleanup EXIT
 
@@ -95,180 +117,9 @@ trap cleanup EXIT
 # CANONICAL WIRING CONTRACT comment in tests/infra/test_helpers.sh.
 init_isolated_lane_root test-warm-pool
 
-# ─────────────────────────────────────────────────────────────────────────────
-# PATH-stub infrastructure (reused from test_seed_warm_lane.sh)
-# Used by Block FC to exercise the fail-closed guards of seed-warm-lane.sh
-# without a real reflink substrate.
-#
-# Stubs record every invocation to CALLS_FILE. Behaviour knobs:
-#   REIFY_TEST_REFLINK_OK   — cp stub: "1" → exit 0; else print error + exit 1
-#   REIFY_TEST_GIT_DIFF_FILES — git stub: emitted on diff --name-only
-#   REIFY_TEST_GIT_HEAD     — git stub: emitted on rev-parse HEAD
-# ─────────────────────────────────────────────────────────────────────────────
-STUB_DIR="$(mktemp -d /tmp/test-warm-pool-stub-XXXXXX)"
-_TMPDIRS+=("$STUB_DIR")
-
-CALLS_FILE="$(mktemp /tmp/test-warm-pool-calls-XXXXXX)"
-_TMPDIRS+=("$CALLS_FILE")
-
-ERR_FILE="$(mktemp /tmp/test-warm-pool-err-XXXXXX)"
-_TMPDIRS+=("$ERR_FILE")
-
-# cp stub: record argv; REIFY_TEST_REFLINK_OK=1 → exit 0, else error + exit 1
-cat > "$STUB_DIR/cp" << 'STUB_EOF'
-#!/usr/bin/env bash
-echo "cp $*" >> "${REIFY_TEST_CALLS_FILE:-/dev/null}"
-if [ "${REIFY_TEST_REFLINK_OK:-}" = "1" ]; then
-    exit 0
-fi
-echo "cp: failed to clone: Operation not supported" >&2
-exit 1
-STUB_EOF
-chmod +x "$STUB_DIR/cp"
-
-# find stub: record argv, exit 0 (no-op; real mtime tests use real find)
-cat > "$STUB_DIR/find" << 'STUB_EOF'
-#!/usr/bin/env bash
-echo "find $*" >> "${REIFY_TEST_CALLS_FILE:-/dev/null}"
-exit 0
-STUB_EOF
-chmod +x "$STUB_DIR/find"
-
-# touch stub: record argv, exit 0 (no-op)
-cat > "$STUB_DIR/touch" << 'STUB_EOF'
-#!/usr/bin/env bash
-echo "touch $*" >> "${REIFY_TEST_CALLS_FILE:-/dev/null}"
-exit 0
-STUB_EOF
-chmod +x "$STUB_DIR/touch"
-
-# git stub: record argv; controlled diff/rev-parse output via env vars
-cat > "$STUB_DIR/git" << 'STUB_EOF'
-#!/usr/bin/env bash
-echo "git $*" >> "${REIFY_TEST_CALLS_FILE:-/dev/null}"
-for arg in "$@"; do
-    if [ "$arg" = "--name-only" ]; then
-        printf "%s\n" "${REIFY_TEST_GIT_DIFF_FILES:-}"
-        exit 0
-    fi
-done
-for arg in "$@"; do
-    if [ "$arg" = "rev-parse" ]; then
-        echo "${REIFY_TEST_GIT_HEAD:-abc1234}"
-        exit 0
-    fi
-done
-exit 0
-STUB_EOF
-chmod +x "$STUB_DIR/git"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# _PSRC_STUB_DIR — dedicated PATH-stub for run_passset()'s rc-classification
-# coverage (Block PS-RC, task #5885). DELIBERATELY SEPARATE from STUB_DIR
-# above: Blocks FC/SG/PRIV prepend STUB_DIR to PATH to drive the REAL
-# seed-warm-lane.sh, so planting a `cargo`/`cargo-nextest` stub there could
-# silently alter those blocks. Nothing here compiles anything — argv is
-# recorded, output/rc are canned via env knobs — so Block PS-RC's arms run in
-# milliseconds with zero cargo invocations.
-#
-# Split into two directories so a caller can independently control whether
-# `command -v cargo-nextest` succeeds, which run_passset's branch-selection
-# `if` OR-gates against `cargo nextest --version`:
-#   $_PSRC_STUB_DIR          — the `cargo` stub only.
-#   $_PSRC_STUB_DIR_NEXTEST  — a NESTED dir holding a `cargo-nextest` stub,
-#                              kept out of $_PSRC_STUB_DIR itself so a PATH
-#                              can include the former without the latter.
-#                              Arm C (nextest branch) puts BOTH dirs on PATH;
-#                              arm D (cargo-test fallback) puts ONLY
-#                              $_PSRC_STUB_DIR on PATH (plus /usr/bin:/bin,
-#                              excluding ~/.cargo/bin) so `command -v
-#                              cargo-nextest` genuinely fails rather than
-#                              finding either our stub or the host's real
-#                              plugin — the only way to reach the `cargo
-#                              nextest --version` half of the OR-gate that
-#                              REIFY_TEST_PASSSET_NEXTEST=0 controls.
-# Nested under $_PSRC_STUB_DIR (not a second _TMPDIRS entry): the parent's
-# `rm -rf` in cleanup() already reclaims it.
-#
-# Env knobs read by the `cargo` stub:
-#   REIFY_TEST_PASSSET_CALLS    — argv sink (both stubs); default /dev/null.
-#   REIFY_TEST_PASSSET_NEXTEST  — `cargo nextest --version` probe result:
-#                                 "1" (default) → exit 0 (available);
-#                                 anything else → exit 1 (unavailable).
-#   REIFY_TEST_PASSSET_OUT      — path to a file whose contents are cat'd to
-#                                 stdout for a `nextest run` / `test`
-#                                 invocation (the canned fixture).
-#   REIFY_TEST_PASSSET_RC       — exit code for a `nextest run` / `test`
-#                                 invocation; default 0.
-# ─────────────────────────────────────────────────────────────────────────────
-_PSRC_STUB_DIR="$(mktemp -d /tmp/test-warm-pool-psrc-stub-XXXXXX)"
-_TMPDIRS+=("$_PSRC_STUB_DIR")
-
-_PSRC_STUB_DIR_NEXTEST="$_PSRC_STUB_DIR/nextest-plugin"
-mkdir -p "$_PSRC_STUB_DIR_NEXTEST"
-
-_PSRC_CALLS_FILE="$(mktemp /tmp/test-warm-pool-psrc-calls-XXXXXX)"
-_TMPDIRS+=("$_PSRC_CALLS_FILE")
-
-_PSRC_ERRF="$(mktemp /tmp/test-warm-pool-psrc-err-XXXXXX)"
-_TMPDIRS+=("$_PSRC_ERRF")
-
-# cargo stub: record argv; answer `nextest --version` per
-# REIFY_TEST_PASSSET_NEXTEST; for `nextest run …` / `test …`, cat the canned
-# fixture named by REIFY_TEST_PASSSET_OUT (if set) to stdout, then exit
-# REIFY_TEST_PASSSET_RC (default 0). Any other invocation shape is a loud
-# failure rather than a silent pass-through, so a call this stub does not
-# recognize cannot masquerade as a canned result.
-cat > "$_PSRC_STUB_DIR/cargo" << 'PSRC_CARGO_EOF'
-#!/usr/bin/env bash
-echo "cargo $*" >> "${REIFY_TEST_PASSSET_CALLS:-/dev/null}"
-
-if [ "${1:-}" = "nextest" ] && [ "${2:-}" = "--version" ]; then
-    if [ "${REIFY_TEST_PASSSET_NEXTEST:-1}" = "1" ]; then
-        echo "cargo-nextest-stub 0.0.0 (canned)"
-        exit 0
-    fi
-    exit 1
-fi
-
-case "${1:-}" in
-    nextest|test)
-        if [ -n "${REIFY_TEST_PASSSET_OUT:-}" ] && [ -f "${REIFY_TEST_PASSSET_OUT:-}" ]; then
-            cat "${REIFY_TEST_PASSSET_OUT}"
-        fi
-        exit "${REIFY_TEST_PASSSET_RC:-0}"
-        ;;
-esac
-
-echo "cargo-stub (Block PS-RC, #5885): unhandled invocation: $*" >&2
-exit 127
-PSRC_CARGO_EOF
-chmod +x "$_PSRC_STUB_DIR/cargo"
-
-# cargo-nextest stub: argv-recording only, always exit 0. Lives in the nested
-# $_PSRC_STUB_DIR_NEXTEST (see header above) so it can be included/excluded
-# from PATH independently of the cargo stub.
-cat > "$_PSRC_STUB_DIR_NEXTEST/cargo-nextest" << 'PSRC_NEXTEST_EOF'
-#!/usr/bin/env bash
-echo "cargo-nextest $*" >> "${REIFY_TEST_PASSSET_CALLS:-/dev/null}"
-exit 0
-PSRC_NEXTEST_EOF
-chmod +x "$_PSRC_STUB_DIR_NEXTEST/cargo-nextest"
-
-# run_helper — invoke SEED_SCRIPT under stub PATH; capture OUT/ERR_OUT/RC.
-run_helper() {
-    local rc=0
-    > "$ERR_FILE"
-    OUT="$(
-        REIFY_TEST_CALLS_FILE="$CALLS_FILE" \
-        PATH="$STUB_DIR:$PATH" \
-            bash "$SEED_SCRIPT" "$@" 2>"$ERR_FILE"
-    )" || rc=$?
-    ERR_OUT="$(cat "$ERR_FILE")"
-    RC=$rc
-}
-
-reset_calls() { > "$CALLS_FILE"; }
+# Block FC's seed stubs. seed_harness_init and not seed_suite_init, because this
+# suite owns its EXIT trap.
+seed_harness_init
 
 # _seed_lane_capture <label> <target_dir> <seed invocation...>
 #   Shared caller-obligation guard for every SEED-MODE (CoW-clone) call site in
@@ -320,175 +171,6 @@ _seed_lane_capture() {
             echo "$label: WARNING — failed to remove the hazardous half-seeded target at $target_dir; it may still be present for a later step to (mis)measure" >&2
         fi
     fi
-}
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Passthrough cp stub — Block PG scaffolding (added by task #4667)
-#
-# Strips --reflink=always / --reflink=auto then execs /bin/cp so gen dirs
-# materialize on the non-reflink CI FS.  Distinct from the Block FC cp stub
-# above which never copies (exit 0 only).  flock/ln/mv/git/readlink stay REAL.
-# ─────────────────────────────────────────────────────────────────────────────
-PASSTHROUGH_STUB_DIR="$(mktemp -d /tmp/test-warm-pool-pass-XXXXXX)"
-_TMPDIRS+=("$PASSTHROUGH_STUB_DIR")
-
-cat > "$PASSTHROUGH_STUB_DIR/cp" << 'PASS_STUB_EOF'
-#!/usr/bin/env bash
-# Strip --reflink=* flags then exec real /bin/cp
-args=()
-for arg in "$@"; do
-    case "$arg" in
-        --reflink=*|--reflink) ;;
-        *) args+=("$arg") ;;
-    esac
-done
-exec /bin/cp "${args[@]}"
-PASS_STUB_EOF
-chmod +x "$PASSTHROUGH_STUB_DIR/cp"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Substrate helper functions
-# ─────────────────────────────────────────────────────────────────────────────
-
-# Exercising the substrate-gated layer (Blocks B11/B13 etc.) on a pool host,
-# without sudo/losetup: warm-lane worktrees live ON the XFS pool volume, so
-# pointing TMPDIR at a scratch dir INSIDE the worktree makes rung 2's reflink
-# probe below succeed —
-#
-#   mkdir -p .b11-scratch && TMPDIR="$PWD/.b11-scratch" bash tests/infra/test_warm_lane_pool.sh
-#
-# — and Blocks B11/B13 actually run for real. Under DEFAULT env (no TMPDIR
-# override) both rung 1 and rung 2 fail on a pool host: /tmp is ext4 (no
-# reflink support, so rung 2's default ${TMPDIR:-/tmp} probe fails), and the
-# pool volume's ROOT is not writable from inside a lane's Landlock scope (so
-# an explicit REIFY_WARM_LANE_MOUNT pointed at the volume root would fail
-# rung 1 too). The whole substrate-gated layer then SKIPs ("SKIP: no XFS
-# reflink substrate") and the suite reports an all-green result that proves
-# NOTHING about B11/B13 — this is exactly the discoverability gap that let
-# the B11 fixture bug (reader releasing flock -s before the flip's Step-6 GC
-# ran) live on main undetected by the merge gate. Task #5866.
-
-# detect_substrate() — Substrate acquisition ladder; sets _GATE_DIR on success.
-#   Returns 0 when a reflink-capable directory is found, 1 otherwise.
-#   Ladder:
-#     1. REIFY_WARM_LANE_MOUNT (env) — probe cp --reflink=always inside it.
-#     2. Scratch-dir reflink probe in ${TMPDIR:-/tmp}.
-#     3. REIFY_RUN_WARM_LANE_GATE=1 — provision ephemeral loopback via
-#        provision-warm-lane-fs.sh; sets _GATE_DIR_CLEANUP=1 for teardown.
-detect_substrate() {
-    local probe_src probe_dst probe_tmp
-    probe_src=""
-    probe_dst=""
-    probe_tmp=""
-
-    # 1. Caller-supplied mount
-    if [ -n "${REIFY_WARM_LANE_MOUNT:-}" ] && [ -d "${REIFY_WARM_LANE_MOUNT}" ]; then
-        probe_src="$(mktemp "${REIFY_WARM_LANE_MOUNT}/.reflink-probe-src-XXXXXX" 2>/dev/null)" || true
-        if [ -n "$probe_src" ] && [ -f "$probe_src" ]; then
-            probe_dst="${probe_src}.dst"
-            if cp --reflink=always "$probe_src" "$probe_dst" 2>/dev/null; then
-                rm -f "$probe_src" "$probe_dst" 2>/dev/null || true
-                _GATE_DIR="${REIFY_WARM_LANE_MOUNT}"
-                return 0
-            fi
-            rm -f "$probe_src" "$probe_dst" 2>/dev/null || true
-        fi
-        echo "detect_substrate: REIFY_WARM_LANE_MOUNT reflink probe failed" >&2
-    fi
-
-    # 2. Scratch-dir reflink probe in TMPDIR (usually /tmp)
-    probe_tmp="$(mktemp -d "${TMPDIR:-/tmp}/warm-lane-scratch-XXXXXX" 2>/dev/null)" || true
-    if [ -n "$probe_tmp" ] && [ -d "$probe_tmp" ]; then
-        probe_src="$probe_tmp/probe.src"
-        probe_dst="$probe_tmp/probe.dst"
-        : > "$probe_src"
-        if cp --reflink=always "$probe_src" "$probe_dst" 2>/dev/null; then
-            _GATE_DIR="$(dirname "$probe_tmp")"
-            rm -rf "$probe_tmp" 2>/dev/null || true
-            return 0
-        fi
-        rm -rf "$probe_tmp" 2>/dev/null || true
-    fi
-
-    # 3. Opt-in ephemeral loopback via provision-warm-lane-fs.sh
-    if [ "${REIFY_RUN_WARM_LANE_GATE:-}" = "1" ]; then
-        local mount_out
-        mount_out="$(bash "$PROVISION_SCRIPT" 2>/dev/null)" || {
-            echo "detect_substrate: provision-warm-lane-fs.sh failed" >&2
-            return 1
-        }
-        if [ -n "${mount_out:-}" ] && [ -d "${mount_out}" ]; then
-            _GATE_DIR="$mount_out"
-            _GATE_DIR_CLEANUP=1
-            return 0
-        fi
-    fi
-
-    return 1
-}
-
-# detect_private_substrate() — B11-scoped substrate detector; sets _B11_GATE_DIR
-#   on success. Mirrors detect_substrate() rung-for-rung, EXCEPT rung 2 (the
-#   shared ${TMPDIR:-/tmp} scratch probe) is DELIBERATELY OMITTED: a
-#   df --output=avail delta measured on shared /tmp is not immune to an
-#   arbitrary concurrent disk-writer (OS process, other host tasks) diluting
-#   the free-space reading between the before/after snapshots — that dilution
-#   would reintroduce the exact flake this detector exists to remove
-#   (task #4928). Only a private, dedicated mount (an explicit
-#   REIFY_WARM_LANE_MOUNT override, or a loopback self-provisioned via
-#   provision-warm-lane-fs.sh) is acceptable for B11's df-flatness measurement.
-#   Returns 0 when a private reflink-capable directory is found, 1 otherwise.
-#   Ladder (rung numbers mirror detect_substrate(); rung 2 omitted):
-#     1. REIFY_WARM_LANE_MOUNT (env) — probe cp --reflink=always inside it.
-#     3. REIFY_RUN_WARM_LANE_GATE=1 — provision ephemeral loopback via
-#        provision-warm-lane-fs.sh; sets _B11_GATE_DIR_CLEANUP=1 for teardown.
-detect_private_substrate() {
-    local probe_src probe_dst
-    probe_src=""
-    probe_dst=""
-
-    # 1. Caller-supplied mount
-    if [ -n "${REIFY_WARM_LANE_MOUNT:-}" ] && [ -d "${REIFY_WARM_LANE_MOUNT}" ]; then
-        probe_src="$(mktemp "${REIFY_WARM_LANE_MOUNT}/.reflink-probe-src-XXXXXX" 2>/dev/null)" || true
-        if [ -n "$probe_src" ] && [ -f "$probe_src" ]; then
-            probe_dst="${probe_src}.dst"
-            if cp --reflink=always "$probe_src" "$probe_dst" 2>/dev/null; then
-                rm -f "$probe_src" "$probe_dst" 2>/dev/null || true
-                _B11_GATE_DIR="${REIFY_WARM_LANE_MOUNT}"
-                return 0
-            fi
-            rm -f "$probe_src" "$probe_dst" 2>/dev/null || true
-        fi
-        echo "detect_private_substrate: REIFY_WARM_LANE_MOUNT reflink probe failed" >&2
-    fi
-
-    # 2. Scratch-dir reflink probe in shared ${TMPDIR:-/tmp} — DELIBERATELY
-    #    OMITTED here (see function header). detect_substrate() still runs it
-    #    for the other substrate-gated blocks, which measure fresh-unit counts
-    #    / coherence and are immune to free-space dilution.
-
-    # 3. Opt-in ephemeral loopback via provision-warm-lane-fs.sh
-    if [ "${REIFY_RUN_WARM_LANE_GATE:-}" = "1" ]; then
-        local mount_out
-        mount_out="$(bash "$PROVISION_SCRIPT" 2>/dev/null)" || {
-            echo "detect_private_substrate: provision-warm-lane-fs.sh failed" >&2
-            return 1
-        }
-        if [ -n "${mount_out:-}" ] && [ -d "${mount_out}" ]; then
-            _B11_GATE_DIR="$mount_out"
-            _B11_GATE_DIR_CLEANUP=1
-            return 0
-        fi
-    fi
-
-    return 1
-}
-
-# _skip(reason) — emit SKIP on stderr, call test_summary (counts so far), exit 0.
-_skip() {
-    echo "SKIP: $*" >&2
-    test_summary
-    exit 0
 }
 
 # gen_synth_workspace(dir) — writes a path-clean cargo [workspace] to dir/:
@@ -545,6 +227,16 @@ mod tests {
 RUST_EOF
 }
 
+# stamp_built_tree <lane_dir> <advancing_dir> [<rev>]
+# Writes <advancing_dir>/reify-verify-attempt.json naming <rev>^{tree} (default
+# HEAD) as the tree the target was built from, as a merge-role verify does.
+# Body shape: sidecar_body() in tests/infra/refresh_warm_base_harness.py.
+stamp_built_tree() {
+    local lane_dir="$1" advancing_dir="$2" rev="${3:-HEAD}"
+    printf '{"tree_oid":"%s","profiles":"debug release","timestamp":"2026-11-01T06:20:01Z"}\n' \
+        "$(git -C "$lane_dir" rev-parse "${rev}^{tree}")" > "$advancing_dir/reify-verify-attempt.json"
+}
+
 # _b6_clone_and_refresh(base_ws, lane_ws, sibling_ws)
 #   B6 in-flight independence setup:
 #   1. Copy source tree from base_ws (without target/) into sibling_ws.
@@ -589,7 +281,7 @@ _b6_clone_and_refresh() {
     # names this site. (Not git-init + --base-commit HEAD: see the note at the
     # B3+B4 seed site for why re-ordering the commit would risk B7's own
     # invariant.)
-    # rc/stdout capture + refusal cleanup: see _seed_lane_capture (~line 168).
+    # rc/stdout capture + refusal cleanup: see _seed_lane_capture.
     _seed_lane_capture "B6" "$sibling_ws/target" \
         env REIFY_WARM_LANE_ALLOW_NO_BASE_COMMIT=1 \
             RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
@@ -849,7 +541,7 @@ _b11_concurrent_clone_during_flip() {
 #                      outright): NOT a 0/1 collapse, so a build that never
 #                      reports on warm_dep cannot silently read the same as
 #                      one that legitimately reports fresh:false. Mirrors B3's
-#                      tri-state idiom (_B3_DEP_FRESH, ~line 2056).
+#                      tri-state idiom (_B3_DEP_FRESH).
 # Used by BOTH the control and treatment arms so the two builds are measured
 # identically; callers copy these two outputs into their own arm-specific
 # _B13_*_FRESH / _B13_*_DEP_FRESH variables immediately after the call.
@@ -974,7 +666,7 @@ _b13_reseed_vs_resetinplace() {
     # Remove the stale lane/target first so seed's clobber guard passes.
     echo "B13: treatment — re-seed from at-head base..." >&2
     rm -rf "$_b13_stale_lane/target" 2>/dev/null || true
-    # rc/stdout capture + refusal cleanup: see _seed_lane_capture (~line 168).
+    # rc/stdout capture + refusal cleanup: see _seed_lane_capture.
     #
     # No --touch here (deliberately): the leaf delta is already committed on
     # top of the cloned base commit (see the commit above), so it is already
@@ -1042,253 +734,6 @@ _b13_reseed_vs_resetinplace() {
     echo "B13: ctrl fresh=${_B13_CTRL_FRESH} wall=${_B13_CTRL_WALL_MS}ms  treat fresh=${_B13_TREAT_FRESH} wall=${_B13_TREAT_WALL_MS}ms" >&2
 }
 
-# _passset_normalize_nextest — pure stdin→stdout normalizer for `cargo nextest run`
-# output.  Selects PASS/FAIL/SKIP lines, strips BOTH volatile columns nextest
-# emits per result line — the bracketed duration (e.g. `[   0.012s]`) and the
-# `(N/M)` progress counter — collapses internal whitespace, trims, and sorts →
-# produces a byte-stable pass-set string suitable for comparison.
-#
-# The `(N/M)` counter must be stripped too, not just the timing (#5878): it
-# encodes nondeterministic test-COMPLETION order (nextest runs test binaries
-# in parallel), so leaving it in place makes the trailing `sort` order by
-# completion rather than by test identifier — serializing an identical test
-# set into two different byte strings depending on which test happened to
-# finish first.
-#
-# nextest RIGHT-ALIGNS the counter's numerator to the width of the run
-# total, so `(1/2)`, `( 1/12)`, and `(  1/105)` are all the same token with
-# 0/1/2 leading spaces of padding — the strip regex must tolerate that
-# padding. Without it, the strip silently no-ops on padded lines while
-# still succeeding on unpadded ones in the very same run, yielding a
-# partially-normalized, interleaved stream that is harder to diagnose than
-# a clean failure (#5878).
-#
-# Used by run_passset's nextest branch and the PS-NORM always-run regression block.
-_passset_normalize_nextest() {
-    grep -E '^\s*(PASS|FAIL|SKIP)' \
-    | sed -E 's/\[[^]]*\]//g' \
-    | sed -E 's/\([[:space:]]*[0-9]+\/[0-9]+\)//' \
-    | sed -E 's/[[:space:]]+/ /g' \
-    | sed -E 's/^ //;s/ $//' \
-    | sort
-}
-
-# _passset_normalize_cargo_test — pure stdin→stdout normalizer for `cargo test`
-# output.  Selects `test ... ok/FAILED/ignored` lines and sorts → produces a
-# stable pass-set string for comparison.  Used by run_passset's cargo-test branch
-# and the PS-NORM always-run regression block.
-_passset_normalize_cargo_test() {
-    grep -E '^test .+ \.\.\. (ok|FAILED|ignored)' \
-    | sort
-}
-
-# _passset_classify_rc(runner, rc, nresults) — pure classifier: reads cargo's
-# raw exit status (plus the count of normalized result lines already parsed
-# by the caller) and emits exactly ONE classification token on stdout:
-#   ok | test-failures | build-failure | no-tests-run | runner-error
-# Always exits 0 and touches no globals — a plain function of its three
-# positional args, unit-testable with canned integers (Block PS-RC arm A).
-#
-# rc table is EMPIRICALLY PROBED on this host (cargo-nextest 0.9.136), not
-# guessed — see Block PS-RC's header for the full probe writeup:
-#   nextest:    0→ok (or no-tests-run if nresults==0); 4→no-tests-run;
-#               100→test-failures, UNLESS nresults==0: rc=100 with ZERO
-#               parsed result lines means _passset_normalize_nextest parsed
-#               nothing (output-format drift, the #5878 failure shape) —
-#               not an honest test failure — so that combination is
-#               runner-error instead; 101→build-failure; else→runner-error.
-#   cargo-test: libtest returns rc=101 for BOTH a compile failure and an
-#               honest test failure — the exit code alone cannot
-#               distinguish them, so nresults is the disambiguator: rc==0 is
-#               ok (or no-tests-run if nresults==0); rc==101 is test-failures
-#               when nresults>0, else build-failure. Any OTHER nonzero rc
-#               (127 command-not-found, 130/137 signal death, a bad
-#               manifest/argument, …) is runner-error, NOT build-failure —
-#               101 is the only code libtest overloads for a compile
-#               failure, so mislabeling an unrelated nonzero rc as
-#               build-failure would misdirect the reader exactly the way
-#               the #5885 defect did.
-#   unknown runner → runner-error, so a typo in the caller can never
-#               silently read as "ok".
-#
-# Honest limitation: a multi-crate `cargo test` where one crate fails to
-# compile AFTER another crate already emitted its results would classify as
-# test-failures rather than build-failure (nresults>0 masks the later
-# compile error). Not fixed here — cargo stops at the first compile error in
-# practice, so this shape is not reachable today.
-_passset_classify_rc() {
-    local runner="$1" rc="$2" nresults="$3"
-    case "$runner" in
-        nextest)
-            case "$rc" in
-                0)   if [ "$nresults" -eq 0 ]; then echo "no-tests-run"; else echo "ok"; fi ;;
-                4)   echo "no-tests-run" ;;
-                100) if [ "$nresults" -eq 0 ]; then echo "runner-error"; else echo "test-failures"; fi ;;
-                101) echo "build-failure" ;;
-                *)   echo "runner-error" ;;
-            esac
-            ;;
-        cargo-test)
-            if [ "$rc" -eq 0 ]; then
-                if [ "$nresults" -eq 0 ]; then echo "no-tests-run"; else echo "ok"; fi
-            elif [ "$rc" -eq 101 ]; then
-                if [ "$nresults" -gt 0 ]; then echo "test-failures"; else echo "build-failure"; fi
-            else
-                echo "runner-error"
-            fi
-            ;;
-        *)
-            echo "runner-error"
-            ;;
-    esac
-    return 0
-}
-
-# _passset_report_failure(class, manifest, rc, runner) — loud, greppable
-# diagnostic for a run_passset() classification other than ok/test-failures.
-# Writes a multi-line block to STDERR ONLY (grouped `{ …; } >&2`) and never
-# touches stdout, so a fatal run's diagnostic can never corrupt the pass-set
-# string the caller captures via `$( )` — that byte-stability is what keeps
-# Block PS's comparison semantics unchanged (#5885). Always returns 0; all
-# four fields are interpolated from the arguments, never hardcoded.
-#
-# Line 1 carries the single stable marker token PASSSET-RUN-FAILURE plus
-# machine-readable class=/runner=/rc=/manifest= fields (grep-friendly).
-# The remaining lines exist to stop the #5878-shaped misdiagnosis by name:
-# a reader who sees Block PS's identity assert fail must land here and learn
-# this is a BUILD/RUNNER failure, NOT a warm-lane CoW divergence.
-_passset_report_failure() {
-    local class="$1" manifest="$2" rc="$3" runner="$4"
-    {
-        echo "ERROR: PASSSET-RUN-FAILURE class=$class runner=$runner rc=$rc manifest=$manifest"
-        echo "  run_passset() could not produce a valid pass-set: the cargo run"
-        echo "  did not complete (see class= above)."
-        echo "  This is a BUILD/RUNNER failure, NOT a warm-lane CoW divergence (#5885)."
-    } >&2
-    return 0
-}
-
-# _passset_finish(runner, rc, nresults, manifest) — shared tail of BOTH
-# run_passset() branches (amendment, #5885): classify the run via
-# _passset_classify_rc and, for any class other than ok/test-failures, emit
-# the loud diagnostic via _passset_report_failure. Returns 0 for ok/
-# test-failures (an honest pass or an honest test failure — the caller's
-# already-printed pass-set is the right thing to compare) and 3 otherwise.
-# Before this helper existed the nextest and cargo-test branches carried a
-# byte-for-byte copy of this classify→report→return dispatch; extracting it
-# keeps the two branches from drifting out of sync by hand.
-#
-# Caller contract: the pass-set MUST already be printf'd to stdout BEFORE
-# calling this — _passset_finish itself writes nothing to stdout (only
-# _passset_report_failure's stderr diagnostic, and only on the fatal path),
-# so that ordering is what keeps a caller's captured `$( )` pass-set string
-# byte-stable even when the run turns out to be unusable.
-_passset_finish() {
-    local runner="$1" rc="$2" nresults="$3" manifest="$4"
-    local class
-    class="$(_passset_classify_rc "$runner" "$rc" "$nresults")"
-    case "$class" in
-        ok|test-failures) return 0 ;;
-        *)
-            _passset_report_failure "$class" "$manifest" "$rc" "$runner"
-            return 3
-            ;;
-    esac
-}
-
-# run_passset(manifest) — run the workspace tests (cargo nextest run if available,
-# else cargo test) and produce a normalized, deterministic string capturing the
-# sorted test identifiers plus the pass/fail counts.  Output is on stdout.
-# Env: CARGO_INCREMENTAL=0, RUSTC_WRAPPER="", RUSTFLAGS="" (matches build env).
-#
-# Normalization:
-#   - nextest branch: PASS/FAIL/SKIP lines → _passset_normalize_nextest (strips
-#     the volatile `[...]` timing column AND the `(N/M)` progress counter →
-#     byte-stable across independent builds and parallel-run completion order).
-#   - cargo test branch: `test ... ok/FAILED/ignored` lines (already timing-free
-#     and counter-free) → grep + sort only (nothing volatile to strip).
-# The output format is designed to be byte-comparable between two runs on
-# semantically identical workspaces.
-#
-# rc contract (#5885): cargo's exit status is classified via
-# _passset_classify_rc (dispatched through the shared _passset_finish tail —
-# see its docblock above) and is NOT swallowed. Returns 0 for the ok/
-# test-failures classes (an honest pass or an honest test failure — the
-# caller's pass-set comparison is the right way to observe those). Returns 3
-# for build-failure/no-tests-run/runner-error — a run that did NOT produce a
-# trustworthy pass-set. In both cases the pass-set string is printed to
-# STDOUT FIRST, so a caller capturing via `$( )` sees the exact same bytes
-# it always has; the fatal-path diagnostic (_passset_report_failure) goes to
-# STDERR ONLY and never touches stdout, so it cannot corrupt that captured
-# string. See Block PS-RC (arms C/D) for the wiring coverage and Block PS
-# for the consumer.
-run_passset() {
-    local manifest="$1"
-    local test_output passed=0 failed=0 ignored=0
-    local rc=0 nresults=0
-
-    if command -v cargo-nextest >/dev/null 2>&1 || \
-       cargo nextest --version >/dev/null 2>&1; then
-        # Capture raw output + rc FIRST, normalize SECOND — keeps
-        # _passset_normalize_nextest a pure stdin→stdout filter and makes rc
-        # a plain local, avoiding PIPESTATUS (which cannot escape the `$( )`
-        # that captures the pass-set). `raw` is declared bare on its own
-        # line: `local raw="$(cmd)" || rc=$?` would capture `local`'s exit
-        # status instead of cargo's, silently reintroducing the swallow.
-        local raw
-        raw="$(
-            CARGO_INCREMENTAL=0 RUSTC_WRAPPER="" RUSTFLAGS="" \
-                cargo nextest run \
-                    --manifest-path "$manifest" \
-                    --no-fail-fast 2>&1
-        )" || rc=$?
-        test_output="$(printf '%s\n' "$raw" | _passset_normalize_nextest || true)"
-        # Count outcomes from the NORMALIZED (timing-free) lines
-        passed="$(printf '%s\n' "$test_output" | grep -c '^PASS' || true)"
-        failed="$(printf '%s\n' "$test_output" | grep -c '^FAIL' || true)"
-        nresults="$(printf '%s\n' "$test_output" | grep -c '.' || true)"
-        printf 'passed=%s failed=%s\n%s\n' "$passed" "$failed" "$test_output"
-        _passset_finish nextest "$rc" "$nresults" "$manifest" || return 3
-    else
-        # cargo test: capture raw output + rc FIRST, normalize SECOND — same
-        # split as the nextest branch above, same rationale (avoids
-        # PIPESTATUS; keeps the normalizer a pure filter; `raw` declared
-        # bare so its assignment's own exit status, not `local`'s, reaches
-        # `|| rc=$?`).
-        #
-        # NOTE: no `-- --test-output immediate-fail` here. That flag is
-        # NEXTEST-only; libtest rejects it (`error: Unrecognized option:
-        # 'test-output'`, probed empirically) and aborts before running any
-        # test, so restoring it would make this branch report
-        # build-failure on EVERY run, healthy or not (#5885) — do not add
-        # it back.
-        local raw
-        raw="$(
-            CARGO_INCREMENTAL=0 RUSTC_WRAPPER="" RUSTFLAGS="" \
-                cargo test \
-                    --manifest-path "$manifest" 2>&1
-        )" || rc=$?
-        # Extract sorted test identifiers via _passset_normalize_cargo_test
-        local test_lines
-        test_lines="$(printf '%s\n' "$raw" \
-            | _passset_normalize_cargo_test \
-            || true)"
-        passed="$(printf '%s\n' "$test_lines" | grep -c '\.\.\. ok$' || true)"
-        failed="$(printf '%s\n' "$test_lines" | grep -c '\.\.\. FAILED$' || true)"
-        ignored="$(printf '%s\n' "$test_lines" | grep -c '\.\.\. ignored$' || true)"
-        # _passset_normalize_cargo_test's regex matches ONLY ok/FAILED/ignored
-        # lines (no other category passes through), so the total result-line
-        # count is exactly their sum — no need for a 4th grep pass over
-        # $test_lines to recompute what these three greps already counted.
-        nresults=$(( passed + failed + ignored ))
-        printf 'passed=%s failed=%s ignored=%s\n%s\n' \
-            "$passed" "$failed" "$ignored" "$test_lines"
-        # libtest exits 101 for BOTH a compile failure and an honest test
-        # failure — nresults (not rc alone) is what tells them apart.
-        _passset_finish cargo-test "$rc" "$nresults" "$manifest" || return 3
-    fi
-}
-
 # build_count_fresh(manifest) — run `cargo build --message-format=json` on the
 # given workspace manifest and count compiler-artifact lines reporting "fresh":true.
 # Outputs the integer count on stdout.
@@ -1316,171 +761,6 @@ build_walltime() {
         cargo build --manifest-path "$manifest" >/dev/null 2>&1
     t1="$(date +%s%3N)"
     echo $(( t1 - t0 ))
-}
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Block PG scaffolding — git-fixture builders + _refresh_capture runner
-# (ALWAYS-RUN; added by task #4667 for D10 base-coherence hardening)
-#
-# These helpers drive the REAL refresh-warm-base.sh under the passthrough cp
-# stub so that provenance-guard + symlink-gen + refcount-GC mechanics can be
-# exercised in default CI without a reflink FS.
-# ─────────────────────────────────────────────────────────────────────────────
-
-# stamp_built_tree <lane_dir> <advancing_dir> [<rev>]
-# Writes <advancing_dir>/reify-verify-attempt.json naming <rev>^{tree} (default
-# HEAD) as the tree the target was built from, as a merge-role verify does.
-# Body shape: sidecar_body() in tests/infra/refresh_warm_base_harness.py.
-stamp_built_tree() {
-    local lane_dir="$1" advancing_dir="$2" rev="${3:-HEAD}"
-    printf '{"tree_oid":"%s","profiles":"debug release","timestamp":"2026-11-01T06:20:01Z"}\n' \
-        "$(git -C "$lane_dir" rev-parse "${rev}^{tree}")" > "$advancing_dir/reify-verify-attempt.json"
-}
-
-# _mk_clean_advancing_lane(parent_dir)
-# git-init a lane dir (parent_dir/lane) with a committed source tree + a real
-# target/ subdir, stamped as built from HEAD's tree (stamp_built_tree).
-# git status --porcelain --untracked-files=no is empty (clean).
-# Prints the lane dir path to stdout.
-_mk_clean_advancing_lane() {
-    local parent_dir="$1"
-    local lane_dir="$parent_dir/lane"
-    mkdir -p "$lane_dir/src" "$lane_dir/target/debug"
-    cat > "$lane_dir/Cargo.toml" <<'TOML_EOF'
-[package]
-name = "advancing_crate"
-version = "0.1.0"
-edition = "2021"
-TOML_EOF
-    printf 'pub fn hello() -> u64 { 42 }\n' > "$lane_dir/src/lib.rs"
-    # target/ stays untracked; the committed tree is Cargo.toml + src/
-    printf 'artifact-placeholder\n' > "$lane_dir/target/debug/placeholder"
-    git -C "$lane_dir" init -q -b main
-    git -C "$lane_dir" add -- . ':!target'
-    git -C "$lane_dir" \
-        -c user.email="warm-lane-test@localhost" \
-        -c user.name="Warm Lane Test" \
-        commit -q -m "initial: clean advancing lane"
-    stamp_built_tree "$lane_dir" "$lane_dir/target"
-    echo "$lane_dir"
-}
-
-# _mk_wip_advancing_lane(parent_dir)
-# Like _mk_clean_advancing_lane but appends an uncommitted TRACKED edit to
-# src/lib.rs so git status --porcelain --untracked-files=no is non-empty (WIP).
-# Prints the lane dir path to stdout.
-_mk_wip_advancing_lane() {
-    local parent_dir="$1"
-    local lane_dir
-    lane_dir="$(_mk_clean_advancing_lane "$parent_dir")"
-    printf '// WIP edit — uncommitted tracked change\n' >> "$lane_dir/src/lib.rs"
-    echo "$lane_dir"
-}
-
-# _refresh_capture <advancing_dir> <base_dir> [options...]
-# Invoke the REAL refresh-warm-base.sh under the passthrough cp stub, passing
-# all arguments unchanged.  Sets global variables:
-#   RC                      — exit code of refresh-warm-base.sh
-#   OUT                     — stdout of refresh-warm-base.sh
-#   ERR_OUT                 — stderr of refresh-warm-base.sh
-#   REFRESH_BASE_IS_SYMLINK — "1" if <base_dir> is a symlink after the call,
-#                             "0" otherwise
-#   REFRESH_BASE_LINK       — readlink <base_dir> if symlink, else ""
-# Precondition: $2 is the base_dir positional (not an option value).
-_refresh_capture() {
-    local _rc=0
-    local _base_dir="$2"
-    > "$ERR_FILE"
-    OUT="$(
-        PATH="$PASSTHROUGH_STUB_DIR:$PATH" \
-            bash "$REFRESH_SCRIPT" "$@" 2>"$ERR_FILE"
-    )" || _rc=$?
-    ERR_OUT="$(cat "$ERR_FILE")"
-    RC=$_rc
-    REFRESH_BASE_IS_SYMLINK="0"
-    REFRESH_BASE_LINK=""
-    if [ -L "$_base_dir" ]; then
-        REFRESH_BASE_IS_SYMLINK="1"
-        REFRESH_BASE_LINK="$(readlink "$_base_dir")"
-    fi
-}
-
-# _spawn_pinning_reader <lock_file> <ready_marker> <clone_done_marker> <src> <dst> [hold_s] [reflink_mode]
-# Backgrounds a reader that: takes flock -s on <lock_file>, signals
-# <ready_marker>, runs `cp -a --reflink=<reflink_mode> <src> <dst>`, signals
-# <clone_done_marker> — then DELIBERATELY keeps holding flock -s
-# (`exec sleep hold_s`, default 3600) until the caller kills it.
-#
-# hold_s defaults to a large-but-bounded 3600s: a belt-and-braces anti-hang
-# ceiling, not a timing dependency. The operation under test while the lock
-# must stay held (a real cargo build + refresh-warm-base.sh flip, in B11's
-# case) is not bounded by this file's design, so a short fixed window (the
-# previous default of 120) can itself become a source of intermittent
-# flakes on a loaded host — teardown is solely the caller's kill+wait.
-# The subshell's final statement is `exec sleep`, not a bare `sleep`, so
-# the PID returned to the caller is GUARANTEED — independent of bash's
-# undocumented last-command fork-suppression optimization — to be the
-# fd-205 holder: do not append a further command after it, or `kill` would
-# reap an orphaned sleep that keeps flock -s (and thus the lock) held for
-# the rest of the window.
-#
-# Invariant Block BH (BH3/BH4) and B11 rely on: once a marker is visible, the
-# returned PID is the ONLY process carrying fd 205. Every child the subshell
-# forks inherits fd 205, a dup of the flocked open file description, and the
-# lock lives until the LAST holder of that description exits. A marker is
-# visible before its writer exits, so each child except flock(1) (reaped
-# before the ready marker can exist) closes 205 (`205>&-`); a kill landing
-# mid-write then still releases the lock. Same fix as task 11322's
-# _start_lock_holder in test_seed_lane_lock_release_soak.sh.
-#
-# The subshell's stdout/stderr are redirected to
-# /dev/null so a reader stranded by a caller bug (teardown skipped) cannot
-# hold a capturing pipe (e.g. run_all.sh) open for up to hold_s.
-#
-# reflink_mode defaults to "auto": this helper is shared between the
-# always-run Block BH (plain /tmp, no reflink support required or expected)
-# and the substrate-gated B11 fixture (a confirmed reflink-capable mount).
-# =auto opportunistically takes the CoW path whenever the underlying FS
-# supports it and falls back to a normal copy elsewhere instead of
-# hard-failing, which is what makes Block BH genuinely FS-agnostic. B11
-# passes "always" explicitly so that a substrate which turns out not to be
-# reflink-capable fails loud, rather than silently degrading to a full byte
-# copy that would still pass every remaining B11 assertion.
-#
-# The shared lock models the D8 dir-entry refcount ("this gen must stay
-# live"): its lifetime is the CONSUMER's, not the copy's. Signalling
-# copy-completion via a separate marker (rather than releasing the lock
-# there) is what lets a caller wait for "clone finished" and "lock
-# released" as two independent, causally-ordered events instead of
-# conflating them — the conflation was the pre-#5866 B11 bug.
-#
-# The caller is responsible for teardown: `kill "$_PINNING_READER_PID"
-# 2>/dev/null || true; wait "$_PINNING_READER_PID" 2>/dev/null || true` —
-# the same pattern as SGSWAP3 / SGSWAP4 / Block GC.
-#
-# Sets in the caller's scope: _PINNING_READER_PID — the background PID.
-# (A `pid=$(...)` capture is impossible here: command substitution would
-# run the reader in a subshell that exits immediately, dropping the flock.)
-#
-# fd 205: 200 and 201 are already in use elsewhere in this file.
-# Task: #5866
-_spawn_pinning_reader() {
-    local lock_file="$1"
-    local ready_marker="$2"
-    local clone_done_marker="$3"
-    local src="$4"
-    local dst="$5"
-    local hold_s="${6:-3600}"
-    local reflink_mode="${7:-auto}"
-    touch "$lock_file" 2>/dev/null || true
-    (
-        flock -s 205
-        touch "$ready_marker" 205>&-
-        cp -a --reflink="$reflink_mode" "$src" "$dst" 205>&-
-        touch "$clone_done_marker" 205>&-
-        exec sleep "$hold_s"
-    ) 205>"$lock_file" >/dev/null 2>&1 &
-    _PINNING_READER_PID=$!
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1568,37 +848,23 @@ scripts/seed-warm-lane.sh|scripts/refresh-warm-base.sh|scripts/warm-lane-preflig
 # ─────────────────────────────────────────────────────────────────────────────
 # Block FC — Fail-closed wiring (ALWAYS-RUN; no real substrate needed)
 #
-# Exercises the integration-level guards via the PATH-stub idiom reused from
-# test_seed_warm_lane.sh:  STUB_DIR with cp/find/touch/git stubs recording
-# argv to CALLS_FILE, run_helper capturing OUT/ERR_OUT/RC separately.
-#
-# Stubs + run_helper + reset_calls are defined in the fixture prelude above.
+# Exercises the integration-level guards. FC1 and FC2 run the real seed with
+# seed_warm_lane_harness_lib.sh's cp/find/touch/git stubs on PATH. They pin
+# REIFY_WARM_LANE_MOUNT empty: it is one of this suite's own knobs, and when it
+# is set the seed refuses a lane outside that mount before it reaches cp.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block FC: fail-closed wiring (B5/B2/preflight) ---"
 
 # ── FC fixture: a base dir whose build-config stamp records a DIFFERENT RUSTFLAGS
-FC_BASE_PARENT="$(mktemp -d /tmp/test-warm-pool-FC-base-XXXXXX)"
-FC_BASE="$FC_BASE_PARENT/target"
-# FC_LANE/FC_LANE2 are LANE_DIR args passed to run_helper -> SEED_SCRIPT, whose
-# --fresh-checkout acquire-time lane-lock flocks the SIBLING path
-# "${LANE_DIR}.lock" (scripts/seed-warm-lane.sh) -- a path OUTSIDE whatever
-# directory is registered in _TMPDIRS. A bare `mktemp -d /tmp/...` registered
-# directly (as this used to do) leaves that sibling .lock unreachable by
-# `rm -rf` on the registered dir, leaking it into machine-shared /tmp on every
-# green run (task #5628; same shape task #5609 fixed for
-# tests/infra/test_seed_warm_lane.sh). Nesting each lane under a private
-# per-run parent -- and registering ONLY the parent -- makes the sibling lock
-# a child of the registered dir, so `rm -rf "$FC_LANE_ROOT"` reclaims it.
-FC_LANE_ROOT="$(mktemp -d /tmp/test-warm-pool-FC-lane-root-XXXXXX)"
-_TMPDIRS+=("$FC_BASE_PARENT" "$FC_LANE_ROOT")
-FC_LANE="$(mktemp -d "$FC_LANE_ROOT/FC-lane-XXXXXX")"
+FC_BASE="$(_make_base FC RUSTFLAGS=original-flags INVOCATION=)/target"
+FC_LANE="$(make_isolated_lane FC)"
 mkdir -p "$FC_BASE"
-_write_build_config_stamp "$FC_BASE" "RUSTFLAGS=original-flags" "INVOCATION="
 
 # ── FC1: B5 — RUSTFLAGS mismatch → non-zero exit, actionable stderr, empty stdout, cp not called
 reset_calls
-RUSTFLAGS="different-flags" run_helper "$FC_BASE" "$FC_LANE" --fresh-checkout
+REIFY_WARM_LANE_MOUNT="" RUSTFLAGS="different-flags" \
+    run_helper "$FC_BASE" "$FC_LANE" --fresh-checkout
 assert "FC1: RUSTFLAGS mismatch exits non-zero (B5)" test "$RC" -ne 0
 assert "FC1: stderr names RUSTFLAGS mismatch (actionable)" \
     bash -c 'printf "%s\n" "$1" | grep -qi "RUSTFLAGS"' _ "$ERR_OUT"
@@ -1608,12 +874,9 @@ assert "FC1: cp never invoked on RUSTFLAGS mismatch (guard fires first)" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
 # ── FC2: B2 — reflink-failure → non-zero exit with actionable message
-# Nested under FC_LANE_ROOT (see FC_LANE comment above) — NOT registered as
-# its own _TMPDIRS entry — so its sibling ${FC_LANE2}.lock is reclaimed by
-# the existing `rm -rf "$FC_LANE_ROOT"` rather than leaking into bare /tmp.
-FC_LANE2="$(mktemp -d "$FC_LANE_ROOT/FC-lane2-XXXXXX")"
+FC_LANE2="$(make_isolated_lane FC2)"
 reset_calls
-RUSTFLAGS="original-flags" REIFY_TEST_REFLINK_OK=0 \
+REIFY_WARM_LANE_MOUNT="" RUSTFLAGS="original-flags" REIFY_TEST_REFLINK_OK=0 \
     run_helper "$FC_BASE" "$FC_LANE2" --fresh-checkout
 assert "FC2: cp failure (non-reflink FS) exits non-zero (B2)" test "$RC" -ne 0
 assert "FC2: stderr names reflink failure (actionable)" \
@@ -1629,117 +892,6 @@ assert "FC3: preflight fails on unmounted dir (non-zero)" test "$FC_PF_RC" -ne 0
 FC_PF_ERR="$(bash "$PREFLIGHT_SCRIPT" --mount "$FC_FAKE_MOUNT" 2>&1 >/dev/null)" || true
 assert "FC3: preflight stderr names mount/provision remediation (actionable)" \
     bash -c 'printf "%s\n" "$1" | grep -qiE "mount|provision"' _ "$FC_PF_ERR"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Block SG — Substrate detector + skip path (ALWAYS-RUN)
-#
-# Unit-tests detect_substrate() and _skip() (defined above).
-# ─────────────────────────────────────────────────────────────────────────────
-echo ""
-echo "--- Block SG: substrate detection + skip path ---"
-
-# ── SG1: detect_substrate returns non-zero when no reflink substrate is available
-_SG_DETECT_NO_SUB_RC=0
-(
-    REIFY_WARM_LANE_MOUNT="" \
-    REIFY_RUN_WARM_LANE_GATE="" \
-    PATH="$STUB_DIR:$PATH" \
-    REIFY_TEST_REFLINK_OK=0 \
-        detect_substrate 2>/dev/null
-) || _SG_DETECT_NO_SUB_RC=$?
-
-# ── SG2: detect_substrate returns 0 when a valid mount + probe succeeds
-_SG2_FAKE_MOUNT="$(mktemp -d /tmp/test-warm-pool-SG2-XXXXXX)"
-_TMPDIRS+=("$_SG2_FAKE_MOUNT")
-_SG_DETECT_WITH_SUB_RC=1
-(
-    REIFY_WARM_LANE_MOUNT="$_SG2_FAKE_MOUNT" \
-    PATH="$STUB_DIR:$PATH" \
-    REIFY_TEST_REFLINK_OK=1 \
-        detect_substrate 2>/dev/null
-) && _SG_DETECT_WITH_SUB_RC=0 || _SG_DETECT_WITH_SUB_RC=$?
-
-# ── SG3: _skip exits 0 and emits SKIP on stderr (invoked in subshell)
-_SG_SKIP_RC=0
-_SG_SKIP_ERR="$( _skip "unit-test-sentinel" 2>&1 1>/dev/null )" || _SG_SKIP_RC=$?
-
-# ── SG4: command -v cargo returns non-zero when cargo is absent from PATH
-_SG_CARGO_MISS_RC=0
-( PATH="/nonexistent_path_for_cargo_test_xyz" command -v cargo >/dev/null 2>&1 ) \
-    || _SG_CARGO_MISS_RC=$?
-
-assert "SG1: detect_substrate returns non-zero when no substrate available" \
-    test "$_SG_DETECT_NO_SUB_RC" -ne 0
-assert "SG2: detect_substrate returns 0 when valid mount+reflink provided" \
-    test "$_SG_DETECT_WITH_SUB_RC" -eq 0
-assert "SG3: _skip exits 0 (graceful skip, not hard abort)" \
-    test "$_SG_SKIP_RC" -eq 0
-assert "SG3: _skip emits a SKIP line on stderr" \
-    bash -c 'printf "%s\n" "$1" | grep -qi "SKIP"' _ "$_SG_SKIP_ERR"
-assert "SG4: gate detects absent cargo (command -v cargo in empty PATH)" \
-    test "$_SG_CARGO_MISS_RC" -ne 0
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Block PRIV — Private-substrate detector for B11's df measurement (ALWAYS-RUN)
-#
-# Unit-tests detect_private_substrate() (task #4928): a B11-scoped substrate
-# detector that mirrors detect_substrate()'s rung 1 (REIFY_WARM_LANE_MOUNT env
-# override) and rung 3 (provision-warm-lane-fs.sh self-provisioned loopback),
-# but DELIBERATELY OMITS rung 2 (the shared ${TMPDIR:-/tmp} scratch probe). A
-# df --output=avail delta measured on shared /tmp is not immune to a
-# concurrent disk-writer (OS, other tasks) diluting the free-space reading;
-# only a private, dedicated mount is acceptable for B11's df-flatness
-# assertion.
-#
-# No new numeric bound is introduced here (G6) — these assertions cover
-# detector return-code/output behavior and the rung-2 bypass only.
-# ─────────────────────────────────────────────────────────────────────────────
-echo ""
-echo "--- Block PRIV: private-substrate detector (B11 df immune to shared /tmp) ---"
-
-# ── PRIV1: rung-1 mount succeeds → returns 0, sets _B11_GATE_DIR
-_PRIV1_FAKE_MOUNT="$(mktemp -d /tmp/test-warm-pool-PRIV1-XXXXXX)"
-_TMPDIRS+=("$_PRIV1_FAKE_MOUNT")
-_PRIV1_DIR="$(
-    export REIFY_WARM_LANE_MOUNT="$_PRIV1_FAKE_MOUNT"
-    export REIFY_RUN_WARM_LANE_GATE=""
-    export REIFY_TEST_REFLINK_OK=1
-    export PATH="$STUB_DIR:$PATH"
-    if detect_private_substrate >/dev/null 2>&1; then
-        printf '%s' "${_B11_GATE_DIR:-}"
-    else
-        printf 'FAIL'
-    fi
-)"
-
-# ── PRIV2a (baseline contrast): unmodified detect_substrate succeeds via
-# rung-2 shared ${TMPDIR:-/tmp} scratch probe when no mount/gate is given.
-_PRIV2A_RC=1
-(
-    REIFY_WARM_LANE_MOUNT="" \
-    REIFY_RUN_WARM_LANE_GATE="" \
-    REIFY_TEST_REFLINK_OK=1 \
-    PATH="$STUB_DIR:$PATH" \
-        detect_substrate 2>/dev/null
-) && _PRIV2A_RC=0 || _PRIV2A_RC=$?
-
-# ── PRIV2b (rung-2 BYPASS): detect_private_substrate REJECTS the identical
-# env — rung 2 is never attempted (only rung 1 / rung 3, both off here).
-_PRIV2B_RC=0
-(
-    REIFY_WARM_LANE_MOUNT="" \
-    REIFY_RUN_WARM_LANE_GATE="" \
-    REIFY_TEST_REFLINK_OK=1 \
-    PATH="$STUB_DIR:$PATH" \
-        detect_private_substrate 2>/dev/null
-) || _PRIV2B_RC=$?
-
-assert "PRIV1: detect_private_substrate returns 0 via rung-1 mount and sets _B11_GATE_DIR" \
-    test "$_PRIV1_DIR" = "$_PRIV1_FAKE_MOUNT"
-assert "PRIV2a: baseline detect_substrate returns 0 via rung-2 shared /tmp scratch" \
-    test "$_PRIV2A_RC" -eq 0
-assert "PRIV2b: detect_private_substrate returns exactly 1 under the identical env (rung-2 bypassed, not a crash/127)" \
-    test "$_PRIV2B_RC" -eq 1
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Block HX — host-exclusive classification confirm (ALWAYS-RUN)
@@ -1763,1038 +915,6 @@ _HX_HOSTEXCL="$(classification_bucket host-exclusive "$REPO_ROOT/tests/infra" 2>
 
 assert "HX: test_warm_lane_pool.sh stays declared host-exclusive by its pragma" \
     bash -c 'printf "%s\n" "$1" | grep -qx "test_warm_lane_pool.sh"' _ "$_HX_HOSTEXCL"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Block BH — pinning-reader hold contract (ALWAYS-RUN)
-#
-# Unit-tests the _spawn_pinning_reader helper that
-# models a consumer holding a shared flock -s across an operation rather
-# than releasing it the instant the operation completes — the seam B11's
-# fixture was missing (task #5866).
-#
-# The marker barrier this helper's handshakes rely on is
-# holder_wait_for_marker from tests/infra/slot_holder_handshake_lib.sh,
-# unit-tested in tests/infra/test_slot_holder_handshake_lib.sh section (b) —
-# Block BH deliberately does NOT retest that poll contract here. The
-# handshake waits below are plumbing to set up BH1-BH3, guarded so a stuck
-# handshake FAILs by name instead of aborting the suite under
-# set -euo pipefail.
-#
-# _spawn_pinning_reader <lock> <ready> <clone-done> <src> <dst> contract
-# (task #5866 — the actual regression this block exists to guard):
-#   (BH1) the concurrent clone lands and is byte-identical to src.
-#   (BH2, REGRESSION ANCHOR) a foreground flock -n -x probe on the lock
-#     FAILS even though the clone-done marker is already present — proving
-#     the reader still holds flock -s after its copy finished. This is
-#     what the pre-#5866 B11 reader (whose subshell ended at the cp) did
-#     NOT do, and exactly what the flip's Step-6 GC
-#     (scripts/refresh-warm-base.sh:428) tests with the identical
-#     flock -n -x idiom.
-#   (BH3, negative control) after kill+wait teardown, the same probe
-#     SUCCEEDS — proving teardown genuinely releases the lock, so a
-#     post-drain GC still has a free lock to reap against.
-#   (BH4, task #12364) the reader's death releases the lock even while the
-#     clone-done marker writer it spawned is still running: once a marker is
-#     visible the reader PID must be the only process carrying the lock fd.
-#
-# Task: #5866
-# ─────────────────────────────────────────────────────────────────────────────
-echo ""
-echo "--- Block BH: pinning-reader hold contract ---"
-
-_BH_PARENT="$(mktemp -d /tmp/test-warm-pool-BH-XXXXXX)"
-_TMPDIRS+=("$_BH_PARENT")
-
-# ── Setup: a tiny 3-file source dir + lock/ready/clone-done paths — plain
-# flock, no reflink required, so this runs on every host (merge gate incl.).
-_BH_SRC="$_BH_PARENT/src"
-mkdir -p "$_BH_SRC"
-echo "one"   > "$_BH_SRC/a"
-echo "two"   > "$_BH_SRC/b"
-echo "three" > "$_BH_SRC/c"
-_BH_DST="$_BH_PARENT/dst"
-_BH_LOCK="$_BH_PARENT/pin.lock"
-_BH_READY="$_BH_PARENT/pin-ready"
-_BH_CLONE_DONE="$_BH_PARENT/pin-clone-done"
-
-_spawn_pinning_reader "$_BH_LOCK" "$_BH_READY" "$_BH_CLONE_DONE" "$_BH_SRC" "$_BH_DST"
-_BH_READER_PID="$_PINNING_READER_PID"
-
-# Guarded handshake waits: capture the rc via `|| var=$?` (the same idiom as
-# BH2's probe below) rather than calling holder_wait_for_marker bare — a bare
-# non-zero return here would trip set -euo pipefail and abort the whole suite
-# mid-block, surfacing as an unattributable abort instead of a named FAIL line
-# in run_all.sh's per-test summary.
-_BH_HS_READY_RC=0
-holder_wait_for_marker "$_BH_READY" 150 || _BH_HS_READY_RC=$?
-assert "BH-HANDSHAKE: _spawn_pinning_reader signals ready within deadline" \
-    test "$_BH_HS_READY_RC" -eq 0
-_BH_HS_CLONE_RC=0
-holder_wait_for_marker "$_BH_CLONE_DONE" 150 || _BH_HS_CLONE_RC=$?
-assert "BH-HANDSHAKE: _spawn_pinning_reader signals clone-done within deadline" \
-    test "$_BH_HS_CLONE_RC" -eq 0
-
-# ── BH1: the concurrent clone actually landed and matches src ──
-assert "BH1: _spawn_pinning_reader's clone lands (dst exists)" \
-    test -d "$_BH_DST"
-assert "BH1: _spawn_pinning_reader's clone is byte-identical to src" \
-    diff -r "$_BH_SRC" "$_BH_DST"
-
-# ── BH2 (REGRESSION ANCHOR): reader still holds flock -s AFTER its copy
-# completed. Mirrors the GC's own `flock -n -x` probe idiom (see this block's
-# header) on the same lock.
-_BH2_PROBE_RC=0
-flock -n -x "$_BH_LOCK" true 2>/dev/null || _BH2_PROBE_RC=$?
-assert "BH2: flock -n -x probe FAILS after clone-done (reader still holds flock -s post-copy)" \
-    test "$_BH2_PROBE_RC" -ne 0
-
-# ── BH3 (negative control): kill+wait teardown genuinely releases the lock ──
-kill "$_BH_READER_PID" 2>/dev/null || true
-wait "$_BH_READER_PID" 2>/dev/null || true
-_BH3_PROBE_RC=1
-flock -n -x "$_BH_LOCK" true 2>/dev/null && _BH3_PROBE_RC=0 || _BH3_PROBE_RC=$?
-assert "BH3: flock -n -x probe SUCCEEDS after kill+wait teardown (lock released)" \
-    test "$_BH3_PROBE_RC" -eq 0
-
-# ── BH4 (task #12364): the reader's death must release the lock even while the
-# clone-done marker writer it spawned is still running. A marker is visible the
-# instant its writer creates it, before that writer exits, so a kill can land
-# while the writer is alive; a writer that inherited the lock fd would then keep
-# the flock past its parent's death. The writer is a PATH `touch` shim that
-# lingers after creating ONE chosen operand (the clone-done marker), which holds
-# that window open with no timing assumption. It lingers on a single operand
-# because the reader runs two marker writers and must still reach the second.
-# The shim writes writer-ran before its operands, so seeing the marker implies it ran.
-_BH4_SHIM="$_BH_PARENT/shim"
-mkdir -p "$_BH4_SHIM"
-cat > "$_BH4_SHIM/touch" << 'BH4_SHIM_TOUCH_EOF'
-#!/usr/bin/env bash
-shim_dir="${0%/*}"
-linger=0
-for f in "$@"; do
-    if [ "$f" = "${REIFY_TEST_LINGER_TOUCH_TARGET:-}" ]; then
-        linger=1
-    fi
-done
-if [ "$linger" -eq 1 ]; then
-    : > "$shim_dir/writer-ran"
-fi
-for f in "$@"; do
-    : > "$f"
-done
-if [ "$linger" -eq 1 ]; then
-    ticks=0
-    while [ ! -e "$shim_dir/release" ] && [ -d "$shim_dir" ] && [ "$ticks" -lt 6000 ]; do
-        sleep 0.05
-        ticks=$(( ticks + 1 ))
-    done
-fi
-BH4_SHIM_TOUCH_EOF
-chmod +x "$_BH4_SHIM/touch"
-
-_BH4_LOCK="$_BH_PARENT/bh4.lock"
-_BH4_READY="$_BH_PARENT/bh4-ready"
-_BH4_CLONE_DONE="$_BH_PARENT/bh4-clone-done"
-_BH4_DST="$_BH_PARENT/bh4-dst"
-
-REIFY_TEST_LINGER_TOUCH_TARGET="$_BH4_CLONE_DONE" PATH="$_BH4_SHIM:$PATH" \
-    _spawn_pinning_reader "$_BH4_LOCK" "$_BH4_READY" "$_BH4_CLONE_DONE" "$_BH_SRC" "$_BH4_DST"
-_BH4_READER_PID="$_PINNING_READER_PID"
-
-_BH4_HS_READY_RC=0
-holder_wait_for_marker "$_BH4_READY" 150 || _BH4_HS_READY_RC=$?
-assert "BH4-setup: _spawn_pinning_reader signals ready within deadline" \
-    test "$_BH4_HS_READY_RC" -eq 0
-_BH4_HS_CLONE_RC=0
-holder_wait_for_marker "$_BH4_CLONE_DONE" 150 || _BH4_HS_CLONE_RC=$?
-assert "BH4-setup: _spawn_pinning_reader signals clone-done within deadline" \
-    test "$_BH4_HS_CLONE_RC" -eq 0
-
-assert "BH4-setup: the lingering PATH shim wrote the clone-done marker (non-vacuity: the shim ran)" \
-    test -e "$_BH4_SHIM/writer-ran"
-_BH4_SETUP_PROBE_RC=0
-flock -n -x "$_BH4_LOCK" true 2>/dev/null || _BH4_SETUP_PROBE_RC=$?
-assert "BH4-setup: flock -n -x probe FAILS while the reader is up (lock held)" \
-    test "$_BH4_SETUP_PROBE_RC" -ne 0
-
-kill "$_BH4_READER_PID" 2>/dev/null || true
-wait "$_BH4_READER_PID" 2>/dev/null || true
-_BH4_PROBE_RC=1
-flock -n -x "$_BH4_LOCK" true 2>/dev/null && _BH4_PROBE_RC=0 || _BH4_PROBE_RC=$?
-assert "BH4: flock -n -x probe SUCCEEDS after kill+wait even while the reader's clone-done marker writer is still running" \
-    test "$_BH4_PROBE_RC" -eq 0
-
-: > "$_BH4_SHIM/release"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Block PS-NORM — Pass-set normalizer volatile-column regression (ALWAYS-RUN)
-#
-# Exercises run_passset()'s nextest-branch normalization WITHOUT invoking cargo.
-# Covers BOTH volatile columns real nextest output carries per result line:
-# the bracketed per-test duration (`[   0.0NNs]`) and the `(N/M)` progress
-# counter.
-#
-# Arm 1 (timing): feeds two canned `cargo nextest run` outputs that are
-# byte-identical EXCEPT for the duration column through
-# _passset_normalize_nextest and asserts:
-#   (a) the two normalized outputs are BYTE-IDENTICAL;
-#   (b) their derived PASS/FAIL counts match.
-# Premise (exactness): the inputs differ ONLY inside the bracketed `[...]`
-# token; the normalizer strips every `[...]` token so post-normalization byte
-# streams are identical by construction.
-#
-# Arm 2 (progress counter, #5878): feeds two canned outputs shaped like REAL
-# nextest 0.9.136 output — every line carries BOTH the `[...]` duration AND
-# the `(N/M)` counter, the counter positioned after the bracket, matching a
-# probe of actual nextest output — that differ in the counter-TO-TEST
-# binding (i.e. which test won the completion race), mirroring the genuine
-# nondeterminism of nextest's parallel test execution, and asserts the same
-# (a)/(b) pair.
-# Premise (exactness): the inputs differ ONLY inside the `[...]` and `(N/M)`
-# tokens, both of which the normalizer strips; post-normalization byte
-# streams contain the same token multiset and `sort` is a total order on
-# test identifiers, so byte-identity is a theorem, not a tolerance.
-#
-# Arm 1 without timing-column stripping: the `[   0.0NNs]` column survives →
-# strings differ → assertion (a) fails → RED.
-#
-# Arm 2 without progress-counter stripping: the `(N/M)` counter survives, its
-# binding to a test varies by completion order, and the trailing `sort` keys
-# off it → strings differ → assertion (a) fails → RED (#5878).
-#
-# Also asserts cargo-test fallback lines (already timing-free) are sort-stable
-# across different emission orderings (regression guard).
-# ─────────────────────────────────────────────────────────────────────────────
-echo ""
-echo "--- Block PS-NORM: pass-set normalizer volatile-column regression ---"
-
-# ── Canned nextest outputs — differ ONLY in the [   0.0NNs] timing column ─────
-_PSNORM_COLD_INPUT="$(cat << 'PSNORM_EOF'
-  PASS [   0.012s] warm_dep tests::dep_smoke
-  PASS [   0.008s] warm_leaf tests::leaf_smoke
-PSNORM_EOF
-)"
-_PSNORM_WARM_INPUT="$(cat << 'PSNORM_EOF'
-  PASS [   0.034s] warm_dep tests::dep_smoke
-  PASS [   0.019s] warm_leaf tests::leaf_smoke
-PSNORM_EOF
-)"
-
-# Normalize through the timing-strip helper.
-_PSNORM_COLD_NORM="$(printf '%s\n' "$_PSNORM_COLD_INPUT" | _passset_normalize_nextest)"
-_PSNORM_WARM_NORM="$(printf '%s\n' "$_PSNORM_WARM_INPUT" | _passset_normalize_nextest)"
-
-assert "PS-NORM: nextest normalized output is byte-identical across timing differences" \
-    test "$_PSNORM_COLD_NORM" = "$_PSNORM_WARM_NORM"
-
-# ── Derived PASS counts must also match ──────────────────────────────────────
-_PSNORM_COLD_PASS="$(printf '%s\n' "$_PSNORM_COLD_NORM" | grep -c 'PASS' || echo 0)"
-_PSNORM_WARM_PASS="$(printf '%s\n' "$_PSNORM_WARM_NORM" | grep -c 'PASS' || echo 0)"
-assert "PS-NORM: derived PASS count matches between cold and warm normalized outputs" \
-    test "$_PSNORM_COLD_PASS" -eq "$_PSNORM_WARM_PASS"
-
-# ── Canned nextest outputs (#5878) — nextest right-aligns the `(N/M)` counter's
-# numerator to the width of the run total, so the counter has THREE observed
-# shapes: unpadded at ≤9 total (`(1/2)`), one-space-padded at 10-99 total
-# (`( 1/12)`), and two-space-padded at 100+ total (`(  1/105)`). This arm pins
-# the UNPADDED width — every line carries both the `[...]` duration AND the
-# unpadded `(N/M)` counter (probed against real nextest 0.9.136). Differ in
-# the counter-TO-TEST binding (which test won the completion race), mirroring
-# nextest's genuine parallel-run nondeterminism — not just in counter values.
-# Arm 3 (below) pins the padded widths.
-_PSNORM_CTR_COLD_INPUT="$(cat << 'PSNORM_EOF'
-  PASS [   0.017s] (1/2) warm_leaf tests::leaf_smoke
-  PASS [   0.024s] (2/2) warm_dep tests::dep_smoke
-PSNORM_EOF
-)"
-_PSNORM_CTR_WARM_INPUT="$(cat << 'PSNORM_EOF'
-  PASS [   0.031s] (1/2) warm_dep tests::dep_smoke
-  PASS [   0.052s] (2/2) warm_leaf tests::leaf_smoke
-PSNORM_EOF
-)"
-
-# Normalize through the same helper. Discriminating power: a normalizer
-# that leaves the `(N/M)` counter unstripped keeps a token that encodes
-# nondeterministic test-completion order, so the trailing `sort` keys off
-# it — swapping which test claims which counter slot then yields two
-# different byte streams → assertion (a) fails (#5878). The shipped
-# normalizer strips the counter → GREEN.
-_PSNORM_CTR_COLD_NORM="$(printf '%s\n' "$_PSNORM_CTR_COLD_INPUT" | _passset_normalize_nextest)"
-_PSNORM_CTR_WARM_NORM="$(printf '%s\n' "$_PSNORM_CTR_WARM_INPUT" | _passset_normalize_nextest)"
-
-assert "PS-NORM: nextest normalized output is byte-identical across progress-counter assignment (#5878)" \
-    test "$_PSNORM_CTR_COLD_NORM" = "$_PSNORM_CTR_WARM_NORM"
-
-# ── Derived PASS count must be exactly 2 (the preceding byte-identity
-# assertion already proves cold == warm, so cross-comparing the two counts
-# would be tautological; asserting the absolute value instead genuinely
-# discriminates a normalizer that drops or duplicates a result line) ──────
-_PSNORM_CTR_COLD_PASS="$(printf '%s\n' "$_PSNORM_CTR_COLD_NORM" | grep -c 'PASS' || echo 0)"
-_PSNORM_CTR_WARM_PASS="$(printf '%s\n' "$_PSNORM_CTR_WARM_NORM" | grep -c 'PASS' || echo 0)"
-assert "PS-NORM: derived PASS count for progress-counter arm (cold) is exactly 2 (#5878)" \
-    test "$_PSNORM_CTR_COLD_PASS" -eq 2
-assert "PS-NORM: derived PASS count for progress-counter arm (warm) is exactly 2 (#5878)" \
-    test "$_PSNORM_CTR_WARM_PASS" -eq 2
-
-# ── Canned nextest outputs (#5878) — PADDED progress-counter shapes. nextest
-# right-aligns the `(N/M)` numerator to the width of the run total: a 12-test
-# run pads single-digit numerators with ONE leading space (`( 1/12)`) while
-# double-digit numerators need no padding (`(12/12)`); a 105-test run pads
-# single-digit numerators with TWO leading spaces (`(  1/105)`) while
-# triple-digit numerators need no padding (`(105/105)`) — so a single run's
-# output MIXES padded and unpadded counters. This arm mixes BOTH the
-# one-space (10-99 total) and two-space (100+ total) widths on one fixture
-# pair, differing in the counter-TO-TEST binding as arm 2 does — so all
-# three documented counter widths (arm 2's unpadded plus this arm's two
-# padded widths) are pinned by fixtures.
-_PSNORM_PAD_COLD_INPUT="$(cat << 'PSNORM_EOF'
-  PASS [   0.009s] ( 1/12) warm_leaf tests::leaf_smoke
-  PASS [   0.031s] (12/12) warm_dep tests::dep_smoke
-  PASS [   0.011s] (  1/105) nxprobe2 tests::t001
-  PASS [   0.044s] (105/105) nxprobe2 tests::t105
-PSNORM_EOF
-)"
-_PSNORM_PAD_WARM_INPUT="$(cat << 'PSNORM_EOF'
-  PASS [   0.014s] ( 1/12) warm_dep tests::dep_smoke
-  PASS [   0.052s] (12/12) warm_leaf tests::leaf_smoke
-  PASS [   0.017s] (  1/105) nxprobe2 tests::t105
-  PASS [   0.061s] (105/105) nxprobe2 tests::t001
-PSNORM_EOF
-)"
-
-# Normalize through the same helper. Discriminating power: a counter regex
-# that anchors `(` directly against a digit leaves padded tokens like
-# `( 1/12)` and `(  1/105)` intact while stripping unpadded tokens like
-# `(12/12)` and `(105/105)` on the SAME fixture, producing a
-# partially-normalized, interleaved stream whose sort order flips →
-# assertion (a) fails (#5878). The shipped `[[:space:]]*`-tolerant regex
-# strips every width uniformly → GREEN.
-_PSNORM_PAD_COLD_NORM="$(printf '%s\n' "$_PSNORM_PAD_COLD_INPUT" | _passset_normalize_nextest)"
-_PSNORM_PAD_WARM_NORM="$(printf '%s\n' "$_PSNORM_PAD_WARM_INPUT" | _passset_normalize_nextest)"
-
-assert "PS-NORM: nextest normalized output is byte-identical across PADDED progress-counter assignment (#5878)" \
-    test "$_PSNORM_PAD_COLD_NORM" = "$_PSNORM_PAD_WARM_NORM"
-
-# ── Derived PASS count must be exactly 4 (the preceding byte-identity
-# assertion already proves cold == warm, so cross-comparing the two counts
-# would be tautological; asserting the absolute value instead genuinely
-# discriminates a normalizer that drops or duplicates a result line) ──────
-_PSNORM_PAD_COLD_PASS="$(printf '%s\n' "$_PSNORM_PAD_COLD_NORM" | grep -c 'PASS' || echo 0)"
-_PSNORM_PAD_WARM_PASS="$(printf '%s\n' "$_PSNORM_PAD_WARM_NORM" | grep -c 'PASS' || echo 0)"
-assert "PS-NORM: derived PASS count for padded progress-counter arm (cold) is exactly 4 (#5878)" \
-    test "$_PSNORM_PAD_COLD_PASS" -eq 4
-assert "PS-NORM: derived PASS count for padded progress-counter arm (warm) is exactly 4 (#5878)" \
-    test "$_PSNORM_PAD_WARM_PASS" -eq 4
-
-# ── Cargo-test fallback regression guard ─────────────────────────────────────
-# Cargo-test `... ok/FAILED/ignored` lines carry no timing column; they are
-# normalized by the cargo branch (grep + sort only, no sed strip).  Assert that
-# two different emission orderings of the same tests sort to byte-identical
-# output — regression guard confirming the cargo-test branch is unaffected.
-_PSNORM_CT_FWD="$(printf 'test a::smoke ... ok\ntest b::smoke ... ok\n' | \
-    _passset_normalize_cargo_test)"
-_PSNORM_CT_REV="$(printf 'test b::smoke ... ok\ntest a::smoke ... ok\n' | \
-    _passset_normalize_cargo_test)"
-assert "PS-NORM: cargo-test lines normalize stably via _passset_normalize_cargo_test" \
-    test "$_PSNORM_CT_FWD" = "$_PSNORM_CT_REV"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Block PS-RC — run_passset() rc classification (ALWAYS-RUN, task #5885)
-#
-# Charter: unit + wiring coverage for the rc-classification layer that keeps
-# run_passset() from swallowing cargo's exit status with `|| true`. Nothing
-# in this block invokes a real cargo build — arm A is pure-function table
-# testing, arm B is a diagnostic-emitter contract test, and arms C/D drive
-# run_passset() end-to-end through the _PSRC_STUB_DIR canned cargo (prereq
-# above) — so the whole block runs in milliseconds, always, on every host.
-#
-# Background (#5885): run_passset()'s nextest AND cargo-test branches both
-# discard cargo's exit code via `| _passset_normalize_* || true`. One side
-# failing to build silently empties that side's pass-set, which Block PS's
-# identity assert (`_PS_COLD = _PS_WARM`) misreports as "warm-lane test
-# identifiers == cold control" mismatch — sending the reader hunting a
-# CoW-divergence bug that does not exist. Worse: if BOTH sides fail to
-# build, both emit the identical `passed=0 failed=0` string and the identity
-# assert reports a false GREEN on a workspace that never compiled (arm C4
-# below reproduces this directly).
-#
-# _passset_classify_rc(runner, rc, nresults) is the pure classifier this
-# block exists to pin. Its rc table is EMPIRICALLY PROBED on this host, not
-# guessed:
-#   cargo-nextest 0.9.136:
-#     rc=0   → all tests ran, none failed                    → ok
-#     rc=4   → no tests were run at all                       → no-tests-run
-#     rc=100 → an HONEST test failure (PASS/FAIL lines present) → test-failures,
-#              UNLESS nresults==0 too — rc=100 with ZERO parsed result lines
-#              means the normalizer parsed nothing (output-format drift, the
-#              #5878 shape), not an honest failure, so THAT combination is
-#              runner-error instead (amendment; arm A pins both rows).
-#     rc=101 → a BUILD failure (zero PASS/FAIL/SKIP lines)      → build-failure
-#   cargo test (libtest): rc=101 on BOTH a compile failure AND an honest
-#     test failure — the exit code ALONE cannot distinguish them, which is
-#     why the classifier also takes nresults (the count of parsed
-#     `test … ok/FAILED/ignored` lines): zero → build-failure, nonzero →
-#     test-failures. Any OTHER nonzero rc (127 command-not-found, a signal
-#     death, a bad manifest/argument, …) is runner-error, NOT build-failure —
-#     101 is the only code libtest overloads this way, so routing every
-#     nonzero rc through the same build-failure label would misdiagnose things
-#     that have nothing to do with a compile error (amendment; arm A pins this).
-#
-# Discriminating power: the nextest 100→test-failures row is what stops this
-# guard from firing on an honest test failure (the failure mode the task
-# explicitly warns against); the 101→build-failure row is the misdiagnosis
-# this task exists to fix; the nresults-gated 100 row and the cargo-test
-# non-101→runner-error row (both added in the amendment pass) keep those two
-# same guarantees from leaking into their respective ambiguous edges.
-#
-# Every table-row assertion below captures via `"$(_passset_classify_rc …
-# 2>/dev/null || true)"`, so a missing or failing classifier is one clean
-# per-row assertion FAIL instead of a set -euo pipefail abort of the whole
-# script.
-# ─────────────────────────────────────────────────────────────────────────────
-echo ""
-echo "--- Block PS-RC: run_passset() rc classification (#5885) ---"
-
-# ── Arm A: _passset_classify_rc <runner> <rc> <nresults> truth table ────────
-# nextest rows
-_PSRC_A_NX_OK="$(_passset_classify_rc nextest 0 2 2>/dev/null || true)"
-_PSRC_A_NX_NORESULT_RC0="$(_passset_classify_rc nextest 0 0 2>/dev/null || true)"
-_PSRC_A_NX_NOTESTS="$(_passset_classify_rc nextest 4 0 2>/dev/null || true)"
-_PSRC_A_NX_TESTFAIL="$(_passset_classify_rc nextest 100 2 2>/dev/null || true)"
-_PSRC_A_NX_BUILDFAIL="$(_passset_classify_rc nextest 101 0 2>/dev/null || true)"
-_PSRC_A_NX_RUNNERERR="$(_passset_classify_rc nextest 137 0 2>/dev/null || true)"
-# amendment: rc=100 (nextest's "honest test failure" code) with ZERO parsed
-# result lines is the exact false-green shape #5878 already showed us once —
-# the normalizer parsed nothing, so this is NOT an honest test failure.
-_PSRC_A_NX_TESTFAIL_ZERONRESULTS="$(_passset_classify_rc nextest 100 0 2>/dev/null || true)"
-
-# cargo-test rows
-_PSRC_A_CT_OK="$(_passset_classify_rc cargo-test 0 2 2>/dev/null || true)"
-_PSRC_A_CT_NORESULT_RC0="$(_passset_classify_rc cargo-test 0 0 2>/dev/null || true)"
-_PSRC_A_CT_TESTFAIL="$(_passset_classify_rc cargo-test 101 2 2>/dev/null || true)"
-_PSRC_A_CT_BUILDFAIL="$(_passset_classify_rc cargo-test 101 0 2>/dev/null || true)"
-# amendment: rc=127 (command-not-found) is NOT the ambiguous libtest
-# compile-vs-test code (101) — must not be mislabeled build-failure.
-_PSRC_A_CT_RUNNERERR="$(_passset_classify_rc cargo-test 127 0 2>/dev/null || true)"
-
-# unknown-runner row
-_PSRC_A_UNKNOWN="$(_passset_classify_rc bogus 0 2 2>/dev/null || true)"
-
-assert "PS-RC A: nextest rc=0 nresults=2 → ok" \
-    test "$_PSRC_A_NX_OK" = "ok"
-assert "PS-RC A: nextest rc=0 nresults=0 → no-tests-run" \
-    test "$_PSRC_A_NX_NORESULT_RC0" = "no-tests-run"
-assert "PS-RC A: nextest rc=4 nresults=0 → no-tests-run" \
-    test "$_PSRC_A_NX_NOTESTS" = "no-tests-run"
-assert "PS-RC A: nextest rc=100 nresults=2 → test-failures (NOT a build failure — must not fire on honest test failures)" \
-    test "$_PSRC_A_NX_TESTFAIL" = "test-failures"
-assert "PS-RC A: nextest rc=101 nresults=0 → build-failure (the #5885 defect this task fixes)" \
-    test "$_PSRC_A_NX_BUILDFAIL" = "build-failure"
-assert "PS-RC A: nextest rc=137 nresults=0 → runner-error" \
-    test "$_PSRC_A_NX_RUNNERERR" = "runner-error"
-assert "PS-RC A: nextest rc=100 nresults=0 → runner-error, NOT test-failures (zero parsed results means the normalizer saw nothing — output-format drift/#5878, not an honest test failure)" \
-    test "$_PSRC_A_NX_TESTFAIL_ZERONRESULTS" = "runner-error"
-
-assert "PS-RC A: cargo-test rc=0 nresults=2 → ok" \
-    test "$_PSRC_A_CT_OK" = "ok"
-assert "PS-RC A: cargo-test rc=0 nresults=0 → no-tests-run" \
-    test "$_PSRC_A_CT_NORESULT_RC0" = "no-tests-run"
-assert "PS-RC A: cargo-test rc=101 nresults=2 → test-failures (libtest's rc=101 is ambiguous; nresults disambiguates)" \
-    test "$_PSRC_A_CT_TESTFAIL" = "test-failures"
-assert "PS-RC A: cargo-test rc=101 nresults=0 → build-failure" \
-    test "$_PSRC_A_CT_BUILDFAIL" = "build-failure"
-assert "PS-RC A: cargo-test rc=127 nresults=0 → runner-error, NOT build-failure (rc≠101 is not the ambiguous libtest code)" \
-    test "$_PSRC_A_CT_RUNNERERR" = "runner-error"
-
-assert "PS-RC A: unknown runner → runner-error (a typo can never silently read as ok)" \
-    test "$_PSRC_A_UNKNOWN" = "runner-error"
-
-# ── Arm B: _passset_report_failure <class> <manifest> <rc> <runner> diagnostic
-# contract. Stderr/stdout captured SEPARATELY via the SG3 idiom (:1424):
-# `2>&1 1>/dev/null` inside the `$( )` routes stderr into the capture and
-# discards stdout; `2>/dev/null` does the inverse. This is the byte-stability
-# guard for Block PS — a diagnostic that leaked onto stdout would corrupt the
-# captured pass-set string run_passset's caller compares.
-_PSRC_B_ERR="$(_passset_report_failure build-failure /nonexistent/Cargo.toml 101 nextest 2>&1 1>/dev/null || true)"
-_PSRC_B_OUT="$(_passset_report_failure build-failure /nonexistent/Cargo.toml 101 nextest 2>/dev/null || true)"
-
-assert "PS-RC B: stderr contains the PASSSET-RUN-FAILURE marker" \
-    bash -c 'printf "%s\n" "$1" | grep -q "PASSSET-RUN-FAILURE"' _ "$_PSRC_B_ERR"
-assert "PS-RC B: stderr names the class (class=build-failure)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "class=build-failure"' _ "$_PSRC_B_ERR"
-assert "PS-RC B: stderr names the rc (rc=101)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "rc=101"' _ "$_PSRC_B_ERR"
-assert "PS-RC B: stderr names the runner (runner=nextest)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "runner=nextest"' _ "$_PSRC_B_ERR"
-assert "PS-RC B: stderr names the manifest path (manifest=/nonexistent/Cargo.toml)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "manifest=/nonexistent/Cargo.toml"' _ "$_PSRC_B_ERR"
-assert "PS-RC B: stderr states this is a build/runner failure, NOT a warm-lane CoW divergence (anti-misdiagnosis)" \
-    bash -c 'printf "%s\n" "$1" | grep -qi "not a warm-lane cow divergence"' _ "$_PSRC_B_ERR"
-assert "PS-RC B: stdout is EMPTY (a diagnostic on stdout would corrupt Block PS's pass-set comparison)" \
-    test -z "$_PSRC_B_OUT"
-
-# Anti-tautology: a second invocation with DIFFERENT class/rc/runner must
-# show those fields tracking the arguments, not a hardcoded string.
-_PSRC_B2_ERR="$(_passset_report_failure runner-error /other/Cargo.toml 137 cargo-test 2>&1 1>/dev/null || true)"
-assert "PS-RC B: second invocation's stderr tracks its OWN class (class=runner-error, not hardcoded)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "class=runner-error"' _ "$_PSRC_B2_ERR"
-assert "PS-RC B: second invocation's stderr tracks its OWN rc (rc=137, not hardcoded)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "rc=137"' _ "$_PSRC_B2_ERR"
-
-# ── Arm C: end-to-end wiring of run_passset()'s NEXTEST branch, driven by the
-# _PSRC_STUB_DIR canned cargo (prereq above) — no real compilation, ms-scale.
-# Each sub-case temp-env-prefixes a single `run_passset` call (bash exports
-# prefix assignments into the environment for that call AND any subprocess
-# it forks — verified: the stub `cargo` sees them), captures stdout via
-# `$( )`, rc via `|| _RC=$?`, and stderr via a trailing `2>"$_PSRC_ERRF"` on
-# the same call (the _refresh_capture idiom, :1112-1128).
-#
-# C2/C3 are "must NOT fire" controls: honest-test-failure and all-pass are
-# not build failures, so run_passset must not report them as one.
-#
-# C1 and C4 are build-failure scenarios: a run_passset that swallows cargo's
-# rc returns 0 and never calls _passset_report_failure, so their rc==3 and
-# marker-present assertions FAIL. C4's byte-equality assertion holds even
-# then, which is the point: the double-build-failure symmetric case produces
-# byte-identical pass-sets, so only the out-of-band rc (also asserted here)
-# can see it.
-echo ""
-echo "--- Block PS-RC arm C: run_passset() nextest-branch wiring ---"
-
-_PSRC_C1_MANIFEST="/nonexistent/psrc-c1/Cargo.toml"
-_PSRC_C1_FIXTURE="$(mktemp /tmp/test-warm-pool-psrc-c1-XXXXXX)"
-_TMPDIRS+=("$_PSRC_C1_FIXTURE")
-cat > "$_PSRC_C1_FIXTURE" << 'PSRC_C1_EOF'
-error[E0433]: failed to resolve: use of undeclared crate or module `foo`
- --> src/lib.rs:3:5
-  |
-3 |     foo::bar();
-  |     ^^^ use of undeclared crate or module `foo`
-
-error: could not compile `warm_leaf` (lib) due to 1 previous error
-PSRC_C1_EOF
-
-# (C1) canned BUILD FAILURE: zero PASS/FAIL/SKIP lines, rc=101.
-_PSRC_C1_RC=0
-> "$_PSRC_ERRF"
-_PSRC_C1_OUT="$(
-    PATH="$_PSRC_STUB_DIR:$_PSRC_STUB_DIR_NEXTEST:$PATH" \
-    REIFY_TEST_PASSSET_CALLS="$_PSRC_CALLS_FILE" \
-    REIFY_TEST_PASSSET_NEXTEST=1 \
-    REIFY_TEST_PASSSET_OUT="$_PSRC_C1_FIXTURE" \
-    REIFY_TEST_PASSSET_RC=101 \
-        run_passset "$_PSRC_C1_MANIFEST" 2>"$_PSRC_ERRF"
-)" || _PSRC_C1_RC=$?
-_PSRC_C1_ERR="$(cat "$_PSRC_ERRF")"
-
-assert "PS-RC C1: build failure (nextest, rc=101, zero result lines) → run_passset returns exactly 3" \
-    test "$_PSRC_C1_RC" -eq 3
-assert "PS-RC C1: stderr carries the PASSSET-RUN-FAILURE marker" \
-    bash -c 'printf "%s\n" "$1" | grep -q "PASSSET-RUN-FAILURE"' _ "$_PSRC_C1_ERR"
-assert "PS-RC C1: stderr names the manifest path passed in" \
-    bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' _ "$_PSRC_C1_ERR" "$_PSRC_C1_MANIFEST"
-assert "PS-RC C1: stdout keeps the unchanged passed=0 failed=0 shape" \
-    bash -c 'test "$(printf "%s\n" "$1" | head -1)" = "passed=0 failed=0"' _ "$_PSRC_C1_OUT"
-
-# (C2) canned HONEST TEST FAILURE: real-shaped nextest output, one PASS + one
-# FAIL line, rc=100 — the guard must NOT fire on this.
-_PSRC_C2_MANIFEST="/nonexistent/psrc-c2/Cargo.toml"
-_PSRC_C2_FIXTURE="$(mktemp /tmp/test-warm-pool-psrc-c2-XXXXXX)"
-_TMPDIRS+=("$_PSRC_C2_FIXTURE")
-cat > "$_PSRC_C2_FIXTURE" << 'PSRC_C2_EOF'
-  PASS [   0.012s] warm_dep tests::dep_smoke
-  FAIL [   0.008s] warm_leaf tests::leaf_smoke
-PSRC_C2_EOF
-
-_PSRC_C2_RC=0
-> "$_PSRC_ERRF"
-_PSRC_C2_OUT="$(
-    PATH="$_PSRC_STUB_DIR:$_PSRC_STUB_DIR_NEXTEST:$PATH" \
-    REIFY_TEST_PASSSET_CALLS="$_PSRC_CALLS_FILE" \
-    REIFY_TEST_PASSSET_NEXTEST=1 \
-    REIFY_TEST_PASSSET_OUT="$_PSRC_C2_FIXTURE" \
-    REIFY_TEST_PASSSET_RC=100 \
-        run_passset "$_PSRC_C2_MANIFEST" 2>"$_PSRC_ERRF"
-)" || _PSRC_C2_RC=$?
-_PSRC_C2_ERR="$(cat "$_PSRC_ERRF")"
-
-assert "PS-RC C2: honest test failure (nextest, rc=100) → run_passset returns 0 (guard must NOT fire)" \
-    test "$_PSRC_C2_RC" -eq 0
-assert "PS-RC C2: stderr carries NO PASSSET-RUN-FAILURE marker" \
-    bash -c '! printf "%s\n" "$1" | grep -q "PASSSET-RUN-FAILURE"' _ "$_PSRC_C2_ERR"
-assert "PS-RC C2: stdout's first line is exactly passed=1 failed=1" \
-    bash -c 'test "$(printf "%s\n" "$1" | head -1)" = "passed=1 failed=1"' _ "$_PSRC_C2_OUT"
-
-# (C3) canned ALL PASS: two PASS lines, rc=0.
-_PSRC_C3_MANIFEST="/nonexistent/psrc-c3/Cargo.toml"
-_PSRC_C3_FIXTURE="$(mktemp /tmp/test-warm-pool-psrc-c3-XXXXXX)"
-_TMPDIRS+=("$_PSRC_C3_FIXTURE")
-cat > "$_PSRC_C3_FIXTURE" << 'PSRC_C3_EOF'
-  PASS [   0.012s] warm_dep tests::dep_smoke
-  PASS [   0.008s] warm_leaf tests::leaf_smoke
-PSRC_C3_EOF
-
-_PSRC_C3_RC=0
-> "$_PSRC_ERRF"
-_PSRC_C3_OUT="$(
-    PATH="$_PSRC_STUB_DIR:$_PSRC_STUB_DIR_NEXTEST:$PATH" \
-    REIFY_TEST_PASSSET_CALLS="$_PSRC_CALLS_FILE" \
-    REIFY_TEST_PASSSET_NEXTEST=1 \
-    REIFY_TEST_PASSSET_OUT="$_PSRC_C3_FIXTURE" \
-    REIFY_TEST_PASSSET_RC=0 \
-        run_passset "$_PSRC_C3_MANIFEST" 2>"$_PSRC_ERRF"
-)" || _PSRC_C3_RC=$?
-_PSRC_C3_ERR="$(cat "$_PSRC_ERRF")"
-
-# Expected byte-exact output — empirically verified against the REAL
-# _passset_normalize_nextest run against this exact fixture (not hand-
-# guessed): strips the [ ] timing column, squeezes whitespace, sorts.
-# "PASS warm_dep…" sorts before "PASS warm_leaf…" (d < l).
-_PSRC_C3_EXPECTED="$(printf 'passed=2 failed=0\nPASS warm_dep tests::dep_smoke\nPASS warm_leaf tests::leaf_smoke')"
-
-assert "PS-RC C3: all pass (nextest, rc=0) → run_passset returns 0" \
-    test "$_PSRC_C3_RC" -eq 0
-assert "PS-RC C3: stderr carries NO PASSSET-RUN-FAILURE marker" \
-    bash -c '! printf "%s\n" "$1" | grep -q "PASSSET-RUN-FAILURE"' _ "$_PSRC_C3_ERR"
-assert "PS-RC C3: stdout is byte-equal to the expected passed=2 failed=0 + sorted pass-set" \
-    test "$_PSRC_C3_OUT" = "$_PSRC_C3_EXPECTED"
-
-# (C4) SYMMETRIC FALSE-GREEN NEGATIVE CONTROL: the C1 build-failure fixture,
-# invoked TWICE under different manifest paths standing in for cold/warm.
-_PSRC_C4_COLD_MANIFEST="/nonexistent/psrc-c4-cold/Cargo.toml"
-_PSRC_C4_WARM_MANIFEST="/nonexistent/psrc-c4-warm/Cargo.toml"
-
-_PSRC_C4_COLD_RC=0
-> "$_PSRC_ERRF"
-_PSRC_C4_COLD_OUT="$(
-    PATH="$_PSRC_STUB_DIR:$_PSRC_STUB_DIR_NEXTEST:$PATH" \
-    REIFY_TEST_PASSSET_NEXTEST=1 \
-    REIFY_TEST_PASSSET_OUT="$_PSRC_C1_FIXTURE" \
-    REIFY_TEST_PASSSET_RC=101 \
-        run_passset "$_PSRC_C4_COLD_MANIFEST" 2>"$_PSRC_ERRF"
-)" || _PSRC_C4_COLD_RC=$?
-
-_PSRC_C4_WARM_RC=0
-> "$_PSRC_ERRF"
-_PSRC_C4_WARM_OUT="$(
-    PATH="$_PSRC_STUB_DIR:$_PSRC_STUB_DIR_NEXTEST:$PATH" \
-    REIFY_TEST_PASSSET_NEXTEST=1 \
-    REIFY_TEST_PASSSET_OUT="$_PSRC_C1_FIXTURE" \
-    REIFY_TEST_PASSSET_RC=101 \
-        run_passset "$_PSRC_C4_WARM_MANIFEST" 2>"$_PSRC_ERRF"
-)" || _PSRC_C4_WARM_RC=$?
-
-assert "PS-RC C4: symmetric false-green — cold/warm build-failure pass-sets are BYTE-EQUAL (Block PS's identity assert alone cannot see this)" \
-    test "$_PSRC_C4_COLD_OUT" = "$_PSRC_C4_WARM_OUT"
-assert "PS-RC C4: cold-side rc is 3 (the out-of-band signal that IS able to see it)" \
-    test "$_PSRC_C4_COLD_RC" -eq 3
-assert "PS-RC C4: warm-side rc is 3 (the out-of-band signal that IS able to see it)" \
-    test "$_PSRC_C4_WARM_RC" -eq 3
-
-# ── Arm D: end-to-end wiring of run_passset()'s CARGO-TEST FALLBACK branch.
-# Forced by PATH="$_PSRC_STUB_DIR:/usr/bin:/bin" — a full REPLACEMENT of
-# PATH (not a prepend), so ~/.cargo/bin (and any other real cargo-nextest
-# location) is excluded outright, PLUS REIFY_TEST_PASSSET_NEXTEST=0 so the
-# stub cargo's `nextest --version` probe also fails. Deliberately NO
-# $_PSRC_STUB_DIR_NEXTEST on this PATH (see the prereq header) — that is
-# what makes `command -v cargo-nextest` genuinely fail rather than finding
-# either stub.
-#
-# NON-VACUITY GUARD FIRST: without proving the fallback branch actually ran,
-# a host that happens to ship cargo-nextest under /usr/bin (this one does
-# not — checked) would silently take the NEXTEST branch instead, and every
-# assertion below would test nothing.
-#
-# D1 reds if the cargo-test branch passes the nextest-only
-# `-- --test-output immediate-fail` flag. D2's rc/marker checks red if it
-# swallows the rc. D3 (an honest test failure) is a "must NOT fire" control:
-# the canned stub does not simulate the real libtest flag-rejection, so D3
-# guards against over-firing.
-echo ""
-echo "--- Block PS-RC arm D: run_passset() cargo-test fallback-branch wiring ---"
-
-_PSRC_D2_MANIFEST="/nonexistent/psrc-d2/Cargo.toml"
-_PSRC_D2_FIXTURE="$(mktemp /tmp/test-warm-pool-psrc-d2-XXXXXX)"
-_TMPDIRS+=("$_PSRC_D2_FIXTURE")
-cat > "$_PSRC_D2_FIXTURE" << 'PSRC_D2_EOF'
-error[E0433]: failed to resolve: use of undeclared crate or module `bar`
- --> src/lib.rs:5:5
-  |
-5 |     bar::baz();
-  |     ^^^ use of undeclared crate or module `bar`
-
-error: could not compile `warm_dep` (lib) due to 1 previous error
-PSRC_D2_EOF
-
-> "$_PSRC_CALLS_FILE"
-_PSRC_D2_RC=0
-> "$_PSRC_ERRF"
-_PSRC_D2_OUT="$(
-    PATH="$_PSRC_STUB_DIR:/usr/bin:/bin" \
-    REIFY_TEST_PASSSET_CALLS="$_PSRC_CALLS_FILE" \
-    REIFY_TEST_PASSSET_NEXTEST=0 \
-    REIFY_TEST_PASSSET_OUT="$_PSRC_D2_FIXTURE" \
-    REIFY_TEST_PASSSET_RC=101 \
-        run_passset "$_PSRC_D2_MANIFEST" 2>"$_PSRC_ERRF"
-)" || _PSRC_D2_RC=$?
-_PSRC_D2_ERR="$(cat "$_PSRC_ERRF")"
-_PSRC_D2_CALLS="$(cat "$_PSRC_CALLS_FILE")"
-
-assert "PS-RC D: non-vacuity — the fallback branch actually ran (stub invoked as \`cargo test …\`)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "^cargo test "' _ "$_PSRC_D2_CALLS"
-assert "PS-RC D: non-vacuity — the NEXTEST branch did NOT run (no \`cargo nextest run\` recorded)" \
-    bash -c '! printf "%s\n" "$1" | grep -q "cargo nextest run"' _ "$_PSRC_D2_CALLS"
-
-# (D1) --test-output is a NEXTEST-only flag; libtest rejects it with
-# `error: Unrecognized option: 'test-output'` (verified empirically on this
-# host), making the fallback branch emit zero result lines UNCONDITIONALLY.
-assert "PS-RC D1: recorded argv carries NO --test-output token (nextest-only flag; libtest rejects it)" \
-    bash -c '! printf "%s\n" "$1" | grep -q -- "--test-output"' _ "$_PSRC_D2_CALLS"
-
-# (D2) canned COMPILE FAILURE: zero `test … ok` lines, rc=101.
-assert "PS-RC D2: compile failure (cargo-test, rc=101, zero result lines) → run_passset returns exactly 3" \
-    test "$_PSRC_D2_RC" -eq 3
-assert "PS-RC D2: stderr carries the PASSSET-RUN-FAILURE marker" \
-    bash -c 'printf "%s\n" "$1" | grep -q "PASSSET-RUN-FAILURE"' _ "$_PSRC_D2_ERR"
-assert "PS-RC D2: stderr names class=build-failure" \
-    bash -c 'printf "%s\n" "$1" | grep -q "class=build-failure"' _ "$_PSRC_D2_ERR"
-assert "PS-RC D2: stderr names runner=cargo-test" \
-    bash -c 'printf "%s\n" "$1" | grep -q "runner=cargo-test"' _ "$_PSRC_D2_ERR"
-# amendment: the cargo-test branch's counterpart to C1's stdout-shape check —
-# run_passset()'s docblock claims the pass-set is printed to stdout BEFORE
-# the fatal return on BOTH branches; only C1 pinned that for nextest. Without
-# this, a regression that swapped the printf/return order (or dropped the
-# printf) in the cargo-test branch ONLY would go undetected.
-assert "PS-RC D2: stdout keeps the unchanged passed=0 failed=0 ignored=0 shape" \
-    bash -c 'test "$(printf "%s\n" "$1" | head -1)" = "passed=0 failed=0 ignored=0"' _ "$_PSRC_D2_OUT"
-
-# (D3) canned TEST FAILURE: rc=101 — the SAME rc a compile failure produces
-# under libtest — so only the result-line count (not rc alone) can tell
-# them apart. The guard must NOT fire on this.
-_PSRC_D3_MANIFEST="/nonexistent/psrc-d3/Cargo.toml"
-_PSRC_D3_FIXTURE="$(mktemp /tmp/test-warm-pool-psrc-d3-XXXXXX)"
-_TMPDIRS+=("$_PSRC_D3_FIXTURE")
-cat > "$_PSRC_D3_FIXTURE" << 'PSRC_D3_EOF'
-running 2 tests
-test a::smoke ... ok
-test b::smoke ... FAILED
-
-failures:
-    b::smoke
-
-test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
-PSRC_D3_EOF
-
-_PSRC_D3_RC=0
-> "$_PSRC_ERRF"
-_PSRC_D3_OUT="$(
-    PATH="$_PSRC_STUB_DIR:/usr/bin:/bin" \
-    REIFY_TEST_PASSSET_NEXTEST=0 \
-    REIFY_TEST_PASSSET_OUT="$_PSRC_D3_FIXTURE" \
-    REIFY_TEST_PASSSET_RC=101 \
-        run_passset "$_PSRC_D3_MANIFEST" 2>"$_PSRC_ERRF"
-)" || _PSRC_D3_RC=$?
-_PSRC_D3_ERR="$(cat "$_PSRC_ERRF")"
-
-assert "PS-RC D3: honest test failure (cargo-test, rc=101 — SAME rc as a compile failure) → run_passset returns 0 (guard must NOT fire)" \
-    test "$_PSRC_D3_RC" -eq 0
-assert "PS-RC D3: stderr carries NO PASSSET-RUN-FAILURE marker" \
-    bash -c '! printf "%s\n" "$1" | grep -q "PASSSET-RUN-FAILURE"' _ "$_PSRC_D3_ERR"
-assert "PS-RC D3: stdout's first line is exactly passed=1 failed=1 ignored=0" \
-    bash -c 'test "$(printf "%s\n" "$1" | head -1)" = "passed=1 failed=1 ignored=0"' _ "$_PSRC_D3_OUT"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Block PG — Provenance-guard refusal + rename-negative-control (ALWAYS-RUN)
-#
-# B12: provenance-guard refusal assertions — exercising the REAL
-#   refresh-warm-base.sh under the passthrough cp stub:
-#   (a) WIP dirty lane + any --landed-commit → REFUSED (WIP check fires first)
-#   (b) missing --landed-commit on clean lane → REFUSED (provenance required)
-#   (c) wrong --landed-commit sha on clean lane → REFUSED (head mismatch)
-#   (+) positive: clean lane + correct sha → exits 0 (form-agnostic; NOT
-#       asserting dir-vs-symlink — that is the SGSWAP* block's job)
-# B11 NEGATIVE CONTROL (always-run, FS-agnostic): plain mv -T over a populated
-#   dir fails with ENOTEMPTY — documents why symlink-gen is required.
-# ─────────────────────────────────────────────────────────────────────────────
-echo ""
-echo "--- Block PG: provenance-guard refusal + rename negative control ---"
-
-# ── PG fixtures ──────────────────────────────────────────────────────────────
-_PG_PARENT="$(mktemp -d /tmp/test-warm-pool-PG-XXXXXX)"
-_TMPDIRS+=("$_PG_PARENT")
-
-# Advancing lanes — each lives in its own subdir so their git repos don't nest.
-# _mk_*_advancing_lane creates $parent/lane; outputs that path.
-_PG_WIP_LANE="$(_mk_wip_advancing_lane "$_PG_PARENT/wip")"
-_PG_CLEAN_LANE_B="$(_mk_clean_advancing_lane "$_PG_PARENT/cln-b")"
-_PG_CLEAN_LANE_C="$(_mk_clean_advancing_lane "$_PG_PARENT/cln-c")"
-_PG_CLEAN_LANE_POS="$(_mk_clean_advancing_lane "$_PG_PARENT/pos")"
-
-# Correct HEAD sha for the WIP lane (WIP check fires before sha comparison)
-# and for the positive control lane.
-_PG_WIP_HEAD="$(git -C "$_PG_WIP_LANE" rev-parse HEAD)"
-_PG_POS_HEAD="$(git -C "$_PG_CLEAN_LANE_POS" rev-parse HEAD)"
-
-# Base dirs (absent initially; parent is $_PG_PARENT which exists)
-_PG_BASE_A="$_PG_PARENT/base-a"
-_PG_BASE_B="$_PG_PARENT/base-b"
-_PG_BASE_C="$_PG_PARENT/base-c"
-_PG_BASE_POS="$_PG_PARENT/base-pos"
-
-# ── B12a: WIP dirty lane → refused ───────────────────────────────────────────
-# Passes the lane's own HEAD as --landed-commit (correct sha, but WIP check
-# fires first and must refuse regardless of the sha).
-_refresh_capture "$_PG_WIP_LANE/target" "$_PG_BASE_A" \
-    --landed-commit "$_PG_WIP_HEAD"
-assert "B12a: WIP lane refresh exits non-zero (provenance refused)" \
-    test "$RC" -ne 0
-assert "B12a: stderr names WIP/provenance refusal (actionable)" \
-    bash -c 'printf "%s\n" "$1" | grep -qiE "wip|dirty|uncommitted|provenance|tracked"' _ "$ERR_OUT"
-assert "B12a: base NOT created after WIP refusal (no swap)" \
-    bash -c '[ ! -e "$1" ]' _ "$_PG_BASE_A"
-
-# ── B12b: missing --landed-commit on clean lane → refused ─────────────────────
-# No --landed-commit at all; a clean lane that would otherwise succeed.
-_refresh_capture "$_PG_CLEAN_LANE_B/target" "$_PG_BASE_B"
-assert "B12b: missing --landed-commit exits non-zero (provenance refused)" \
-    test "$RC" -ne 0
-assert "B12b: stderr names landed-commit/provenance required (actionable)" \
-    bash -c 'printf "%s\n" "$1" | grep -qiE "landed.commit|provenance"' _ "$ERR_OUT"
-assert "B12b: base NOT created after missing --landed-commit (no swap)" \
-    bash -c '[ ! -e "$1" ]' _ "$_PG_BASE_B"
-
-# ── B12c: wrong --landed-commit sha → refused ─────────────────────────────────
-_refresh_capture "$_PG_CLEAN_LANE_C/target" "$_PG_BASE_C" \
-    --landed-commit "0000000000000000000000000000000000000000"
-assert "B12c: wrong --landed-commit sha exits non-zero (head mismatch refused)" \
-    test "$RC" -ne 0
-assert "B12c: stderr names head mismatch (actionable)" \
-    bash -c 'printf "%s\n" "$1" | grep -qiE "head|mismatch"' _ "$ERR_OUT"
-assert "B12c: base NOT created after head mismatch refusal (no swap)" \
-    bash -c '[ ! -e "$1" ]' _ "$_PG_BASE_C"
-
-# ── Positive control: clean lane + correct --landed-commit → exits 0 ──────────
-# Form-agnostic: asserts RC=0 only; NOT dir-vs-symlink (SGSWAP*'s job).
-_refresh_capture "$_PG_CLEAN_LANE_POS/target" "$_PG_BASE_POS" \
-    --landed-commit "$_PG_POS_HEAD"
-assert "PG-pos: clean lane + correct --landed-commit exits 0 (positive control)" \
-    test "$RC" -eq 0
-
-# ── B11 NEGATIVE CONTROL: mv -T over populated dir fails (ENOTEMPTY) ──────────
-# Always-run, FS-agnostic (coreutils). Documents why symlink-gen is required:
-# plain rename(2) / mv -T CANNOT replace a non-empty directory
-# (host-confirmed ENOTEMPTY errno 39).
-_B11_NC_SRC="$(mktemp -d /tmp/test-warm-pool-B11NC-src-XXXXXX)"
-_B11_NC_DST="$(mktemp -d /tmp/test-warm-pool-B11NC-dst-XXXXXX)"
-_TMPDIRS+=("$_B11_NC_SRC" "$_B11_NC_DST")
-touch "$_B11_NC_DST/existing-file"
-_B11_NC_RC=0
-_B11_NC_ERR="$(mv -T "$_B11_NC_SRC" "$_B11_NC_DST" 2>&1)" || _B11_NC_RC=$?
-assert "B11-NC: mv -T over populated dir exits non-zero (ENOTEMPTY — symlink-gen required)" \
-    test "$_B11_NC_RC" -ne 0
-assert "B11-NC: mv -T error names directory not empty (ENOTEMPTY message)" \
-    bash -c 'printf "%s\n" "$1" | grep -qiE "not empty|directory"' _ "$_B11_NC_ERR"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Block PG: symlink-gen swap mechanics (ALWAYS-RUN)
-#
-# Via _refresh_capture under the passthrough cp stub:
-#   (SGSWAP1+2) First refresh on absent base → <base> is a SYMLINK whose
-#     target is a real dir <base>.gen.<N> populated with the advancing content.
-#   (SGSWAP3) Bootstrap: refreshing when <base> is a pre-existing REAL dir
-#     converts it to the symlink-gen scheme (old content renamed intact to a
-#     retired gen, <base> becomes a symlink to the NEW gen); a flock -s reader
-#     is held on gen.1.lock during refresh so the in-refresh GC defers rm —
-#     the retained retired gen is then asserted concretely (mirrors SGSWAP4).
-#   (SGSWAP4) Second refresh: advances to <base>.gen.<N+1>, atomically re-points
-#     the symlink (readlink changes), and the prior gen dir still exists on disk
-#     immediately after the flip (retained, not yet GC'd).
-#
-# A refresh that regresses to an in-place mv swap leaves <base> a REAL dir
-# (never a symlink), so the symlink assertions fail.
-# ─────────────────────────────────────────────────────────────────────────────
-echo ""
-echo "--- Block PG: symlink-gen swap mechanics ---"
-
-# ── SGSWAP fixtures ──────────────────────────────────────────────────────────
-_SGSWAP_PARENT="$(mktemp -d /tmp/test-warm-pool-SGSWAP-XXXXXX)"
-_TMPDIRS+=("$_SGSWAP_PARENT")
-
-# One clean advancing lane shared by all sub-tests
-_SGSWAP_LANE="$(_mk_clean_advancing_lane "$_SGSWAP_PARENT/adv")"
-_SGSWAP_LANE_HEAD="$(git -C "$_SGSWAP_LANE" rev-parse HEAD)"
-
-# Base paths (all absent initially or set up per sub-test)
-_SGSWAP_BASE_FRESH="$_SGSWAP_PARENT/base-fresh"    # absent → SGSWAP1+2
-_SGSWAP_BASE_BOOT="$_SGSWAP_PARENT/base-boot"      # pre-existing real dir → SGSWAP3
-_SGSWAP_BASE_SECOND="$_SGSWAP_PARENT/base-second"  # absent → two refreshes → SGSWAP4
-
-# ── SGSWAP1+2: first refresh on absent base → symlink → populated gen dir ─────
-_refresh_capture "$_SGSWAP_LANE/target" "$_SGSWAP_BASE_FRESH" \
-    --landed-commit "$_SGSWAP_LANE_HEAD"
-assert "SGSWAP1: first refresh on absent base exits 0" \
-    test "$RC" -eq 0
-assert "SGSWAP1: <base> is a SYMLINK after first refresh" \
-    test "$REFRESH_BASE_IS_SYMLINK" = "1"
-assert "SGSWAP1: symlink target is a real <base>.gen.<N> dir" \
-    bash -c '[ -d "$1.gen.1" ] || ls -d "$1".gen.* 2>/dev/null | grep -qv partial' \
-        _ "$_SGSWAP_BASE_FRESH"
-assert "SGSWAP2: symlink resolves to populated dir (advancing content present)" \
-    bash -c '[ -f "$(readlink -f "$1")/debug/placeholder" ]' _ "$_SGSWAP_BASE_FRESH"
-
-# ── SGSWAP3: bootstrap — pre-existing REAL dir base → convert to symlink-gen ──
-# Bootstrap renames the pre-existing real dir to a retired gen (old content
-# preserved intact under the new name, not clobbered/recreated); a flock -s
-# reader is held on gen.1.lock during the refresh so the in-refresh GC's
-# flock -n -x fails → gen.1 is retained for the assertion (mirrors SGSWAP4).
-mkdir -p "$_SGSWAP_BASE_BOOT/debug"
-echo "pre-existing-content" > "$_SGSWAP_BASE_BOOT/debug/old-artifact"
-# Hold a reader lock on gen.1 BEFORE the bootstrap refresh. Rationale: a fresh
-# bootstrap (no pre-existing .gen.*) deterministically computes next_gen=1,
-# renames the real dir to .gen.1, then creates .gen.2; holding flock -s on
-# gen.1.lock makes the in-refresh GC's flock -n -x fail → gen.1 is retained.
-_SGSWAP3_LOCK="${_SGSWAP_BASE_BOOT}.gen.1.lock"
-_SGSWAP3_READY="$_SGSWAP_PARENT/sgswap3-reader-ready"
-touch "$_SGSWAP3_LOCK" 2>/dev/null || true
-( flock -s 201; touch "$_SGSWAP3_READY" 201>&-; exec sleep 120 ) 201>"$_SGSWAP3_LOCK" &
-_SGSWAP3_READER_PID=$!
-# Causal handshake: wait until reader has acquired flock -s (replaces fixed sleep 0.1 — #4847)
-holder_wait_for_marker "$_SGSWAP3_READY" 150
-_refresh_capture "$_SGSWAP_LANE/target" "$_SGSWAP_BASE_BOOT" \
-    --landed-commit "$_SGSWAP_LANE_HEAD"
-# Capture live gen + identify the retained retired gen before releasing the reader.
-_SGSWAP3_LIVE_GEN="$(readlink "$_SGSWAP_BASE_BOOT" 2>/dev/null || echo "")"
-_SGSWAP3_RETIRED_GEN=""
-for _sgd in "${_SGSWAP_BASE_BOOT}.gen."*; do
-    [ -d "$_sgd" ] || continue
-    _sgn="${_sgd##*.gen.}"
-    case "$_sgn" in *[!0-9]*) continue ;; esac
-    [ "$_sgd" != "$_SGSWAP3_LIVE_GEN" ] && _SGSWAP3_RETIRED_GEN="$_sgd"
-done
-# Release the reader lock (was only needed to hold gen.1 alive during the refresh)
-kill "$_SGSWAP3_READER_PID" 2>/dev/null || true; wait "$_SGSWAP3_READER_PID" 2>/dev/null || true
-assert "SGSWAP3: bootstrap refresh on real-dir base exits 0" \
-    test "$RC" -eq 0
-assert "SGSWAP3: <base> is a SYMLINK after bootstrap refresh" \
-    test "$REFRESH_BASE_IS_SYMLINK" = "1"
-assert "SGSWAP3: a concrete retired gen was identified (not reaped during refresh)" \
-    bash -c '[ -n "$1" ]' _ "$_SGSWAP3_RETIRED_GEN"
-assert "SGSWAP3: retired gen dir still exists on disk" \
-    bash -c '[ -d "$1" ]' _ "$_SGSWAP3_RETIRED_GEN"
-assert "SGSWAP3: retired gen holds original old content (renamed intact, not clobbered)" \
-    bash -c '[ -f "$1/debug/old-artifact" ] && [ "$(cat "$1/debug/old-artifact")" = "pre-existing-content" ]' \
-        _ "$_SGSWAP3_RETIRED_GEN"
-assert "SGSWAP3: retired gen is a different dir than the live gen (anti-tautology)" \
-    bash -c '[ "$1" != "$2" ]' _ "$_SGSWAP3_RETIRED_GEN" "$_SGSWAP3_LIVE_GEN"
-assert "SGSWAP3: <base> symlink points to new gen (advancing content present)" \
-    bash -c '[ -f "$(readlink -f "$1")/debug/placeholder" ]' _ "$_SGSWAP_BASE_BOOT"
-
-# ── SGSWAP4: second refresh → gen advances, prior gen retained (GC deferred) ──
-# First refresh: creates gen.1
-_refresh_capture "$_SGSWAP_LANE/target" "$_SGSWAP_BASE_SECOND" \
-    --landed-commit "$_SGSWAP_LANE_HEAD"
-_SGSWAP_GEN1_LINK="$(readlink "$_SGSWAP_BASE_SECOND" 2>/dev/null || echo "")"
-# Hold a reader lock on gen.1 BEFORE the second refresh so the D10 GC defers
-# the rm (flock -n -x on the gen's lock will fail → skip, reap on a later refresh).
-# This demonstrates "retained for GC" behavior with the active reader.
-_SGSWAP4_LOCK="${_SGSWAP_GEN1_LINK}.lock"
-_SGSWAP4_READY="$_SGSWAP_PARENT/sgswap4-reader-ready"
-touch "$_SGSWAP4_LOCK" 2>/dev/null || true
-( flock -s 200; touch "$_SGSWAP4_READY" 200>&-; exec sleep 120 ) 200>"$_SGSWAP4_LOCK" &
-_SGSWAP4_READER_PID=$!
-# Causal handshake: wait until reader has acquired flock -s (replaces fixed sleep 0.1 — #4847)
-holder_wait_for_marker "$_SGSWAP4_READY" 150
-# Second refresh: creates gen.2, re-points symlink; gen.1 GC deferred (reader holds lock)
-_refresh_capture "$_SGSWAP_LANE/target" "$_SGSWAP_BASE_SECOND" \
-    --landed-commit "$_SGSWAP_LANE_HEAD"
-_SGSWAP_GEN2_LINK="$(readlink "$_SGSWAP_BASE_SECOND" 2>/dev/null || echo "")"
-# Release the reader lock (was only needed to hold gen.1 alive for the assertion)
-kill "$_SGSWAP4_READER_PID" 2>/dev/null || true; wait "$_SGSWAP4_READER_PID" 2>/dev/null || true
-assert "SGSWAP4: second refresh exits 0" \
-    test "$RC" -eq 0
-assert "SGSWAP4: <base> is still a SYMLINK after second refresh" \
-    test "$REFRESH_BASE_IS_SYMLINK" = "1"
-assert "SGSWAP4: symlink re-pointed (gen link changed between refreshes)" \
-    bash -c '[ -n "$1" ] && [ "$1" != "$2" ]' _ "$_SGSWAP_GEN2_LINK" "$_SGSWAP_GEN1_LINK"
-assert "SGSWAP4: prior gen dir still exists after flip (GC deferred while reader held lock)" \
-    bash -c '[ -d "$1" ]' _ "$_SGSWAP_GEN1_LINK"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Block PG: reader-refcount GC (ALWAYS-RUN)
-#
-# With a symlink-gen base established (≥1 retired gen present):
-#   (GC1) simulate an in-flight clone holding a shared lock on the retired gen's
-#         lock file (flock -s <base>.gen.<K>.lock); run a refresh; assert the
-#         retired gen dir is NOT removed while the reader holds the lock.
-#   (GC2) release the reader lock; run another refresh; assert the now-unreferenced
-#         retired gen IS reaped (GC'd) — the dir entry removed.
-#
-# FS-agnostic (flock + rm only); runs always-run in default CI.
-# GC2 is the discriminating assertion: a refresh that retains retired gens but
-# never reaps them fails it. GC1 alone cannot discriminate, because a
-# never-reap refresh passes it for the wrong reason, which is why GC1 and GC2
-# run as a pair.
-# ─────────────────────────────────────────────────────────────────────────────
-echo ""
-echo "--- Block PG: reader-refcount GC ---"
-
-# ── GC fixtures: establish a base with at least one retired gen ───────────────
-_GC_PARENT="$(mktemp -d /tmp/test-warm-pool-GC-XXXXXX)"
-_TMPDIRS+=("$_GC_PARENT")
-
-_GC_LANE="$(_mk_clean_advancing_lane "$_GC_PARENT/adv")"
-_GC_LANE_HEAD="$(git -C "$_GC_LANE" rev-parse HEAD)"
-_GC_BASE="$_GC_PARENT/base"
-
-# First refresh: creates gen.1, symlink → gen.1
-_refresh_capture "$_GC_LANE/target" "$_GC_BASE" --landed-commit "$_GC_LANE_HEAD"
-_GC_GEN1_PATH="$(readlink "$_GC_BASE" 2>/dev/null || echo "")"
-
-# Acquire a persistent reader lock on gen.1 BEFORE the second refresh.
-# This serves double duty:
-#   (a) prevents the D10 GC from reaping gen.1 during the second refresh
-#       (fixture integrity — without this, gen.1 would be immediately reaped
-#       since no reader is present, leaving _GC_RETIRED_GEN empty)
-#   (b) is the active reader flock -s we test GC1 against in the third refresh
-_GC_LOCK_FILE="${_GC_GEN1_PATH}.lock"
-_GC_READY="$_GC_PARENT/gc-reader-ready"
-touch "$_GC_LOCK_FILE" 2>/dev/null || true
-( flock -s 200; touch "$_GC_READY" 200>&-; exec sleep 120 ) 200>"$_GC_LOCK_FILE" &
-_GC_READER_PID=$!
-# Causal handshake: wait until reader has acquired flock -s (replaces fixed sleep 0.2 — #4847)
-holder_wait_for_marker "$_GC_READY" 150
-
-# Second refresh: creates gen.2, symlink → gen.2; gen.1 GC deferred (reader holds lock)
-_refresh_capture "$_GC_LANE/target" "$_GC_BASE" --landed-commit "$_GC_LANE_HEAD"
-
-# Identify the retired gen (gen.1, preserved due to reader lock)
-_GC_LIVE_GEN="$(readlink "$_GC_BASE" 2>/dev/null || echo "")"
-_GC_RETIRED_GEN=""
-for _gd in "${_GC_BASE}.gen."*; do
-    [ -d "$_gd" ] || continue
-    _gn="${_gd##*.gen.}"
-    case "$_gn" in *[!0-9]*) continue ;; esac
-    [ "$_gd" != "$_GC_LIVE_GEN" ] && _GC_RETIRED_GEN="$_gd"
-done
-
-# ── GC1: retired gen NOT removed while reader holds shared flock ──────────────
-# The persistent reader (started above) holds flock -s on _GC_LOCK_FILE.
-# Run a third refresh; the GC attempt should find the lock held → skip rm.
-_refresh_capture "$_GC_LANE/target" "$_GC_BASE" --landed-commit "$_GC_LANE_HEAD"
-assert "GC1: third refresh exits 0 (GC attempt with active reader)" \
-    test "$RC" -eq 0
-assert "GC1: retired gen NOT removed while reader holds shared flock" \
-    bash -c '[ -d "$1" ]' _ "$_GC_RETIRED_GEN"
-# Release the persistent reader — gen.1 lock is now free for GC2
-kill "$_GC_READER_PID" 2>/dev/null || true; wait "$_GC_READER_PID" 2>/dev/null || true
-
-# ── GC2: retired gen IS reaped after reader releases lock ─────────────────────
-# No reader holds the shared lock → GC should rm the retired gen dir.
-_refresh_capture "$_GC_LANE/target" "$_GC_BASE" --landed-commit "$_GC_LANE_HEAD"
-assert "GC2: fourth refresh exits 0 (GC should reap free retired gen)" \
-    test "$RC" -eq 0
-assert "GC2: retired gen IS reaped after reader releases lock (dir removed)" \
-    bash -c '[ ! -d "$1" ]' _ "$_GC_RETIRED_GEN"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Top-level substrate gate — guards all real substrate-gated blocks below.
@@ -2888,7 +1008,7 @@ cp -a "$_WS_BASE/warm_leaf" "$_WS_LANE/"
 # records the 2020-01-01 mtimes and a later `git checkout -- .` does not rewrite
 # warm_dep. Re-ordering that would put B7's own stated critical invariant at
 # risk for no coverage gain.
-# rc/stdout capture + refusal cleanup: see _seed_lane_capture (~line 168).
+# rc/stdout capture + refusal cleanup: see _seed_lane_capture.
 _seed_lane_capture "B3+B4" "$_WS_LANE/target" \
     env REIFY_WARM_LANE_ALLOW_NO_BASE_COMMIT=1 \
         RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
@@ -2968,20 +1088,20 @@ assert "B4: fresh-unit count in warm lane == in-place control (path-independence
 # from the cold control.  Since the CoW lane has byte-identical source the
 # tests are trivially identical (spike §6 confirmation at synthetic scale).
 #
-# run_passset(manifest) is defined above; on a non-substrate host the
+# run_passset(manifest) comes from the harness lib; on a non-substrate host the
 # substrate gate SKIPs this block first.
 #
 # rc asserts (#5885): run_passset() no longer swallows cargo's exit status
-# (Block PS-RC pins the classifier/diagnostic/wiring, always-run). The two
-# new asserts below discriminate a BUILD/RUNNER failure on EACH side, by
-# name, BEFORE the identity assert runs — every pass-set must be trustworthy
-# independently. This closes a false-GREEN gap the identity assert alone
-# cannot see: if BOTH sides fail to build, both emit the identical
-# `passed=0 failed=0` string and the identity assert reports GREEN on a
-# workspace that never compiled (reproduced directly by Block PS-RC's arm
-# C4). run_passset()'s stderr diagnostic (_passset_report_failure) is NOT
-# captured by the `$( )` below — stdout only — so on a real failure it still
-# reaches the console/verify log even though only the rc is asserted here.
+# (Block PS-RC of test_warm_lane_pool_harness_lib.sh pins the
+# classifier/diagnostic/wiring, always-run). The two asserts below discriminate
+# a BUILD/RUNNER failure on EACH side, by name, BEFORE the identity assert runs
+# — every pass-set must be trustworthy independently. This closes a false-GREEN
+# gap the identity assert alone cannot see: if BOTH sides fail to build, both
+# emit the identical `passed=0 failed=0` string and the identity assert reports
+# GREEN on a workspace that never compiled (reproduced directly by Block
+# PS-RC's arm C4). run_passset()'s stderr diagnostic (_passset_report_failure)
+# is NOT captured by the `$( )` below — stdout only — so on a real failure it
+# still reaches the console/verify log even though only the rc is asserted here.
 #
 # Identity assert is GUARDED on both rcs being 0 (amendment): running it
 # unconditionally would still show a misleading PASS line — "warm-lane test
@@ -2991,9 +1111,9 @@ assert "B4: fresh-unit count in warm lane == in-place control (path-independence
 # whole still correctly fails (via the rc asserts), but a reader scanning for
 # the FAILING line would see this one reported green right next to it. When
 # either side's rc is nonzero the comparison is skipped outright — logged,
-# not asserted — rather than reusing this file's whole-script _skip()
-# (:478), which calls test_summary and exit 0 and would abort every block
-# still to come (B6/B11/B13).
+# not asserted — rather than reusing the harness's whole-script _skip(),
+# which calls test_summary and exit 0 and would abort every block still to
+# come (B6/B11/B13).
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block PS: identical test pass-set (warm vs cold) ---"
@@ -3229,10 +1349,12 @@ assert "B11: retired gen.1 survived mid-clone GC (reader held flock, GC deferred
 # acquires flock -n -x and rm's gen.1.
 # Convention: the helper creates $_B11_WS_ROOT/lane as the advancing lane.
 _B11_LANE_HEAD="$(git -C "$_B11_WS_ROOT/lane" rev-parse HEAD 2>/dev/null || echo "")"
-_refresh_capture "$_B11_WS_ROOT/lane/target" "$_B11_WS_ROOT/base" \
-    --landed-commit "$_B11_LANE_HEAD"
+_B11_DRAIN_RC=0
+RUSTFLAGS="" \
+    bash "$REFRESH_SCRIPT" "$_B11_WS_ROOT/lane/target" "$_B11_WS_ROOT/base" \
+        --landed-commit "$_B11_LANE_HEAD" >/dev/null || _B11_DRAIN_RC=$?
 assert "B11: post-drain refresh exits 0" \
-    test "$RC" -eq 0
+    test "$_B11_DRAIN_RC" -eq 0
 assert "B11: retired gen.1 reaped by post-drain refresh (no reader → GC fires)" \
     bash -c '[ ! -d "$1" ]' _ "$_B11_PINNED_GEN"
 

@@ -21,11 +21,16 @@ use crate::auto_anchors;
 use crate::can_affect;
 use crate::can_read;
 use crate::constructor_sites::ConstructorSites;
+use crate::claim_lines;
+use crate::decided_below::ConstraintReads;
 use crate::definition_list::{Definition, DefinitionForm, LoweredDefinition};
+use crate::direct_reads::DirectReads;
 use crate::hop_declarations;
+use crate::inert_objective;
 use crate::member_kind::MemberKind;
 use crate::member_table::{DeclaredType, LoweredTable, Member, MemberTable, Visibility};
 use crate::module_context::{ModuleContext, ModuleSet};
+use crate::objective_reports::{self, Reports};
 use crate::path_arguments::PathArguments;
 use crate::reached_functions::{self, ReachedFunctions};
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
@@ -37,8 +42,10 @@ use crate::structure_names::StructureNames;
 use crate::subject_reads::{self, SubjectCheck};
 use crate::unit::{self, PendingUnit, Reader, Unit, Units};
 use crate::unit_content::{self, FunctionContents};
+use crate::unseen_instances::UnseenInstances;
 use crate::uses;
 use crate::value_member_reads::{self, WalkedFunctions};
+use crate::written_subs::WrittenSubs;
 
 /// The definitions `lowered`, each with its units finished and its uses
 /// recorded. The steps of a reference may reach a definition of `stdlib`, the
@@ -48,7 +55,7 @@ use crate::value_member_reads::{self, WalkedFunctions};
 /// (`specialisation_reports`). A read of a private `let` in the body of a
 /// function some unit reaches goes there once (`value_member_reads`). The
 /// second output's own warnings go to `warnings`, each site once
-/// ([`crate::repeated_assignments`]).
+/// ([`crate::repeated_assignments`], [`crate::objective_reports`]).
 pub(crate) fn finish<'p, 'm>(
     lowered: Vec<LoweredDefinition>,
     stdlib: &[Definition],
@@ -59,6 +66,8 @@ pub(crate) fn finish<'p, 'm>(
     let mut tables = Vec::with_capacity(lowered.len());
     let mut pending = Vec::with_capacity(lowered.len());
     let mut texts = Vec::with_capacity(lowered.len());
+    let mut subs: Vec<WrittenSubs> = Vec::with_capacity(lowered.len());
+    let mut unseen = UnseenInstances::default();
     let mut used = Vec::with_capacity(lowered.len());
     let mut precisions = Vec::with_capacity(lowered.len());
     let names = StructureNames::new(
@@ -90,6 +99,8 @@ pub(crate) fn finish<'p, 'm>(
             argument_names,
             path_arguments,
             repeated_assignments,
+            written_subs,
+            unseen_instances,
         } = table;
         subject_checks.extend(checks);
         used.push(uses::uses(
@@ -104,6 +115,8 @@ pub(crate) fn finish<'p, 'm>(
         let specialised = !name.type_arguments().is_empty();
         tables.push((name, form, marks, members));
         texts.push(argument_texts);
+        subs.push(written_subs);
+        unseen.extend(unseen_instances);
         pending.push((
             specialised,
             units,
@@ -188,6 +201,7 @@ pub(crate) fn finish<'p, 'm>(
                 members,
                 units,
                 argument_texts,
+                constraint_reads: Vec::new(),
                 uses,
                 marks,
                 own_precision,
@@ -199,7 +213,44 @@ pub(crate) fn finish<'p, 'm>(
     can_read::record(&mut definitions, &anchored, stdlib);
     can_affect::record(&mut definitions, stdlib);
     search_units::record(&mut definitions, stdlib);
+    let constraint_reads = reads_below(&definitions, stdlib, &subs, &unseen, diagnostics, warnings);
+    for (definition, reads) in definitions.iter_mut().zip(constraint_reads) {
+        definition.constraint_reads = reads;
+    }
     definitions
+}
+
+/// Reports the objectives each of `definitions` writes that reach below
+/// ([`objective_reports`]) or read no unknown ([`inert_objective`]), its subs
+/// written as `subs` holds them in the same order; `unseen` are the instances
+/// their text may make that no table lists. An inherited objective is a line
+/// of each conforming definition, and a generic's of each specialisation:
+/// each is reported once.
+/// Answers, per definition, its constraints that reach below, which raise
+/// nothing here: a report of one names what it reads
+/// ([`claim_lines::of_constraints`]).
+fn reads_below(
+    definitions: &[Definition],
+    stdlib: &[Definition],
+    subs: &[WrittenSubs],
+    unseen: &UnseenInstances,
+    diagnostics: &mut Vec<Diagnostic>,
+    warnings: &mut Vec<Diagnostic>,
+) -> Vec<Vec<ConstraintReads>> {
+    let reads = DirectReads::new(definitions, stdlib);
+    let mut found = Reports::default();
+    for (definition, subs) in definitions.iter().zip(subs) {
+        let reports = objective_reports::reports(definition, subs, &reads);
+        found.errors.extend(reports.errors);
+        found.warnings.extend(reports.warnings);
+    }
+    let inert = inert_objective::reports(definitions, unseen, &reads);
+    found.errors.extend(inert);
+    report_unrepeated(diagnostics, found.errors);
+    report_unrepeated(warnings, found.warnings);
+    let subs = definitions.iter().zip(subs);
+    subs.map(|(definition, subs)| claim_lines::of_constraints(definition, subs, &reads))
+        .collect()
 }
 
 /// The checks of one definition's table that need every table of the

@@ -34,10 +34,11 @@
 //! what it visits is its one difference: by the relation (PRD 5.3), as
 //! `part_reach` composes it. At the owner and at each instance below that
 //! the part reaches, it reads only the constraints that count for the part
-//! there, and visits only the instances one level below that it reaches,
-//! including an instance a `let` makes that no constraint reads; below an
-//! instance it reaches whole, it visits every instance one level below,
-//! a `let`-made one included, whether or not a source reaches it. It follows
+//! there, and of a forall block only the verdicts that do, and visits only
+//! the instances one level below that it reaches, including an instance a
+//! `let` makes that no constraint reads; below an instance it reaches whole,
+//! it visits every instance one level below, a `let`-made one included,
+//! whether or not a source reaches it. It follows
 //! each undetermined verdict's cause through the trial to where its gap
 //! starts (`cause_follow`) before `stop_at` is shown the verdict, and keeps
 //! what the part reaches at each instance it visits. So whether the part
@@ -46,7 +47,11 @@
 //! cells, problems and made lists) are not readings: none is recorded or
 //! shown to `stop_at`, and whether it depended on the trial is not
 //! reported, so [`Walked::readings`] is not all a part's trial depended
-//! on.
+//! on. Where a structure read finds the presence of an instance undetermined,
+//! the walk cannot enter it, and says with the read what the source tells of
+//! its inside ([`StructureSeen::unread`]): whether it may hold a constraint,
+//! and what is known of the terms of its objectives (#13325). That takes no
+//! read.
 //!
 //! A walk of a part reads more only when asked ([`Asks`]; leaf ε₁
 //! #11838, D9): with measures, the measure of each verdict that gave a
@@ -104,6 +109,7 @@ use crate::relation_index::RelationIndex;
 use crate::solve_failure::{SolveFailure, SolvesOwn};
 use crate::step_map;
 use crate::trial_verdict::{TrialState, TrialVerdict};
+use crate::unread::Unread;
 use crate::verdict::{Verdict, VerdictState};
 
 /// A view a solve's body opened supposing its own unknowns' cells: one
@@ -311,7 +317,7 @@ impl FailedSeen {
     /// at `start`. A solve's own failure is read at the unknown's cell,
     /// which shares it, or at its decision, so the solving instance is that
     /// node's ([`cause_follow::solving_instance`]): below the owner, the
-    /// failure is named below the owner ([`SolveFailure::below`]); a start
+    /// failure is named from the owner ([`SolveFailure::below`]); a start
     /// outside the owner, or one that could not be placed, names no
     /// instance below it, and keeps the failure as it is. The start is the
     /// node itself, except for a constraint the solve names as blocking it,
@@ -320,7 +326,7 @@ impl FailedSeen {
         let own = match SolveFailure::own_of(failure) {
             Some(SolvesOwn::Solve(own)) if start.located() == Located::Below => {
                 let instance = cause_follow::solving_instance(at);
-                Some(SolvesOwn::Solve(own.below(&typed(&instance))))
+                Some(SolvesOwn::Solve(own.below(&instance)))
             }
             own => own,
         };
@@ -339,10 +345,10 @@ impl FailedSeen {
     }
 
     /// The failure a solve described where it starts, which shows nothing
-    /// of a trial (C4), named below the walk's owner: a `Blocked`'s steps
-    /// below the owner where it starts below it ([`SolveFailure::below`]);
-    /// none for the cycle ([`FailedSeen::is_cycle`]) and every other
-    /// failure.
+    /// of a trial (C4), named from the walk's owner where it starts below
+    /// it: what a `Blocked` names below the owner, or at the owner's writer
+    /// ([`SolveFailure::below`]); none for the cycle
+    /// ([`FailedSeen::is_cycle`]) and every other failure.
     // G-allow: a solve's acceptance tells an inner solve's own failure by it
     pub fn solves_own(&self) -> Option<SolveFailure> {
         match &self.own {
@@ -451,6 +457,10 @@ pub struct StructureSeen {
     /// affect", so a solve judges a structure read by where it starts
     /// ([`Walked::part_can_affect`]), as it judges a verdict.
     pub gap: Option<Gap>,
+    /// What may be inside what the read did not find, as the source says it:
+    /// some for each structure read of undetermined presence a walk of a part
+    /// reads, as the gap is, none otherwise.
+    pub unread: Option<Unread>,
 }
 
 /// Where a structure read was made, below the owner; how an instance is
@@ -489,7 +499,8 @@ pub enum Fate {
     Read,
     Absent,
     /// Of undetermined presence; a walk of a part gives its gap
-    /// ([`StructureSeen::gap`]).
+    /// ([`StructureSeen::gap`]) and what may be inside
+    /// ([`StructureSeen::unread`]).
     PresenceUndetermined(Class),
     /// Failed, followed to where the failure starts, as a verdict's is.
     Failed(FailedSeen),
@@ -733,9 +744,8 @@ pub enum DecisionSeen {
     Absent,
     PresenceUndetermined(Class),
     /// Its solve's own failure, which a reader shares rather than is
-    /// blocked by ([`SolveFailure::is_solves_own`]), named below the walk's
-    /// owner: a `Blocked`'s steps below the owner
-    /// ([`SolveFailure::below`]).
+    /// blocked by ([`SolveFailure::is_solves_own`]), named from the walk's
+    /// owner ([`SolveFailure::below`]).
     SolvesOwn(SolveFailure),
     /// Its solve is on a cycle.
     Cycle,
@@ -841,7 +851,7 @@ async fn decision_of(trial: &Trial<'_>, at: &[Step], step: &Step) -> InnerDecisi
         (Read::Failed, failure, _) => match failure.as_ref().and_then(SolveFailure::own_of) {
             Some(SolvesOwn::Cycle) => DecisionSeen::Cycle,
             // `at` is the solving instance.
-            Some(SolvesOwn::Solve(failure)) => DecisionSeen::SolvesOwn(failure.below(&typed(at))),
+            Some(SolvesOwn::Solve(failure)) => DecisionSeen::SolvesOwn(failure.below(at)),
             None => DecisionSeen::Failed,
         },
     };
@@ -1041,21 +1051,23 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
         Ok(())
     }
 
-    /// The constraints of the instance at `at`, whose problem is
-    /// `problem`, those of them that count for the part where it reaches
-    /// the instance as `reach`, all of them for a walk of everything; the
-    /// instances below it, and those its constraints and the cells they
-    /// read made, are left to visit.
+    /// The verdicts of the instance at `at`, whose problem is `problem`,
+    /// those of them that count for the part where it reaches the instance
+    /// as `reach`, all of them for a walk of everything; a block none of
+    /// whose verdicts counts is not read. The instances below it, and those
+    /// its constraints and the cells they read made, are left to visit.
     async fn instance(
         &mut self,
         at: &[Step],
         problem: &Problem,
         reach: Option<&PartReach>,
     ) -> Result<(), Stopped> {
-        let counting = reach.map(|reach| reach.counting(&problem.relation));
+        let counted = reach.map(|reach| reach.counted(&problem.relation));
         for constraint in &problem.constraints {
-            if let Some(counting) = &counting
-                && !counting.contains(&ConstraintName::below_owner(vec![constraint.at.clone()]))
+            let name = ConstraintName::below_owner(vec![constraint.at.clone()]);
+            if counted
+                .as_ref()
+                .is_some_and(|counted| !counted.any_of(&name))
             {
                 continue;
             }
@@ -1086,7 +1098,13 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                 }
             };
             for verdict in verdicts {
-                self.verdict(at, problem, verdict).await?;
+                let name = ConstraintName::below_owner(verdict[at.len()..].to_vec());
+                if counted
+                    .as_ref()
+                    .is_none_or(|counted| counted.verdict(&name))
+                {
+                    self.verdict(at, problem, verdict).await?;
+                }
             }
         }
         if self.asks.terms
@@ -1388,10 +1406,12 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             .read_failing::<T>(&before_trial::below_instance(&at))
             .await;
         let follows = self.part.is_some();
+        let mut unread = None;
         let (value, fate, gap) = match got {
             Read::Value(value) => (Some(value), Fate::Read, None),
             Read::Absent => (None, Fate::Absent, None),
             Read::PresenceUndetermined(class) => {
+                unread = self.unread(from, &at);
                 let gap = match follows {
                     true => {
                         let cell = failure.as_ref().and_then(PresenceUndetermined::of).map(
@@ -1424,8 +1444,31 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             read,
             fate,
             gap,
+            unread,
         }))?;
         Ok(value)
+    }
+
+    /// What may be inside what the node at `at`, read from the entered
+    /// instance at `from`, could not show a walk of a part
+    /// ([`Unread::of`]); none for a walk of everything.
+    fn unread(&self, from: &[Step], at: &[Step]) -> Option<Unread> {
+        let part = self.part.as_ref()?;
+        // The place of a made list is what made it, and where that is a
+        // structural query's list, which no typed step names, its holder.
+        let place = step_map::place_of(step_map::place_of(at)).get(from.len()..)?;
+        Some(Unread::of(
+            &self.entered_at(from)?.problem.get().relation,
+            &typed(from),
+            &typed(place),
+            part.reach.get(from)?,
+            part.direct.get(from)?,
+        ))
+    }
+
+    /// The instance at `at` as the walk entered it, where it did.
+    fn entered_at(&self, at: &[Step]) -> Option<&Entered> {
+        self.entered.iter().rev().find(|entered| entered.at == at)
     }
 
     /// Where `read`, a ref the node at `at` reported to a structure read
@@ -1434,12 +1477,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
     /// Asked only of a read that gave no value, so a read that gives one
     /// looks up no entered instance.
     fn placed_from(&self, from: &[Step], at: &[Step], read: &Ref) -> Placed {
-        let problem = self
-            .entered
-            .iter()
-            .rev()
-            .find(|entered| entered.at == from)
-            .map(|entered| entered.problem.get());
+        let problem = self.entered_at(from).map(|entered| entered.problem.get());
         cause_follow::placed_from_reader(from, problem, at, read)
     }
 }

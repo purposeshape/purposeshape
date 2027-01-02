@@ -149,9 +149,17 @@ scripts/seed-warm-lane.sh            tests/infra/test_target_per_lane_independen
 # dedupes by glob string, so a second row would run that suite twice.
 # Same one-artifact-multiple-rows pattern already used for this artifact above.
 scripts/seed-warm-lane.sh            tests/infra/test_seed_warm_lane*.sh
-# Task 8719: the harness every bash seed suite sources, and its own suite.
+# Task 8719: the harness every bash seed suite sources, and its own suite. The
+# pool gate's Block FC runs the seed through it too (task 8723).
 tests/infra/seed_warm_lane_harness_lib.sh  tests/infra/test_seed_warm_lane*.sh
+tests/infra/seed_warm_lane_harness_lib.sh  tests/infra/test_warm_lane_pool.sh
 tests/infra/test_seed_warm_lane_harness_lib.py  tests/infra/test_seed_warm_lane_harness_lib.sh
+# Task 8723: the harness the pool gate sources, and its own suite, whose .py body
+# drives the lib through run_all_lib_probe.py.
+tests/infra/warm_lane_pool_harness_lib.sh  tests/infra/test_warm_lane_pool_harness_lib.sh
+tests/infra/warm_lane_pool_harness_lib.sh  tests/infra/test_warm_lane_pool.sh
+tests/infra/test_warm_lane_pool_harness_lib.py  tests/infra/test_warm_lane_pool_harness_lib.sh
+tests/infra/run_all_lib_probe.py  tests/infra/test_warm_lane_pool_harness_lib.sh
 # ...and test_git_rerere_guard.sh, because that suite's (wiring-lane) block
 # asserts ON THIS FILE: that it carries an uncommented call to the guard, and
 # that the subcommand is `arm` (a bare `check` would report the drift while
@@ -298,6 +306,19 @@ scripts/seed-warm-lane.sh    tests/infra/test_seed_clone_failure_cause.sh
 tests/infra/test_seed_clone_failure_cause.py    tests/infra/test_seed_clone_failure_cause.sh
 tests/infra/seed_warm_lane_harness.py    tests/infra/test_seed_clone_failure_cause.sh
 tests/infra/refresh_warm_base_harness.py    tests/infra/test_seed_clone_failure_cause.sh
+# Task 9182: the vanished-source detector, and the seed's call of it. The detector
+# runs hooks/main-gate-lib.sh's log writer, and the seed runs it through
+# lib_git_env_scrub.sh, so an edit to either selects both suites.
+scripts/warm-lane-source-integrity.sh    tests/infra/test_warm_lane_source_integrity.sh
+scripts/lib_git_env_scrub.sh    tests/infra/test_warm_lane_source_integrity.sh
+hooks/main-gate-lib.sh    tests/infra/test_warm_lane_source_integrity.sh
+scripts/warm-lane-source-integrity.sh    tests/infra/test_seed_source_integrity_wiring.sh
+scripts/seed-warm-lane.sh    tests/infra/test_seed_source_integrity_wiring.sh
+scripts/lib_git_env_scrub.sh    tests/infra/test_seed_source_integrity_wiring.sh
+hooks/main-gate-lib.sh    tests/infra/test_seed_source_integrity_wiring.sh
+tests/infra/test_seed_source_integrity_wiring.py    tests/infra/test_seed_source_integrity_wiring.sh
+tests/infra/seed_warm_lane_harness.py    tests/infra/test_seed_source_integrity_wiring.sh
+tests/infra/refresh_warm_base_harness.py    tests/infra/test_seed_source_integrity_wiring.sh
 # Task 9317: the warm base's one build-config stamp, end to end from its writer (refresh) to its two readers (seed, preflight).
 scripts/refresh-warm-base.sh    tests/infra/test_warm_base_build_config_stamp.sh
 scripts/seed-warm-lane.sh    tests/infra/test_warm_base_build_config_stamp.sh
@@ -884,6 +905,18 @@ crates/reify-build-utils/native-deps.toml  tests/infra/test_verify_ld_library_pa
 .cargo/run-with-occt.sh                 tests/infra/test_run_with_occt_units.sh
 tests/infra/units_client_stand_in.py    tests/infra/test_run_with_occt_units.sh
 tests/infra/test_run_with_occt_units.py    tests/infra/test_run_with_occt_units.sh
+# Task 12931: the prefix every infra script verify starts runs behind. It reads a script's bucket through the
+# classification lib; the stand-in client, the member fixture and the member's own .py select its wrapper.
+scripts/run-test-unit.sh                tests/infra/test_run_test_unit.sh
+tests/infra/run-all-classification-lib.sh    tests/infra/test_run_test_unit.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_run_test_unit.sh
+tests/infra/run_all_fixture.py          tests/infra/test_run_test_unit.sh
+tests/infra/test_run_test_unit.py       tests/infra/test_run_test_unit.sh
+# Task 12931: run_all.sh's members under that prefix. run_all.sh's own test_run_all*.sh row selects this member.
+scripts/run-test-unit.sh                tests/infra/test_run_all_test_units.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_run_all_test_units.sh
+tests/infra/run_all_fixture.py          tests/infra/test_run_all_test_units.sh
+tests/infra/test_run_all_test_units.py  tests/infra/test_run_all_test_units.sh
 
 # Task 5888: the host-global systemd unit ExecStart pinning guard. The suite's
 # Part B EXTRACTS install_build_services() out of scripts/setup-dev.sh and runs
@@ -1261,27 +1294,11 @@ scripts/setup-dev.sh                          tests/infra/test_main_gate_worktre
 scripts/setup-dev.sh                          tests/infra/test_canon_interactive.sh
 scripts/install-canon-trampoline.sh           tests/infra/test_canon_interactive.sh
 
-# Task 7044 (Gap 3): task 7630's GUI vitest worker->host RPC-hardening runner.
-# scripts/gui-vitest-run.sh routes to the full --scope all gate through the
-# Python planner's --print-gates (its gui node-lane emitters declare it; S18 κ
-# #9100), but that only fires the expensive gate — it does not select the
-# fast, hermetic, `pool`-classified fail-fast pole. Mirrors scripts/check-manifold-deps.sh -> test_occt_deps_preflight.sh
-# above, the same full-gate-plus-selective-row pattern.
-scripts/gui-vitest-run.sh    tests/infra/test_gui_vitest_rpc_hardening.sh
-# The suite also asserts statically on two further artifacts, neither of which
-# routes to the full gate via scripts/verify-pipeline-paths.txt (measured:
-# requires-full-gate exits 1 for both), so an edit to either selected no
-# fail-fast pole AND forced no full-gate route. Closes the gap task 7630's
-# amendment pass left open (a task-scope verify of the runner's config selected
-# no guard test):
-#   - gui/vitest.config.ts: Section A2 pins that the file cites no false
-#     source ('verify.sh:328') and still gates isVerifyLane on DF_VERIFY_ROLE
-#     (test_gui_vitest_rpc_hardening.sh:72,75).
-#   - gui/vitest-worker-rpc-flake-reporter.ts: pinned at :111, the
-#     WORKER_RPC_FLAKE_ARTIFACT constant literal must match the path the rest
-#     of the suite reads the flake report from.
-gui/vitest.config.ts                       tests/infra/test_gui_vitest_rpc_hardening.sh
-gui/vitest-worker-rpc-flake-reporter.ts    tests/infra/test_gui_vitest_rpc_hardening.sh
+# Task 9248: the gui vitest runner's invocation contract is pinned by a .py suite
+# behind a thin .sh wrapper.
+scripts/gui-vitest-run.sh    tests/infra/test_gui_vitest_run.sh
+tests/infra/test_gui_vitest_run.py    tests/infra/test_gui_vitest_run.sh
+
 # Task 7790: scripts/review-readme.sh (the timer-driven README reviewer that
 # commits to main unwatched) is pinned by a .py suite behind a thin .sh
 # wrapper — same pair shape as flake_density_report above, so an edit to the
@@ -1483,7 +1500,11 @@ scripts/occt-touching-crates.txt    tests/infra/test_verify_scope_record.sh
 # Task 6909: the spec-coupling scenarios stage this note as the prose doc that
 # stays docs-only beside the spec, so a docs-lane rename or delete of it must
 # still run the member (test_narrow_merge_gate_policy.py's docs-read check B).
+# Task 6077: that member creates the note when it is absent, so it passes on a
+# rename or a delete; test_verify_docs_readers.sh, which requires every doc
+# registered in this map to be tracked, is the one that reds.
 docs/notes/conformance-scope-boundary-draft.md    tests/infra/test_verify_scope_record.sh
+docs/notes/conformance-scope-boundary-draft.md    tests/infra/test_verify_docs_readers.sh
 tests/infra/harness-layout-lib.sh    tests/infra/test_verify_narrowing_selection.sh
 scripts/verify-pipeline-infra-tests.txt    tests/infra/test_verify_narrowing_selection.sh
 
@@ -1769,6 +1790,8 @@ tests/infra/test_narrow_merge_gate_policy.py      tests/infra/test_narrow_merge_
 tests/infra/test_narrow_merge_gate_policy.sh      tests/infra/test_narrow_merge_gate_policy.sh
 tests/infra/test_verify_narrow_merge_gate.py      tests/infra/test_verify_narrow_merge_gate.sh
 tests/infra/test_verify_narrow_merge_gate.sh      tests/infra/test_verify_narrow_merge_gate.sh
+# Task 6077: the docs-reader census and its exemption table, which test_narrow_merge_gate_policy.py imports.
+tests/infra/docs_reader_census.py       tests/infra/test_narrow_merge_gate_policy.sh
 # Task 11729: the shared infra-map parser both narrow-merge-gate members import, and the clone harness
 # test_verify_narrow_merge_gate.py runs in (scope_record_harness.py imports the other three).
 tests/infra/infra_test_map.py           tests/infra/test_narrow_merge_gate_policy.sh
@@ -1840,6 +1863,16 @@ tests/infra/scope_record_harness.py       tests/infra/test_verify_audit_scope.sh
 tests/infra/tree_under_test.py            tests/infra/test_verify_audit_scope.sh
 tests/infra/verify_ledger_env.py          tests/infra/test_verify_audit_scope.sh
 tests/infra/cargo_metadata_replay.py      tests/infra/test_verify_audit_scope.sh
+# Task 6077: the docs-readers member. Its own .py, the census, the map parser and the harness it imports
+# select its wrapper (scope_record_harness.py imports the other three); the planner modules, the path
+# attribution and affected-crates-lib.sh select it through their tests/infra/test_verify_*.sh rows.
+tests/infra/test_verify_docs_readers.py   tests/infra/test_verify_docs_readers.sh
+tests/infra/docs_reader_census.py         tests/infra/test_verify_docs_readers.sh
+tests/infra/infra_test_map.py             tests/infra/test_verify_docs_readers.sh
+tests/infra/scope_record_harness.py       tests/infra/test_verify_docs_readers.sh
+tests/infra/tree_under_test.py            tests/infra/test_verify_docs_readers.sh
+tests/infra/verify_ledger_env.py          tests/infra/test_verify_docs_readers.sh
+tests/infra/cargo_metadata_replay.py      tests/infra/test_verify_docs_readers.sh
 # Task 9314: auditscope.py is a package module, so it takes the glob rows as every one above. The scope file
 # it reads decides what each of the five ratchets sweeps, so an edit there runs them all.
 scripts/reify_verify/auditscope.py    tests/infra/test_verify_*.sh

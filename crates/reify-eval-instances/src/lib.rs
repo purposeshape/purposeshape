@@ -98,6 +98,7 @@ pub mod trial_walk;
 mod unit_key;
 mod unit_node;
 mod unknown;
+pub mod unread;
 mod unsupplied;
 mod verdict;
 mod written_arguments;
@@ -114,7 +115,7 @@ pub use failure::{CountFailure, InstanceFailure, KernelKind, Unbuilt};
 pub use host::{
     AnswerFailure, BestPointAnswer, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer,
     CoreCounts, CoreReport, DecisionAnswer, DemandError, DrawnAnswer, ExportedAnswer, GapAnswer,
-    GroupAnswer, GroupCounts, Host, HostAnswer, ImpliedState, InnerReasonAnswer, KeyedChildAnswer,
+    GroupAnswer, GroupCounts, HintAnswer, HintedUnknown, Host, HostAnswer, ImpliedState, InnerReasonAnswer, KeyedChildAnswer,
     Loaded, LoopReportAnswer, MeasureAnswer, ObjectiveAnswer, OutsideReadsAnswer, PartRanksAnswer,
     PlacementAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration, ReportAnswer,
     Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, TermAnswer, Totals,
@@ -126,7 +127,7 @@ pub use member_kinds::MemberKinds;
 pub use objective_line::{ObjectiveLine, Writer};
 pub use problem::{PlacementAuto, PlacementParameter, UnknownSort};
 pub use rank_record::{PartRanks, RankDid, RankRecord};
-pub use solve_failure::{SolveFailure, UnbuiltSolve};
+pub use solve_failure::{BlockedAt, SolveFailure, UnbuiltSolve};
 pub use solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
 pub use solve_results::{Group, LoopReport, Planning, ReadSource, SolveReport, SolveResult};
 pub use structure_value::{SETTLED_VALUES_FIELD, is_reserved_field};

@@ -799,3 +799,74 @@ structure ModalPointSupportTest {
          got {errors:?}"
     );
 }
+
+// ─── Task 8253: `PointForce` — a force applied at a typed `at` point ─────────
+
+/// Caller-compile positive: a `PointForce`, with and without a `radius`, is a
+/// `Load` beside the other kinds, in a direct solve and in a `LoadCase`. An
+/// unknown ctor is only an "unresolved function" Warning, which a no-Error
+/// check alone would accept.
+#[test]
+fn point_force_compiles_clean_as_a_load() {
+    let src = r#"
+structure FEAPointForceTest {
+    let beam = box(200mm, 20mm, 10mm)
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), 200mm, 20mm, 10mm,
+        [Gravity(),
+         PointForce(at: point3(100mm, 10mm, 5mm), force: vec3(0N, 0N, -75N)),
+         PointLoad(point: vertex(beam, "tip"), force: 10N),
+         PointForce(at: point3(190mm, 10mm, 5mm), force: vec3(1N, 2N, -3N), radius: 4mm)],
+        [FixedSupport(target: face(beam, "root"))],
+        ElasticOptions()
+    )
+    let cases = [LoadCase(
+        name: "head",
+        loads: [PointForce(at: point3(100mm, 10mm, 5mm), force: vec3(0N, 0N, -75N))],
+        supports: [FixedSupport(target: face(beam, "root"))]
+    )]
+}
+"#;
+    let module = reify_test_support::bootstrap_compile_source_with_stdlib(src);
+    let refused: Vec<_> = module
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            d.severity == Severity::Error || d.message.contains("unresolved function: PointForce")
+        })
+        .collect();
+    assert!(
+        refused.is_empty(),
+        "PointForce must be a known Load ctor, got {refused:?}"
+    );
+}
+
+/// `at` is a typed point, so a frame at it is refused (BT14).
+#[test]
+fn point_force_at_rejects_a_frame() {
+    assert_single_error(
+        "PointForce(at: frame3(point3(0mm, 0mm, 0mm), orient_identity()), \
+         force: vec3(0N, 0N, -1N))",
+        DiagnosticCode::ArgTypeMismatch,
+        &["at", "Frame3", "Point3"],
+    );
+}
+
+/// A dimensionless or wrong-dimension field is a compile-time Error, so it
+/// never reaches the solve from `.ri` source (BT1, compile side).
+#[test]
+fn point_force_fields_reject_a_wrong_dimension() {
+    let with_force = |force: &str| format!("PointForce(at: point3(0mm, 0mm, 0mm), force: {force})");
+    for force in ["vec3(0.0, 0.0, -75.0)", "vec3(0mm, 0mm, -75mm)"] {
+        assert_single_error(
+            &with_force(force),
+            DiagnosticCode::ArgTypeMismatch,
+            &["force"],
+        );
+    }
+    assert_single_error(
+        "PointForce(at: point3(0mm, 0mm, 0mm), force: vec3(0N, 0N, -1N), radius: 0.01)",
+        DiagnosticCode::ArgTypeMismatch,
+        &["radius", "Real"],
+    );
+}

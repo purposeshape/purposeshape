@@ -442,6 +442,28 @@ fn what_a_failed_constrained_test_of_a_sub_blocks_starts_at_the_sub() {
     assert_quiet(&mut host);
 }
 
+/// So does what a failed test blocks where the value is given by path: the
+/// test's node that refuses is the one for that path, in the sub whose
+/// braces give it, and no typed step names it either.
+#[test]
+fn what_a_failed_constrained_test_through_a_path_blocks_starts_at_the_sub_given_it() {
+    const SOURCE: &str = "structure def Plate { param t : Length }\nstructure def Leaf { param t \
+                          : Length = 1mm }\nstructure def Mid { sub leaf : Leaf   let d = \
+                          Plate(t: self.leaf.t) }\nstructure def Vol { param u : Length = 2mm   \
+                          sub m : Mid { leaf.t = self.u }   constraint constrained(self.u) }\n";
+    let (mut host, loaded) = solving_host(SOURCE, &["Vol"], &candidates(&[]));
+    let constraint = path("Vol/constraint[0]");
+    assert_eq!(
+        host.answer(&loaded, &constraint),
+        Ok(failed(AnswerFailure::Blocked))
+    );
+    assert_eq!(
+        host.blocked_by(&loaded, &constraint),
+        Ok(Some(vec![path("Vol.m").steps().to_vec()]))
+    );
+    assert_quiet(&mut host);
+}
+
 /// A candidate under which a built-in call fails is turned down by the
 /// constraint that reads the call's cell, and the solve's answer names the
 /// call as where the constraint's failure starts.

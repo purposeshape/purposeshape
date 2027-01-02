@@ -1,9 +1,10 @@
 //! Scenario S1 of docs/prds/solve-on-the-core.md section 10: the second
-//! output's refusals of `auto(free)` for a value and of
-//! `cost_robustness_tradeoff` leave the old compile alone (decision D14).
-//! Every tracked `.ri` file of the workspace outside the corpus is compiled
-//! as `reify check` compiles it, and none of its diagnostics carries either
-//! code. The old compiler cannot construct them today; this is the guard
+//! output's refusals of `auto(free)` for a value, of
+//! `cost_robustness_tradeoff` and of an objective that can choose nothing,
+//! and its warning of one that reads an unknown decided below, leave the old
+//! compile alone (decision D14). Every tracked `.ri` file of the workspace
+//! outside the corpus is compiled as `reify check` compiles it, and none of
+//! its diagnostics carries any of these codes. The old compiler cannot construct them today; this is the guard
 //! that keeps it so.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -20,9 +21,11 @@ use crate::compiles::{STACK_BYTES, panic_message};
 use crate::tracked::in_corpus;
 
 /// The codes only the second output reports.
-const SECOND_OUTPUT_ONLY: [DiagnosticCode; 2] = [
+const SECOND_OUTPUT_ONLY: [DiagnosticCode; 4] = [
     DiagnosticCode::FreeAutoOnValue,
     DiagnosticCode::CostRobustnessTradeoffNotAccepted,
+    DiagnosticCode::ObjectiveCanChooseNothing,
+    DiagnosticCode::ObjectiveReadsUnknownDecidedBelow,
 ];
 
 /// What the old compile made of one file.

@@ -53,6 +53,7 @@
   "examples/error_messages.ri",
   "examples/extrude_infinite.ri",
   "examples/fdm_bracket.ri",
+  "examples/fea/gantry_head_force.ri",
   "examples/fea_bracket_member_access.ri",
   "examples/fea_bracket_minimize_mass.ri",
   "examples/fea_cantilever_smoke.ri",

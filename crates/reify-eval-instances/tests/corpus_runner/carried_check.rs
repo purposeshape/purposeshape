@@ -7,7 +7,9 @@
 //! (decision_form.rs), and is compared only against a reason of that word:
 //! a row allowing two words is met by the other whatever the key pins. A
 //! decision names each place typed below the instance whose solve decided
-//! the unknown, its owner, or below the owner's writer for a place outside
+//! the unknown, its owner (the one above the `solves` of the node the row
+//! was asked at, decision_nodes::owner_of: for an unknown a writer above
+//! claimed, that writer, whatever instance holds the value), or below the owner's writer for a place outside
 //! it (a writer's name). A row's place below the owner is compared below
 //! it; any other below the owner's writer.
 //!

@@ -122,7 +122,7 @@ class Selection:
 def select_infra(
     decision: ScopeDecision, repo_root: Path, env: Mapping[str, str]
 ) -> tuple[Selection, tuple[str, ...]]:
-    globs, map_warnings = mapped_globs(decision.changed_paths, repo_root)
+    globs, map_warnings = mapped_globs(decision.touched_paths, repo_root)
     scopes, scope_warnings = auditscope.load(repo_root)
     harness, harness_warnings = _harness_layout_triggers(decision, repo_root, env)
     lock_charter, lock_charter_warnings = _lock_charter(decision, repo_root, env)
@@ -163,7 +163,7 @@ def _selects_as_staged(decision: ScopeDecision) -> bool:
 
 def reads_rust_comments(decision: ScopeDecision) -> bool:
     """A narrow merge gate whose delta holds a .rs path runs every Rust-comment reader."""
-    return decision.narrow_merge_gate and any(path.lower().endswith(".rs") for path in decision.changed_paths)
+    return decision.narrow_merge_gate and any(path.lower().endswith(".rs") for path in decision.touched_paths)
 
 
 def _leaf_wall(glob: str) -> str:
@@ -212,7 +212,7 @@ def _harness_layout_triggers(
     The manifest arm never asks for the declared set: the member checks that set against autotests, and a
     manifest edit that breaks the agreement can take its own crate out of it.
     """
-    if any(PurePosixPath(path).name == "Cargo.toml" for path in decision.changed_paths):
+    if any(PurePosixPath(path).name == "Cargo.toml" for path in decision.touched_paths):
         return (LAYOUT_LEAF,), ()
     records = _merge_base_diff(decision, repo_root, env, "--name-status", "--diff-filter=AM")
     unit_crates = {_test_unit_crate(*_status_and_path(record)) for record in records} - {None}
@@ -245,7 +245,7 @@ def _test_unit_crate(status: str, path: str) -> str | None:
 
 def _ptodo(decision: ScopeDecision, is_swept: Callable[[str], bool]) -> tuple[str, ...]:
     """select_cheap_ptodo_gate: a staged (or narrow) path the ptodo ratchet sweeps."""
-    if _selects_as_staged(decision) and any(map(is_swept, decision.changed_paths)):
+    if _selects_as_staged(decision) and any(map(is_swept, decision.touched_paths)):
         return (PTODO_LEAF,)
     return ()
 
@@ -279,7 +279,7 @@ def _merge_base_diff(
 
 def _staged_whole_tree_gates(decision: ScopeDecision) -> tuple[str, ...]:
     """select_staged_whole_tree_gate: any staged (or narrow) change selects every whole-tree gate."""
-    if _selects_as_staged(decision) and decision.changed_paths:
+    if _selects_as_staged(decision) and decision.touched_paths:
         return STAGED_WHOLE_TREE_LEAVES
     return ()
 

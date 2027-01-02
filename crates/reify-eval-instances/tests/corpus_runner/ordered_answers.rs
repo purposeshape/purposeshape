@@ -6,13 +6,15 @@
 //! both-orders rule).
 
 use reify_core::DimensionVector;
-use reify_eval_instances::{Host, HostAnswer, MemberKinds, Settings, Totals, VerdictAnswer};
+use reify_eval_instances::{
+    DecisionAnswer, Host, HostAnswer, MemberKinds, Settings, Totals, VerdictAnswer,
+};
 use reify_eval_solve::ReferenceCandidates;
 use reify_ir::Value;
 
 use crate::debug_mode::assert_quiet;
 use crate::scenario_builders::{compiled, in_entry, path};
-use crate::solving::{Solving, load, solve_host};
+use crate::solving::{Solving, load, solve_host, solve_kinds};
 
 /// What a fresh host, loaded with `source` and `member_kinds` at `root`,
 /// answers at each of `paths`, asked in that order: with no solve, or,
@@ -114,6 +116,29 @@ pub fn assert_in_both_orders_on(
     {
         assert_eq!(forward, answer, "`{at}` asked in order");
         assert_eq!(backward, answer, "`{at}` asked in reverse");
+    }
+}
+
+/// What the solve of the unknown at `unknown`, a member of the root, answers of
+/// `source` with the reference trying `lists`; it is the same asked before the
+/// unknown's cell and after it, each on a fresh host.
+pub fn decision_in_either_order(
+    source: &str,
+    lists: &[(&str, &[Value])],
+    unknown: &str,
+) -> DecisionAnswer {
+    let (root, name) = unknown
+        .rsplit_once('.')
+        .unwrap_or_else(|| panic!("`{unknown}` is a member of the root"));
+    let solve = format!("{root}/solves.{name}");
+    let listed = candidates(lists);
+    let asked = |paths: &[&str]| answers(source, root, &solve_kinds(), Some(&listed), paths);
+    let first = asked(&[&solve, unknown]).swap_remove(0);
+    let last = asked(&[unknown, &solve]).swap_remove(1);
+    assert_eq!(first, last, "`{solve}` asked in either order of\n{source}");
+    match first {
+        HostAnswer::Decision(decision) => decision,
+        other => panic!("`{solve}` is a decision, not {other:?}, in\n{source}"),
     }
 }
 

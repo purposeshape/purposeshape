@@ -174,7 +174,7 @@ beside the entries touched (`Cost`), which changes nothing it keeps'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = 'e8925f85efdab89ce84a5e1fad967c5dcc3ef2ca'
+blob = '2def1905b874c699648aa30945bff591512e197e'
 what = '''
 `Walk`: `start` (what it takes over of a source walk that had not ended, and,
 since #12070, the bookkeeping steps it returns for that: each altered node and,
@@ -190,7 +190,12 @@ entry, by `Entry::declared_child`), `is_deferred`, `as_it_was_before`,
 `Entry::declared_child`); `impl Fingerprinted for Walk` and for `Confirmer`:
 what each describes of itself and what it leaves out by name, judged by the
 soundness test and `tests/eval_core/fingerprint.rs`, and by the walks, which
-merge ("The fingerprint")'''
+merge ("The fingerprint"); since #13379 `as_it_was`, by which
+`as_it_was_before` judges what a kept reader read before the entry decided on:
+a clean inherited entry below the frontier is as it was only where nothing
+above it in the walk's order may change it (`Entry::may_change_beyond`, the
+reader itself left out), or where no entry but the one decided on is still to
+be settled (`nothing_else_unsettled`)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
@@ -233,7 +238,7 @@ soundness test and by the walks, which merge ("The fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '122dd9b55b90671f4083d1ac5b503e34349c2576'
+blob = '5ef70c3a2d8471c22b5c77961079015bc76b1468'
 what = '''
 `Indexes::inherit` (since #12070 it copies the part of the source's kept set a
 new snapshot inherits, never its demands), `keep_demand`, `release_keeper`,
@@ -270,11 +275,15 @@ test and `tests/eval_core/fingerprint.rs`, and by the walks, which merge ("The
 fingerprint"). An entry and what it read moved to `entry.rs`, and the kept set
 to `kept_set.rs`, with #12070 Since #11515 `raise_readers` counts a bookkeeping
 step for each kept reader it looks at and does not raise, and
-`Indexes::entries_held` gives a trim the entries it looks at'''
+`Indexes::entries_held` gives a trim the entries it looks at; since #13379
+`file` gives an entry the mark `Entry::may_change_from_above` beside its
+height, both worked out over the reads that link it (`place_in_order`, in place
+of `height_of`), and `raise_readers` sets the mark on a reader of the entry
+filed that now has to carry it, and follows it, as it raises one'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/entry.rs'
-blob = '09fae2779dbd481640e3c04018781a5eba50adca'
+blob = '704c47be145adab5218218cf122f8a6126871993'
 what = '''
 since #12070, out of `index.rs`: `Entry::declared_child`, the one rule that a
 node one step below an answer, at a step its run declared, is a child it
@@ -288,7 +297,13 @@ reads one at a time, and `classified_reads`, `linked_reads`, `back_reads` and
 by name, judged by the soundness test and `tests/eval_core/fingerprint.rs`, and
 by the walks, which merge ("The fingerprint"); since #12077 `Entry::engines`,
 described by `impl Fingerprinted for Entry`, which no test shows to matter
-(SKILL.md, \"Shown by no test to matter\")'''
+(SKILL.md, \"Shown by no test to matter\"); since #13379
+`Entry::may_change_from_above`, whether an entry read, directly or through
+others, a node at or under a child that a run declared other than its own and
+those that declared the way down to it, so that something above it may change
+it, and `Entry::may_change_beyond`, which takes in the runs that declared the
+way down to the entry itself, the mark described by `impl Fingerprinted for
+Entry`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept_set.rs'
@@ -625,12 +640,14 @@ fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/declared_children.rs'
-blob = 'a87433d2fd059fa2d8e331407e6ca3eef0f723cd'
+blob = '082dfbad4fcda10afa81addf1176d4023b383131'
 what = '''
 `impl Fingerprinted for ChildDeclarations`, for `RunDeclarers` and for
 `DeclaredChildren`: what each describes of itself and what it leaves out by
 name, judged by the soundness test and `tests/eval_core/fingerprint.rs`, and by
-the walks, which merge ("The fingerprint")'''
+the walks, which merge ("The fingerprint"); `RunDeclarers::any_beyond` (since
+#13379), whether a run other than the given ones declared the way down to a
+path, with no search of what the two lists share from the start'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/dependence.rs'

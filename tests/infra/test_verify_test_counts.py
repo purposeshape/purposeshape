@@ -74,6 +74,7 @@ from reify_verify.phase import Phase  # noqa: E402
 from reify_verify.plan import (  # noqa: E402
     CountedBy,
     Guarded,
+    InfraCheck,
     InfraLeafLoop,
     Launcher,
     NodeLaneStart,
@@ -452,6 +453,10 @@ def guarded_script(path: str) -> Guarded:
     return Guarded("-f", path, Script(path, wall="10m", launcher=Launcher.BASH))
 
 
+def guarded_check(path: str) -> Guarded:
+    return Guarded("-f", path, InfraCheck(Script(path, launcher=Launcher.BASH), "10m"))
+
+
 def write_lines(path: Path, *records: dict) -> None:
     with path.open("a", encoding="utf-8") as out:
         out.write("".join(json.dumps(record) + "\n" for record in records))
@@ -570,7 +575,7 @@ class TestTallyOverPlanSteps(ScratchDir):
                 CountedStep(
                     "the static test check, its guard under the repo root",
                     Step(
-                        StepKind.TOOL, Phase.INFRA_STATIC, guarded_script(STATIC_CHECK), STATIC_CHECK, STATIC_CHECK,
+                        StepKind.TOOL, Phase.INFRA_STATIC, guarded_check(STATIC_CHECK), STATIC_CHECK, STATIC_CHECK,
                         counted_by=CountedBy.INFRA_SCRIPT,
                     ),
                     self.plant_static_check,

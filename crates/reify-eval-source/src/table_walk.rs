@@ -8,14 +8,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use reify_core::{DefinitionName, PathKey, PathName};
+use reify_core::{DefinitionName, PathElement, PathKey, PathName, PathStep};
 
 use crate::definition_list::Definition;
-use crate::forall_range::ForallOver;
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
 use crate::sub_placement::At;
-use crate::unit::{Argument, PathArgument, Units};
+use crate::unit::{Argument, PathArgument};
 use crate::unit_id::UnitId;
 
 /// Where an instance's sub, or one entry of its keyed collection, is
@@ -26,57 +25,19 @@ pub(crate) struct Holder {
     pub(crate) key: Option<PathKey>,
 }
 
-/// What a frame's instance and writer are read as: a definition, or, in the
-/// affect pass, one of its forms (`crate::affect_forms`).
-pub(crate) trait Standing<'d>: Copy {
-    fn definition(self) -> &'d Definition;
-}
-
-impl<'d> Standing<'d> for &'d Definition {
-    fn definition(self) -> &'d Definition {
-        self
-    }
-}
-
-/// Where a table's units stand: the instance their bare names read, the
-/// writer `self` reads in braces, the braces whose `let`s they read, and
-/// what the forall block one of them is the constraint of ranges over.
-#[derive(Clone, Copy)]
-pub(crate) struct Frame<'d, I = &'d Definition> {
-    pub(crate) instance: I,
-    pub(crate) writer: Option<I>,
-    /// Where the table's units are: its definition's, or the writer's.
-    pub(crate) units: &'d Units,
-    pub(crate) braces: Option<&'d MemberTable>,
-    /// What an element read stands at an element of.
-    pub(crate) element: Option<&'d ForallOver>,
-}
-
-impl<'d, I: Standing<'d>> Frame<'d, I> {
-    pub(crate) fn own(instance: I) -> Self {
-        Self {
-            instance,
-            writer: None,
-            units: &instance.definition().units,
-            braces: None,
-            element: None,
-        }
-    }
-
-    /// The frame of the braces `braces`, about an instance of `instance`,
-    /// that `writer` writes.
-    pub(crate) fn braces(instance: I, writer: I, braces: Option<&'d MemberTable>) -> Self {
-        Self {
-            instance,
-            writer: Some(writer),
-            units: &writer.definition().units,
-            braces,
-            element: None,
-        }
+impl Holder {
+    /// The steps of the instance, below its declarer.
+    pub(crate) fn steps(&self) -> Vec<PathStep> {
+        let entry = self.key.clone().map(PathElement::Key);
+        [PathStep::Member(self.sub.clone())]
+            .into_iter()
+            .chain(entry.map(PathStep::Element))
+            .collect()
     }
 }
 
 /// An instance a member writes: a single sub, or one keyed entry.
+#[derive(Clone)]
 pub(crate) struct Written<'d> {
     pub(crate) holder: Holder,
     pub(crate) target: &'d DeclaredType,
@@ -84,6 +45,9 @@ pub(crate) struct Written<'d> {
     /// The arguments it is written by path, for an instance below it.
     pub(crate) path_arguments: &'d [PathArgument],
     pub(crate) braces: Option<&'d MemberTable>,
+    /// Where it is placed below its declarer; none for one written with no
+    /// `at`.
+    pub(crate) at: Option<&'d At>,
 }
 
 /// The instances `member` writes.
@@ -101,6 +65,7 @@ pub(crate) fn written_instances(member: &Member) -> Vec<Written<'_>> {
             arguments: &member.arguments,
             path_arguments: &member.path_arguments,
             braces: member.braces.as_ref(),
+            at: member.at.as_ref(),
         }],
         (_, Some(CollectionMember::Keyed(entries))) => entries
             .iter()
@@ -113,6 +78,7 @@ pub(crate) fn written_instances(member: &Member) -> Vec<Written<'_>> {
                 arguments: &entry.arguments,
                 path_arguments: &entry.path_arguments,
                 braces: entry.braces.as_ref(),
+                at: member.at.as_ref(),
             })
             .collect(),
         _ => Vec::new(),
