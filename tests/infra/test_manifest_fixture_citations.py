@@ -419,6 +419,28 @@ class UntrackedSpellings(CheckerCase):
                 self.assertIn("(#NNNN pending)", violation["remedy"])
                 self.assertIn("<sha>:<path>", violation["remedy"])
 
+    def test_a_marker_may_wrap_onto_the_next_line(self):
+        omega = f"{FIX}/omega_probe.ri"
+        for lines in (
+            (f"creates `{omega}`", "  (#1234 pending), then"),
+            (f"creates {omega} (#1234", "  pending)"),
+        ):
+            with self.subTest(lines):
+                citations, violations = self.scan(*lines)
+                self.assertEqual(violations, [])
+                self.assertEqual([(c["line"], c["token"]) for c in citations], [(1, omega)])
+
+    def test_a_marker_below_that_belongs_to_other_text(self):
+        omega = f"{FIX}/omega_probe.ri"
+        for below in (
+            ("", "(#1234 pending)"),
+            ("- (#1234 pending)",),
+            ("later (#1234 pending)",),
+        ):
+            with self.subTest(below):
+                _, violations = self.scan(f"creates {omega}", *below)
+                self.assertEqual([v["kind"] for v in violations], ["unresolved"])
+
     def test_a_marker_outlives_the_landing_of_its_fixture(self):
         omega = f"{FIX}/omega_probe.ri"
         self.repo.add_fixtures(omega)
@@ -451,10 +473,28 @@ class MachineInputs(CheckerCase):
             ("      paths:", f"        - {FIX}/ghost_probe.ri", "        - docs/x.md"),
             ("      paths:", f"      - {FIX}/ghost_probe.ri"),
             ("      paths:", "      # still to come", f"      - {FIX}/ghost_probe.ri"),
+            ("      paths:  # still to come", f"      - {FIX}/ghost_probe.ri"),
             (f'      paths: ["{FIX}/ghost_probe.ri"]',),
         ):
             with self.subTest(lines):
                 self.assertCitesNothing(*lines, path=YAML)
+
+    def test_yaml_values_that_span_lines(self):
+        for value in (
+            (r"      pattern: check alpha_probe\.ri|reify", "        check alpha_probe.ri"),
+            ("    - pattern: 'a quoted needle", "", "        alpha_probe.ri'"),
+            ("      pattern: |", "        # alpha_probe.ri"),
+            ("      pattern:", "        alpha_probe.ri"),
+            ("      paths: [docs/x.md,", f"        {FIX}/ghost_probe.ri]"),
+        ):
+            with self.subTest(value):
+                citations, _ = self.scan(
+                    *value, "      reason: alpha_probe.ri exits 1", path=YAML,
+                )
+                self.assertEqual(
+                    [(c["line"], c["token"]) for c in citations],
+                    [(len(value) + 1, "alpha_probe.ri")],
+                )
 
     def test_a_yaml_paths_list_ends(self):
         for after in (

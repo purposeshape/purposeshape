@@ -50,10 +50,9 @@ STEM_CITED_DIR = "tests/prd-gate/fixtures/"
 # the files a delivered capability will leave behind.
 MACHINE_INPUT_KEYS = ("pattern", "paths")
 MACHINE_INPUT = re.compile(
-    rf"\s*(?:-\s+)?(?P<key>{'|'.join(MACHINE_INPUT_KEYS)}):(?:\s+(?P<value>\S)|\s*$)"
+    rf"\s*(?:-\s+)?(?P<key>{'|'.join(MACHINE_INPUT_KEYS)}):(?!\S)(?:\s+(?P<value>[^\s#]))?"
 )
-SEQUENCE_ITEM = re.compile(r"\s*(?=-\s)")
-BLANK_OR_COMMENT = re.compile(r"\s*(?:#|$)")
+YAML_COMMENT = re.compile(r"\s*#")
 GREP_NEEDLE = re.compile(r"grep\s+`[^`]*`")
 
 FULL_PATH = "full-path"
@@ -79,7 +78,7 @@ MARKDOWN_BOLD = re.compile(r"\*\*(?!/)")
 
 # What may surround a full path that git does not track at HEAD.
 PIN_BEFORE = re.compile(r"(?<!\w)([0-9a-f]{7,40}):$")
-PENDING_AFTER = re.compile(r"[`'\"]?\s*\(#\d+ pending\)")
+PENDING_AFTER = re.compile(r"[`'\"]?\s*\(#\d+\s+pending\)")
 
 EXIT_CLEAN = 0
 EXIT_VIOLATIONS = 1
@@ -266,6 +265,7 @@ def blank(matches, text):
 
 
 def path_citation(path, number, text, match):
+    """`text` runs on into the next line, where a wrapped pending marker stands."""
     pin = PIN_BEFORE.search(text, 0, match.start())
     if match.group().startswith("fixtures/"):
         form = BARE_FIXTURES_DIR
@@ -278,11 +278,12 @@ def path_citation(path, number, text, match):
     )
 
 
-def scan_line(path, number, text, index):
+def scan_line(path, number, text, below, index):
+    """The citations of the line `text`; `below` is the line after it."""
     text = blank(MARKDOWN_BOLD.finditer(text), text)
     paths = find_tokens(PATH_TOKEN, text)
     for match in paths:
-        yield path_citation(path, number, text, match)
+        yield path_citation(path, number, f"{text}\n{below}", match)
 
     text = blank(paths, text)
     names = find_tokens(NAME_TOKEN, text)
@@ -295,28 +296,39 @@ def scan_line(path, number, text, index):
             yield Citation(path, number, match.start() + 1, match.group(), BARE_STEM)
 
 
-def prose_lines(path, text):
+def continues_value(line, key):
+    """Whether the non-blank `line` is still inside the value of the
+    MACHINE_INPUT match `key`: a wrapped scalar or flow list, or a block list."""
+    if YAML_COMMENT.match(line) and not key["value"]:
+        return False  # among list items; inside a scalar a `#` may be literal
+    body = line.lstrip()
+    indent, column = len(line) - len(body), key.start("key")
+    return indent > column or (indent == column and body.startswith("- "))
+
+
+def prose_lines(path, lines):
     """The (number, line) pairs of a manifest that may hold citations: YAML
     machine inputs are left out, and grep needles are blanked."""
     is_yaml = path.endswith(".yaml")
-    list_indent = None  # least column of an item of the `paths:` list we are in
-    for number, line in enumerate(text.split("\n"), start=1):
-        if is_yaml:
-            item = SEQUENCE_ITEM.match(line)
-            if list_indent is not None and item and item.end() >= list_indent:
+    key = None  # the last machine input, until a line outside its value
+    for number, line in enumerate(lines, start=1):
+        if is_yaml and line.strip():
+            if key and continues_value(line, key):
                 continue
-            key = MACHINE_INPUT.match(line)
-            if key:
-                list_indent = None if key["value"] else key.start("key")
-                continue
-            if not BLANK_OR_COMMENT.match(line):
-                list_indent = None
+            if not YAML_COMMENT.match(line):
+                key = MACHINE_INPUT.match(line)
+                if key:
+                    continue
         yield number, blank(GREP_NEEDLE.finditer(line), line)
 
 
 def scan_manifest(path, text, index):
-    for number, line in prose_lines(path, text):
-        yield from sorted(scan_line(path, number, line, index), key=lambda found: found.col)
+    lines = text.split("\n")
+    for number, line in prose_lines(path, lines):
+        below = lines[number] if number < len(lines) else ""
+        yield from sorted(
+            scan_line(path, number, line, below, index), key=lambda found: found.col,
+        )
 
 
 def classify(citation, index, blobs):

@@ -71,11 +71,13 @@ checker by hand: `python3 scripts/check-manifest-fixture-citations.py`.
   follows the `(` directly because a space and then `#` starts a comment in an
   unquoted YAML value. Write the full path and the marker from the start: the gate
   cannot see a bare name until the fixture lands, and then it fails the producer's own
-  branch. A marker left behind after the fixture lands does no harm.
+  branch. The marker may wrap onto the next line. A marker left behind after the
+  fixture lands does no harm.
 - `<sha>:<path>`: the fixture was deleted, and the commit `<sha>` holds it.
 
-**Exempt**, because a machine reads them literally: the `pattern:` and `paths:` values
-of a `.yaml` manifest, and a code span that directly follows the word `grep`.
+**Exempt**, because a machine reads them literally: in a `.yaml` manifest, the value of
+a `pattern:` or `paths:` key that begins its line, over every line the value spans; and
+a code span that directly follows the word `grep`.
 
 **Not checked:** absolute paths such as `/tmp/prd-gate-fixtures/x.ri`, plain-word names
 such as `main.ri`, and bare names that match no tracked file.
@@ -88,9 +90,10 @@ probe set (`tests/prd-gate/*.json`), a `*.rs`, the GUI pin file
 cites it. Kept means `tests/prd-gate/fixtures-keep-list.toml` lists it with a
 reason. The keep-list covers evidence that is cited only in a form no machine can
 resolve: a bare stem, an abbreviation, an ambiguous bare basename, a brace, a
-directory or a glob. A capability manifest always cites by full path (above), so such
-a form now comes only from another doc. The keep-list also covers fixtures that landed
-beside their PRD without being named.
+directory or a glob. In a capability manifest the gate above refuses bare stems and bare
+basenames, but a manifest may still cite a family by brace or glob, which the census
+does not expand. The keep-list also covers fixtures that landed beside their PRD without
+being named.
 
 `python3 scripts/prd-gate-fixture-census.py` reports any fixture that is neither. It
 also reports a keep entry that names no tracked fixture (dangling) and one whose
