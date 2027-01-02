@@ -699,7 +699,8 @@ mod tests {
     /// How `answer` misses `form`, a row about `Asm.x`, with nothing asked
     /// beside it.
     fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
-        super::mismatch(&path("Asm.x"), form, answer, None)
+        let at = path("Asm.x");
+        super::mismatch(&at, &asked_at(&at, form), form, answer, None)
     }
 
     #[derive(Deserialize)]
@@ -843,7 +844,7 @@ mod tests {
         let x = || vec![PathStep::Member(PathName::new("x").expect("an identifier"))];
         let y = || vec![PathStep::Member(PathName::new("y").expect("an identifier"))];
         assert_eq!(
-            super::mismatch(&at, &row, &summary(0, 0, 0, vec![y(), x()]), None),
+            super::mismatch(&at, &at, &row, &summary(0, 0, 0, vec![y(), x()]), None),
             None
         );
         for missed in [
@@ -851,7 +852,7 @@ mod tests {
             summary(0, 0, 0, vec![y()]),
             HostAnswer::Present,
         ] {
-            let found = super::mismatch(&at, &row, &missed, None)
+            let found = super::mismatch(&at, &at, &row, &missed, None)
                 .unwrap_or_else(|| panic!("{missed:?} misses the row"));
             assert!(!found.contains("compares this form"), "{found}");
         }
@@ -874,7 +875,7 @@ mod tests {
             ))
         };
         assert_eq!(
-            super::mismatch(&at, &row, &blocked, Some(&starts(&["y"]))),
+            super::mismatch(&at, &at, &row, &blocked, Some(&starts(&["y"]))),
             None
         );
         for (answer, beside) in [
@@ -886,11 +887,11 @@ mod tests {
                 Some(starts(&["y"])),
             ),
         ] {
-            let found = super::mismatch(&at, &row, answer, beside.as_ref())
+            let found = super::mismatch(&at, &at, &row, answer, beside.as_ref())
                 .unwrap_or_else(|| panic!("{answer:?} beside {beside:?} misses the row"));
             assert!(!found.contains("compares this form"), "{found}");
         }
-        let found = super::mismatch(&at, &row, &blocked, Some(&starts(&["z"])))
+        let found = super::mismatch(&at, &at, &row, &blocked, Some(&starts(&["z"])))
             .expect("another place misses");
         assert!(
             found.contains("Asm.y") && found.contains("Asm.z"),
@@ -912,9 +913,9 @@ mod tests {
         let at_y: Blocked = Ok(Some(vec![vec![PathStep::Member(
             PathName::new("y").expect("a name"),
         )]]));
-        assert_eq!(super::mismatch(&at, &row, &own, Some(&at_y)), None);
+        assert_eq!(super::mismatch(&at, &at, &row, &own, Some(&at_y)), None);
         let code_only = form(r#"failure = "blocked""#);
-        assert_eq!(super::mismatch(&at, &code_only, &own, None), None);
+        assert_eq!(super::mismatch(&at, &at, &code_only, &own, None), None);
     }
 
     fn decided(value: Value) -> HostAnswer {
@@ -1083,6 +1084,37 @@ mod tests {
             }
             assert!(mismatch(&row, &decided(mm(3.0))).is_some(), "{word}");
         }
+    }
+
+    /// What a decision carries is typed below the instance whose solve
+    /// decided the unknown, which the node the row was asked at names: for
+    /// an unknown a writer claimed (`AsmB9/auto[p.t]`), the claimer, never
+    /// the instance holding the value.
+    #[test]
+    fn what_a_claimed_unknowns_decision_carries_is_compared_below_its_claimer() {
+        let row = decision(
+            r#"{ word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "AsmB9", line = "maximize t" }, { writer = "AsmB9", line = "minimize self.p.t" }] } }"#,
+        );
+        let line = |text: &str, sense| ObjectiveLine {
+            writer: Writer::Below(Vec::new()),
+            line: text.into(),
+            sense,
+            in_braces_of: None,
+        };
+        let answer = not_decided(ReasonAnswer::ObjectivesConflict {
+            rank: 0,
+            objectives: vec![
+                line("maximize t", Sense::Maximize),
+                line("minimize self.p.t", Sense::Minimize),
+            ],
+        });
+        let at = path("AsmB9.p.t");
+        let asked_at_node =
+            |node: &str| super::mismatch(&at, &path(node), &row, &answer, None);
+        assert_eq!(asked_at_node("AsmB9/solves/auto[p.t]"), None);
+        let missed = asked_at_node("AsmB9.p/solves.t")
+            .expect("below the holder, the writers are other instances");
+        assert!(missed.contains("conflict"), "{missed}");
     }
 
     /// A list of words is met by an answer any of them names.
