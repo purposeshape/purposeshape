@@ -42,6 +42,7 @@ mod definition_list;
 mod definition_scope;
 mod definition_units;
 mod determinacy_intrinsic;
+mod direct_reads;
 mod expression_children;
 mod forall_range;
 mod foreign_text;

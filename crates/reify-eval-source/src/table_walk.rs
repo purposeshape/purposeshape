@@ -26,6 +26,7 @@ pub(crate) struct Holder {
 }
 
 /// An instance a member writes: a single sub, or one keyed entry.
+#[derive(Clone)]
 pub(crate) struct Written<'d> {
     pub(crate) holder: Holder,
     pub(crate) target: &'d DeclaredType,
