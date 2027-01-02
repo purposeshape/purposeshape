@@ -897,6 +897,13 @@ crates/reify-build-utils/native-deps.toml  tests/infra/test_verify_ld_library_pa
 .cargo/run-with-occt.sh                 tests/infra/test_run_with_occt_units.sh
 tests/infra/units_client_stand_in.py    tests/infra/test_run_with_occt_units.sh
 tests/infra/test_run_with_occt_units.py    tests/infra/test_run_with_occt_units.sh
+# Task 12931: the prefix every infra script verify starts runs behind. It reads a script's bucket through the
+# classification lib; the stand-in client, the member fixture and the member's own .py select its wrapper.
+scripts/run-test-unit.sh                tests/infra/test_run_test_unit.sh
+tests/infra/run-all-classification-lib.sh    tests/infra/test_run_test_unit.sh
+tests/infra/units_client_stand_in.py    tests/infra/test_run_test_unit.sh
+tests/infra/run_all_fixture.py          tests/infra/test_run_test_unit.sh
+tests/infra/test_run_test_unit.py       tests/infra/test_run_test_unit.sh
 
 # Task 5888: the host-global systemd unit ExecStart pinning guard. The suite's
 # Part B EXTRACTS install_build_services() out of scripts/setup-dev.sh and runs
