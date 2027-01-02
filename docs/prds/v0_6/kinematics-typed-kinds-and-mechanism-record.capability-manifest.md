@@ -41,21 +41,21 @@ Further properties:
 
 | fixture (`tests/prd-gate/fixtures/`) | command | exit | observation at main |
 |---|---|---|---|
-| `s6_shared_carriage_tie.ri` | eval | 0 | `fv = [[0.5, 0.501]]`; armA at 0.8 m, armB at 1.001 m; `warning: kinematic singularity detected` |
-| `s6_brace_through_snapshot.ri` | eval | 0 | `fv = [[0.5, 0.5005]]`; A and C at 0.5 m, B at 1.0005 m (the brace demands 0.5 m); singularity warning |
-| `s6_ring_through_snapshot.ri` | eval | 0 | `s_a_bound`: solidX at x ≈ 0 (j_c = −0.3 m, outside 0..2 m, no warning); `s_unbound`: singularity warning |
-| `s6_corexy_tie_orientation.ri` | eval | 0 | orientation A: carriage at (0.21213, 0.07071) m, the analytic CoreXY map for u = 200 mm, v = 100 mm; orientation B: carriage at (0.0005, 0) m, `free_values [[]]`, no warning |
-| `s6_closed_planar_sweep_warmstart.ri` | eval | 0 | `sweep_1` defined; `sweep_2 = undef (OpContractViolation)` |
-| `s6_open_planar_midpoint.ri` | eval | 0 | `s_planar_unbound = undef`; `s_planar_bound` at (0.5 m, 0.5 m), rotation π/2 |
-| `s6_mechanism_errors.ri` | eval | 1 | `error: duplicate solid …`; `world_parented_closure` → only `note: … undef (OpContractViolation)` |
-| `s6_loopclosure_declared_fields.ri` | eval | 0 | `lc_joint = undef`; `sing = undef`; `fv = [[0.7499…]]` |
-| `s6_loopclosure_closing_joint_member.ri` | check | 1 | `error: structure 'LoopClosure' has no member 'closing_joint'` |
-| `s6_idyn_open_after_closing.ri` / `…_open_before_closing_control.ri` | eval | 0 / 0 | ids 0, 1, 2 = 22.62, 33.93, **11.31** N / ids 0, 1, 2 = 22.62, 33.93, **45.24** N · after #7312 (re-measured at `ec9e47f729`, 2026-10-30): ids 0, 1, 2 = **16.45, 40.10, 17.48** N / unchanged |
-| `s6_idyn_closed_flexure.ri` / `…_open_flexure_control.ri` | eval | 0 / 0 | sample 1 τ = **[4.905, 2.4525]** N / **[−14.31375, 2.4525]** N · unchanged after #7312 (re-measured at `ec9e47f729`, 2026-10-30) |
-| `s6_idyn_coupling.ri` | eval | 0 | `forces = undef (OpContractViolation)` |
-| `s6_tots_infeasible.ri` | eval / check | 0 / 0 | eval: `optimal = undef`, `d = undef`, no diagnostic; check: `OK constraint[0]`, `All constraints satisfied.` |
-| `s6_tots_nonconvergence.ri` | eval | 0 | normal-looking `PiecewisePolynomialProfile`, no diagnostic |
-| `s6_joint_position_enum_substrate.ri` | eval | 0 | literal payloads only: `ang = 0.7853981633974483 rad`; `got = JointPosition::RevolutePosition` (payload not printed). Non-literal payloads fail today ("non-constant payload value … not yet supported"), so #7456 is upstream |
+| `tests/prd-gate/fixtures/s6_shared_carriage_tie.ri` | eval | 0 | `fv = [[0.5, 0.501]]`; armA at 0.8 m, armB at 1.001 m; `warning: kinematic singularity detected` |
+| `tests/prd-gate/fixtures/s6_brace_through_snapshot.ri` | eval | 0 | `fv = [[0.5, 0.5005]]`; A and C at 0.5 m, B at 1.0005 m (the brace demands 0.5 m); singularity warning |
+| `tests/prd-gate/fixtures/s6_ring_through_snapshot.ri` | eval | 0 | `s_a_bound`: solidX at x ≈ 0 (j_c = −0.3 m, outside 0..2 m, no warning); `s_unbound`: singularity warning |
+| `tests/prd-gate/fixtures/s6_corexy_tie_orientation.ri` | eval | 0 | orientation A: carriage at (0.21213, 0.07071) m, the analytic CoreXY map for u = 200 mm, v = 100 mm; orientation B: carriage at (0.0005, 0) m, `free_values [[]]`, no warning |
+| `tests/prd-gate/fixtures/s6_closed_planar_sweep_warmstart.ri` | eval | 0 | `sweep_1` defined; `sweep_2 = undef (OpContractViolation)` |
+| `tests/prd-gate/fixtures/s6_open_planar_midpoint.ri` | eval | 0 | `s_planar_unbound = undef`; `s_planar_bound` at (0.5 m, 0.5 m), rotation π/2 |
+| `tests/prd-gate/fixtures/s6_mechanism_errors.ri` | eval | 1 | `error: duplicate solid …`; `world_parented_closure` → only `note: … undef (OpContractViolation)` |
+| `tests/prd-gate/fixtures/s6_loopclosure_declared_fields.ri` | eval | 0 | `lc_joint = undef`; `sing = undef`; `fv = [[0.7499…]]` |
+| `tests/prd-gate/fixtures/s6_loopclosure_closing_joint_member.ri` | check | 1 | `error: structure 'LoopClosure' has no member 'closing_joint'` |
+| `tests/prd-gate/fixtures/s6_idyn_open_after_closing.ri` / `tests/prd-gate/fixtures/s6_idyn_open_before_closing_control.ri` | eval | 0 / 0 | ids 0, 1, 2 = 22.62, 33.93, **11.31** N / ids 0, 1, 2 = 22.62, 33.93, **45.24** N · after #7312 (re-measured at `ec9e47f729`, 2026-10-30): ids 0, 1, 2 = **16.45, 40.10, 17.48** N / unchanged |
+| `tests/prd-gate/fixtures/s6_idyn_closed_flexure.ri` / `tests/prd-gate/fixtures/s6_idyn_open_flexure_control.ri` | eval | 0 / 0 | sample 1 τ = **[4.905, 2.4525]** N / **[−14.31375, 2.4525]** N · unchanged after #7312 (re-measured at `ec9e47f729`, 2026-10-30) |
+| `tests/prd-gate/fixtures/s6_idyn_coupling.ri` | eval | 0 | `forces = undef (OpContractViolation)` |
+| `tests/prd-gate/fixtures/s6_tots_infeasible.ri` | eval / check | 0 / 0 | eval: `optimal = undef`, `d = undef`, no diagnostic; check: `OK constraint[0]`, `All constraints satisfied.` |
+| `tests/prd-gate/fixtures/s6_tots_nonconvergence.ri` | eval | 0 | normal-looking `PiecewisePolynomialProfile`, no diagnostic |
+| `tests/prd-gate/fixtures/s6_joint_position_enum_substrate.ri` | eval | 0 | literal payloads only: `ang = 0.7853981633974483 rad`; `got = JointPosition::RevolutePosition` (payload not printed). Non-literal payloads fail today ("non-constant payload value … not yet supported"), so #7456 is upstream |
 
 ## Bindings
 
@@ -79,7 +79,7 @@ Further properties:
 | κ | record-module | producer-self — the three parsers and two strip_world_sentinel copies exist at main | PASS | grep present `mod loop_closure_record` in `crates/reify-stdlib/src/lib.rs` |
 | κ | extract-parser-gone | grep: loop_closure::extract_loop_closure_chains at main | PASS | grep absent `fn extract_loop_closure_chains\(` in `crates/reify-stdlib/src` |
 | κ | classifier-parser-gone | grep: loop_closure_solver::mechanism_loop_closure_chains at main (zero production consumers) | PASS | grep absent `fn mechanism_loop_closure_chains\(` in `crates/reify-stdlib/src` |
-| κ | shared-prefix-defect | fixtures tests/prd-gate/fixtures/s6_shared_carriage_tie.ri (fv [[0.5, 0.501]], armA 0.8 m vs armB 1.001 m, false singular), s6_brace_through_snapshot.ri (fv [[0.5, 0.5005]], B at 1.0005 m, singular), s6_ring_through_snapshot.ri, s6_corexy_tie_orientation.ri (orientation A carriage (0.21213, 0.07071) m; orientation B (0.0005, 0) m silently) | PASS | manual (behavioural (T1-T5, T21); the e2e tests are the cover) |
+| κ | shared-prefix-defect | fixtures tests/prd-gate/fixtures/s6_shared_carriage_tie.ri (fv [[0.5, 0.501]], armA 0.8 m vs armB 1.001 m, false singular), tests/prd-gate/fixtures/s6_brace_through_snapshot.ri (fv [[0.5, 0.5005]], B at 1.0005 m, singular), tests/prd-gate/fixtures/s6_ring_through_snapshot.ri, tests/prd-gate/fixtures/s6_corexy_tie_orientation.ri (orientation A carriage (0.21213, 0.07071) m; orientation B (0.0005, 0) m silently) | PASS | manual (behavioural (T1-T5, T21); the e2e tests are the cover) |
 | κ | upstreams | producer:#7497 (pending, branch task/7497), #8545 (in progress), #8560 (shim removal), #6922 (dynamics/eval.rs); θ for MechanismError | PASS | manual (dependency edges are the enforcement) |
 | κ | modal-ops-on-reader | grep: reify-eval modal_ops.rs reads "loop_closures" by string at 2 production sites | PASS | grep present `is_closed_chain` in `crates/reify-eval/src/modal_ops.rs` |
 | λ₀ | gui-descriptor-on-kind | grep: gui/src-tauri/src/engine.rs::extract_joint_descriptor string match with _ => FixedNoMotion at main | PASS | grep present `JointKind::` in `gui/src-tauri/src/engine.rs` |
@@ -101,7 +101,7 @@ Further properties:
 | π | declaration | grep: kinematic.ri declares free_values : List<JointValue> (= Real) at main; runtime is per-loop flat rows | PASS | grep present `free_values[[:space:]]*:[[:space:]]*Map<Joint,[[:space:]]*JointPosition>` in `crates/reify-compiler/stdlib/kinematic.ri` |
 | π | loopclosure-member | fixture tests/prd-gate/fixtures/s6_loopclosure_closing_joint_member.ri: reify check exit 1 'structure LoopClosure has no member closing_joint' | PASS | manual (behavioural (C7); a check fixture flips from exit 1 to exit 0) |
 | π | warm-start-defect | fixture tests/prd-gate/fixtures/s6_closed_planar_sweep_warmstart.ri: sweep_2 = undef (width fix is #8545, upstream of μ/ξ) | PASS | manual (behavioural (T8)) |
-| ρ | tree-module | producer-self; fixtures tests/prd-gate/fixtures/s6_idyn_open_after_closing.ri (ids 0,1,2 with 11.31 N; 16.45, 40.10, 17.48 N after #7312) and s6_idyn_closed_flexure.ri (sample 1 tau_a 4.905 N vs open control -14.31 N; T15 target after #7312: tau = [-20.72, 8.85875] N) | PASS | grep present `struct MechanismTree` in `crates/reify-stdlib/src/dynamics` |
+| ρ | tree-module | producer-self; fixtures tests/prd-gate/fixtures/s6_idyn_open_after_closing.ri (ids 0,1,2 with 11.31 N; 16.45, 40.10, 17.48 N after #7312) and tests/prd-gate/fixtures/s6_idyn_closed_flexure.ri (sample 1 tau_a 4.905 N vs open control -14.31 N; T15 target after #7312: tau = [-20.72, 8.85875] N) | PASS | grep present `struct MechanismTree` in `crates/reify-stdlib/src/dynamics` |
 | ρ | upstream-6922 | producer:#6922 (pending; branch task/6922 active) rewrites dynamics/eval.rs readers | PASS | manual (dependency edge is the enforcement) |
 | σ₀ | spatial-at-crate-root | grep: joints.rs imports crate::dynamics::spatial::SpatialVector6 (joints->dynamics edge of the reify-stdlib SCC {dynamics, joints, mechanism, snapshot}); dynamics/spatial.rs has no crate imports | PASS | grep present `mod spatial` in `crates/reify-stdlib/src/lib.rs` |
 | σ₀ | com-moves-to-dynamics | grep: snapshot.rs imports crate::dynamics::eval::mass_properties_from_value for the center_of_mass group at main (SCC edge snapshot->dynamics) | PASS | grep present `mod com\b` in `crates/reify-stdlib/src/dynamics/mod.rs` |

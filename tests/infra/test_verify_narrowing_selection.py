@@ -307,17 +307,20 @@ MAPPED_DOC_RENAMED = "docs/notes/zz-probe-knobs.md"
 PTODO_STAGED = ("tests/infra/test_reify_audit_ptodo.sh", {"REIFY_PTODO_RATCHET_REQUIRED": "1"})
 CITED_TEST_PATHS = ("tests/infra/test_cited_test_paths_resolve.sh", {})
 CANONICAL_CONFIG_PATH = ("tests/infra/test_orchestrator_config_canonical_path.sh", {})
+PRD_GATE_FIXTURE = "tests/prd-gate/fixtures/surface_finish_functional.ri"
+EXAMPLE_RI = "examples/surface_finish_functional.ri"
+MANIFEST_FIXTURE_CITATIONS = ("tests/infra/test_manifest_fixture_citations.sh", {})
 LAYOUT = (LAYOUT_LEAF, {})
 PDIAG = ("tests/infra/test_reify_audit_pdiag.sh", {})
 PDOCCOVER = ("tests/infra/test_reify_audit_pdoccover.sh", {})
 PDROP = ("tests/infra/test_reify_audit_pdrop.sh", {})
 LOCK_CHARTER = ("tests/infra/test_lock_charter_guard.sh", {})
-STAGED_WHOLE_TREE = (CITED_TEST_PATHS, CANONICAL_CONFIG_PATH)
+STAGED_WHOLE_TREE = (CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, MANIFEST_FIXTURE_CITATIONS)
 SELECTOR_LEAF_GLOBS = frozenset(
     glob
     for glob, _ in (
-        PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, LAYOUT, PDIAG, PDOCCOVER, PDROP,
-        LOCK_CHARTER,
+        PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, MANIFEST_FIXTURE_CITATIONS,
+        LAYOUT, PDIAG, PDOCCOVER, PDROP, LOCK_CHARTER,
     )
 )
 
@@ -425,6 +428,33 @@ SELECTION_SCENARIOS = {
     "branch-only rust change": SelectionScenario(
         "branch", branch_commit("crates/reify-doc/src/lib.rs"), (PDIAG, PDROP)
     ),
+    "branch added fixture": SelectionScenario(
+        "branch", branch_commit("tests/prd-gate/fixtures/zz_probe.ri"), (MANIFEST_FIXTURE_CITATIONS,)
+    ),
+    "branch added crate fixture": SelectionScenario(
+        "branch", branch_commit("crates/reify-cli/tests/fixtures/zz_probe.ri"), (MANIFEST_FIXTURE_CITATIONS,)
+    ),
+    "branch deleted fixture": SelectionScenario(
+        "branch", branch_commit(removed=(PRD_GATE_FIXTURE,)), (MANIFEST_FIXTURE_CITATIONS,)
+    ),
+    "branch renamed a fixture out of a fixtures directory": SelectionScenario(
+        "branch", branch_rename(PRD_GATE_FIXTURE, "examples/zz_probe.ri"), (MANIFEST_FIXTURE_CITATIONS,)
+    ),
+    "branch edited markdown capability manifest": SelectionScenario(
+        "branch",
+        branch_commit("docs/prds/v0_6/implicit-solids.capability-manifest.md"),
+        (MANIFEST_FIXTURE_CITATIONS,),
+    ),
+    "branch edited yaml capability manifest": SelectionScenario(
+        "branch",
+        branch_commit("docs/prds/v0_6/implicit-solids.capability-manifest.yaml"),
+        (MANIFEST_FIXTURE_CITATIONS,),
+    ),
+    "branch edited .ri outside a fixtures directory": SelectionScenario("branch", branch_commit(EXAMPLE_RI)),
+    "branch deleted .ri outside a fixtures directory": SelectionScenario(
+        "branch", branch_commit(removed=(EXAMPLE_RI,)), (MANIFEST_FIXTURE_CITATIONS,)
+    ),
+    "branch docs other than a manifest": SelectionScenario("branch", branch_commit(DOCS_PATH)),
     "branch added path outside the allowlist": SelectionScenario(
         "branch", branch_commit(OFF_ALLOWLIST_PATH), (LOCK_CHARTER,)
     ),

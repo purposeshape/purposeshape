@@ -159,7 +159,7 @@ tasks:
       additionally — the channel-decl spelling Field<Point3<Length>, Vector3<Angle>>
       parses AND resolves (fixture tests/prd-gate/fixtures/shear_angles_field_decl_pre.ri),
       and the fn-param accept probe is non-vacuous (wrong-quantity vector rejected,
-      fixture shear_angles_vec3_wrongq_ctrl.ri)
+      fixture tests/prd-gate/fixtures/shear_angles_vec3_wrongq_ctrl.ri)
     verdict: PASS
     delivered_check:
       kind: grep

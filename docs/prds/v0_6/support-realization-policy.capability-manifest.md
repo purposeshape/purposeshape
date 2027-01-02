@@ -53,7 +53,7 @@ The disposition was BLOCKS. Each blocking item was resolved in the PRD before fi
 
 | blocking item | resolution |
 |---|---|
-| `printer_print_envelope.ri` fails `reify eval` on #5847's constructor debt, and it and `printer_gantry_modes.ri` carry no analytic band | BT6 and α₂ now band only `simply_supported_beam_modes` and `clamped_clamped_beam_modes.ri`; the structural ones are recorded in process |
+| `printer_print_envelope.ri` fails `reify eval` on #5847's constructor debt, and it and `printer_gantry_modes.ri` carry no analytic band | BT6 and α₂ now band only `simply_supported_beam_modes` and `crates/reify-eval-fea-tests/tests/fixtures/clamped_clamped_beam_modes.ri`; the structural ones are recorded in process |
 | `reify check prj/printer_v01/printer.ri` SIGSEGVs on the current build (open #7383) | the printer.ri verdict check is conditional on #7383 |
 | the body fixtures' "solves on the fallback" came from the stale 2026-09-01 release binary, which `prd-capability-check.py` resolves before the newer debug one. On main the pre-hydration guard returns Failed with no diagnostic (#6660) | P7, the fixture headers and `body-silent-today` were corrected; a note was added to S22 ε #8649 |
 | γ cannot lower `support-bc-literals` to 0 alone | §6.8: β and γ each lower it, and ε asserts 0 |
@@ -95,9 +95,9 @@ Verdict key:
 | supportspec-upstream | producer: #8683, upstream (S15 γ `SupportSpec`) | PASS | — |
 | modal-local-realize-supports-upstream | producer: #9120, upstream through α₁ → ο | PASS | — |
 | modal-placement-settled | #9121 → #9120 → #9091 → #9003 → #8999: modal is in reify-analysis when α₂ runs | PASS | — |
-| lone-pin-clamped-today | `support_policy_modal_lone_pin.ri` rc 0: f1 = 18925.97 Hz plus `I_ModalPinnedFaceRealization` "clamps all 3 translational DOFs". Control `support_policy_modal_unknown_face.ri` (free-free today): rc 0, f1 = 0 Hz, `W_ModalRigidBodyMode` modes 0–2, at 546 DOFs (under the 1024 ceiling). After α₂: 2 free rotations by rank. That the eigensolver reports both is predicted; the realization Warning reports the count in both regimes | PASS | — |
+| lone-pin-clamped-today | `tests/prd-gate/fixtures/support_policy_modal_lone_pin.ri` rc 0: f1 = 18925.97 Hz plus `I_ModalPinnedFaceRealization` "clamps all 3 translational DOFs". Control `tests/prd-gate/fixtures/support_policy_modal_unknown_face.ri` (free-free today): rc 0, f1 = 0 Hz, `W_ModalRigidBodyMode` modes 0–2, at 546 DOFs (under the 1024 ceiling). After α₂: 2 free rotations by rank. That the eigensolver reports both is predicted; the realization Warning reports the count in both regimes | PASS | — |
 | fixtures-parse | both modal fixtures, tree-sitter rc 0 | PASS | — |
-| hinge-numbers-measured | G6: measured in-leaf. Only `simply_supported_beam_modes` (2%) and `clamped_clamped_beam_modes.ri` carry analytic bands. `printer_gantry_modes` and `printer_print_envelope` are structural-only, and the latter is observable in process only (#5847). printer.ri verdicts are recorded only once crash #7383 is fixed. A crossed band escalates. On P1 the analytic-centre anchor ties to today's y=0 edge node (`ny = 1`, lowest index); on P2 it moves | PASS | manual |
+| hinge-numbers-measured | G6: measured in-leaf. Only `simply_supported_beam_modes` (2%) and `crates/reify-eval-fea-tests/tests/fixtures/clamped_clamped_beam_modes.ri` carry analytic bands. `printer_gantry_modes` and `printer_print_envelope` are structural-only, and the latter is observable in process only (#5847). printer.ri verdicts are recorded only once crash #7383 is fixed. A crossed band escalates. On P1 the analytic-centre anchor ties to today's y=0 edge node (`ny = 1`, lowest index); on P2 it moves | PASS | manual |
 | modal-row | producer-self | PASS | grep `pub const MODAL_BOX` present in `crates/reify-solver-elastic/src` |
 | face-company-gone | producer-self (1 on main) | PASS | grep `enum FaceCompany` absent in `crates` |
 
@@ -107,7 +107,7 @@ Verdict key:
 |---|---|---|---|
 | dims-refusal-upstream | producer: #9119, upstream (μ, code `FeaSupportNotRealized` per R1) | PASS | — |
 | body-silent-today | `reify eval` on the two body fixtures (main-equivalent debug binary) exits 0. The CLI registers no gmsh kernel (#6660), so the body overload's pre-hydration guard returns Failed with no diagnostic before reading any support, and the result is the hollow default. The stale release binary instead solves on the fallback. The signal is therefore the in-process gmsh binary in `crates/reify-eval/tests` (PRD P7), which records the gmsh before-image | PASS | — |
-| fixtures-parse | `support_policy_body_{tip_target,pinned_root}.ri`, tree-sitter rc 0 | PASS | — |
+| fixtures-parse | `tests/prd-gate/fixtures/support_policy_body_{tip_target,pinned_root}.ri`, tree-sitter rc 0 | PASS | — |
 | body-row | producer-self; no other task can satisfy it | PASS | grep `pub const ELASTIC_BODY` present in `crates/reify-solver-elastic/src` |
 | dims-clamp-const-gone | producer-self (1 on main). μ may retire it first, which only satisfies the check early | PASS | grep `const SYNTHETIC_CLAMP_FACE` absent in `crates` |
 | root-string-check-gone | producer-self (1 on main). μ may retire it first | PASS | grep `fn any_support_targets\(` absent in `crates` |

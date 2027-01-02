@@ -22,6 +22,8 @@ unit a branch grows in a consolidatable crate: one whose Cargo.toml declares
 harness_consolidatable, read through harness-layout-lib.sh.
 What feeds the ptodo, pdiag, pdoccover and pdrop ratchets is read from the file
 reify-audit embeds, crates/reify-audit/scope-predicates.toml, through auditscope.
+What feeds the manifest fixture-citation gate on a branch is _feeds_manifest_citations' answer here,
+plus any deleted `.ri`.
 
 The lock-charter selector asks scripts/lock-charter-guard.sh itself, so its
 allowlist keeps its one home (docs/notes/verify-pipeline-design.md, "The
@@ -53,7 +55,8 @@ PDOCCOVER_LEAF = "tests/infra/test_reify_audit_pdoccover.sh"
 PDROP_LEAF = "tests/infra/test_reify_audit_pdrop.sh"
 CITED_TEST_PATH_LEAF = "tests/infra/test_cited_test_paths_resolve.sh"
 CANONICAL_CONFIG_PATH_LEAF = "tests/infra/test_orchestrator_config_canonical_path.sh"
-STAGED_WHOLE_TREE_LEAVES = (CITED_TEST_PATH_LEAF, CANONICAL_CONFIG_PATH_LEAF)
+MANIFEST_FIXTURE_CITATION_LEAF = "tests/infra/test_manifest_fixture_citations.sh"
+STAGED_WHOLE_TREE_LEAVES = (CITED_TEST_PATH_LEAF, CANONICAL_CONFIG_PATH_LEAF, MANIFEST_FIXTURE_CITATION_LEAF)
 PLINECITE_LEAF = "tests/infra/test_reify_audit_plinecite.sh"
 # The checks that read Rust comments, so a comment-only .rs change can red them; a narrow merge gate
 # runs every one for a delta holding a .rs path (reads_rust_comments). Beyond PTODO and PLINECITE, the
@@ -139,6 +142,10 @@ def select_infra(
             PDROP_LEAF,
             lambda path: scopes.pdrop_input(path) or path.startswith(PDROP_SCANNER_PREFIXES),
         ),
+        *_branch_ratchet(decision, repo_root, env, MANIFEST_FIXTURE_CITATION_LEAF, _feeds_manifest_citations),
+        # The checker ignores a bare name that a `.ri` outside every fixtures directory shares with a fixture,
+        # so deleting that file can make the name a violation.
+        *_branch_ratchet(decision, repo_root, env, MANIFEST_FIXTURE_CITATION_LEAF, _is_ri, "--diff-filter=D"),
         *_staged_whole_tree_gates(decision),
         *lock_charter,
     )
@@ -263,6 +270,21 @@ def _branch_ratchet(
     if any(is_input(path) for path in paths):
         return (leaf,)
     return ()
+
+
+def _feeds_manifest_citations(path: str) -> bool:
+    """A capability manifest, or a `.ri` in a fixtures directory.
+
+    With the deleted-`.ri` trigger in select_infra, this may over-select but
+    must never miss an input of scripts/check-manifest-fixture-citations.py.
+    """
+    if path.endswith((".capability-manifest.md", ".capability-manifest.yaml")):
+        return True
+    return _is_ri(path) and "fixtures" in PurePosixPath(path).parts[:-1]
+
+
+def _is_ri(path: str) -> bool:
+    return path.endswith(".ri")
 
 
 def _merge_base_diff(

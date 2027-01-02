@@ -1134,7 +1134,7 @@ tasks:
       paths:
       - examples/kinematic/dock_pickup.ri
   - name: corpus-nonunit-axis-sites-migrated
-    binding: 'this leaf: s6_corexy_tie_orientation.ri axes (1,1,0)/(1,-1,0) become dir(1, 1, 0)/dir(1,
+    binding: 'this leaf: tests/prd-gate/fixtures/s6_corexy_tie_orientation.ri axes (1,1,0)/(1,-1,0) become dir(1, 1, 0)/dir(1,
       -1, 0)'
     verdict: PASS
     delivered_check:
@@ -1154,7 +1154,7 @@ tasks:
       paths:
       - tests/prd-gate/fixtures/joint_constrained_dof_compliance.ri
   - name: slider-write-back-gate-lockstep
-    binding: 'this leaf: sliderWriteBackGate.mjs JOINT_RANGE_DECL must equal the migrated slider_write_back.ri
+    binding: 'this leaf: sliderWriteBackGate.mjs JOINT_RANGE_DECL must equal the migrated gui/test/fixtures/slider_write_back.ri
       declaration (vitest pins one occurrence)'
     verdict: PASS
     delivered_check:
@@ -1349,7 +1349,7 @@ tasks:
       paths:
       - examples/modal/cantilever_beam_modes.ri
   - name: corpus-step-force-site-migrated
-    binding: 'this leaf: StepForce direction in transient_step_response.ri (and r3b_displacement_at_selector_grammar.ri)'
+    binding: 'this leaf: StepForce direction in transient_step_response.ri (and tests/prd-gate/fixtures/r3b_displacement_at_selector_grammar.ri)'
     verdict: PASS
     delivered_check:
       kind: grep
@@ -2490,13 +2490,13 @@ tasks:
         --test harness_doc_chunks` and examples_smoke, not expressible as a single grep.
 - label: μ
   task_id: 9651
-  title: 'direction-typing μ: integration gate — §6 boundary matrix as direction_*.ri fixtures plus Rust
+  title: 'direction-typing μ: integration gate — §6 boundary matrix as tests/prd-gate/fixtures/direction_*.ri fixtures plus Rust
     boundary tests, with same-diff gate registrations'
   capabilities:
   - name: boundary-matrix-fixtures-committed
     binding: 'Delivered by μ. PRD s6 fixes the row literals; B2 requires `dir(1e-13, 0, 0)` verbatim.
       Pathspec glob is the PRD''s own `tests/prd-gate/fixtures/direction_*.ri`; none of the 13 existing
-      direction_typing_*.ri contains that literal. Accepted gap: Task text instructs placing the B2 fixture
+      tests/prd-gate/fixtures/direction_typing_*.ri contains that literal. Accepted gap: Task text instructs placing the B2 fixture
       under that glob. Gap: proves one row''s fixture exists, not that every row is asserted; behavioural
       cover is the gate running the probe set / boundary tests. If B2 is implemented as an inline Rust
       source instead, this check wedges ν: the implementer notes forbid that.'

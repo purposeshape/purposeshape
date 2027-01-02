@@ -15,7 +15,7 @@ tasks:
       paths:
       - tree-sitter-reify/grammar.js
   - name: baseline-in-is-a-parse-error
-    binding: "existing-substrate baseline — tree-sitter parse of every tests/prd-gate/fixtures/cmc_*.ri exits 1 today (measured 2026-10-08 with a clean parser; a stale prototype .so had been purged from ~/.cache/tree-sitter/lib first); reify check of cmc_membership_check.ri exits 1 (parse error)."
+    binding: "existing-substrate baseline — tree-sitter parse of every tests/prd-gate/fixtures/cmc_*.ri exits 1 today (measured 2026-10-08 with a clean parser; a stale prototype .so had been purged from ~/.cache/tree-sitter/lib first); reify check of tests/prd-gate/fixtures/cmc_membership_check.ri exits 1 (parse error)."
     verdict: PASS
     delivered_check:
       kind: manual
@@ -61,7 +61,7 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: manual
-      reason: "B4 asserts the cause on cmc_unextractable.ri."
+      reason: "B4 asserts the cause on tests/prd-gate/fixtures/cmc_unextractable.ri."
   - name: eval-and-check-exit-1-on-error
     binding: "existing-substrate — reify eval and reify check exit 1 on an Error-severity diagnostic (measured on fca4a9ad5f; reify-cli unchanged to f93f3b9db9 for this path)."
     verdict: PASS
@@ -146,7 +146,7 @@ tasks:
       kind: manual
       reason: "the existing gate test, updated in the same diff."
   - name: fixture-places-annotation-first
-    binding: "existing-substrate — cmc_sugar_equivalence.ri puts the annotated member first, so #8300 is not needed for γ's signal."
+    binding: "existing-substrate — tests/prd-gate/fixtures/cmc_sugar_equivalence.ri puts the annotated member first, so #8300 is not needed for γ's signal."
     verdict: PASS
 - label: δ
   task_id: 8358

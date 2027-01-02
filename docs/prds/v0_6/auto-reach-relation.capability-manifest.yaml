@@ -34,7 +34,7 @@ tasks:
       paths:
       - crates/reify-eval/src/deps.rs
   - name: fixtures-registered
-    binding: α's alias-law tests are the first compiled reader of all eighteen auto_reach_*.ri fixtures, so α registers them in _RUST_COUPLED_RI_FIXTURES (PRD D16; PG-DRIFT).
+    binding: α's alias-law tests are the first compiled reader of all eighteen tests/prd-gate/fixtures/auto_reach_*.ri fixtures, so α registers them in _RUST_COUPLED_RI_FIXTURES (PRD D16; PG-DRIFT).
     verdict: PASS
     delivered_check:
       kind: grep
@@ -53,7 +53,7 @@ tasks:
     binding: detect_underdetermined as a PostPassDetector reading ColdArtifacts is S4 κ #8868 (pending; κ after φ #9292), upstream of β1.
     verdict: PASS
   - name: connector-false-positive-observed
-    binding: 'reify check tests/prd-gate/fixtures/auto_reach_conn_pinned.ri and auto_reach_conn_concrete.ri emit W_UNDERDETERMINED for E.__connector_0.gain while eval prints E.__connector_0.gain = 0.01 m (main baff3ed38b, binary 2026-10-16).'
+    binding: 'reify check tests/prd-gate/fixtures/auto_reach_conn_pinned.ri and tests/prd-gate/fixtures/auto_reach_conn_concrete.ri emit W_UNDERDETERMINED for E.__connector_0.gain while eval prints E.__connector_0.gain = 0.01 m (main baff3ed38b, binary 2026-10-16).'
     verdict: PASS
   - name: underdetermined-fires
     binding: reify check tests/prd-gate/fixtures/auto_reach_conn_free.ri emits two W_UNDERDETERMINED (the rejection mechanism exists and fires).

@@ -174,7 +174,7 @@ tasks:
     verdict: PASS
     delivered_check:
       kind: manual
-      reason: delivery IS the fixture tests/prd-gate/fixtures/step_import_stmt.ri
+      reason: delivery IS the fixture tests/prd-gate/fixtures/step_import_stmt.ri (#8057 pending)
         parsing with 0 ERROR nodes — a parse probe, not a grep.
   - name: dotted-import-regression-floor
     binding: grammar-fixture — `import vendor.container as container` parses today

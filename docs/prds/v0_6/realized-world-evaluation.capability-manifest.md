@@ -31,7 +31,7 @@ Intermediate; unlocks α (row B12). Measured gap: seat test at HEAD 0611fc55a1, 
 
 ## α #10154: feature datums and selector coercion resolve wherever they occur
 
-Signal leaf of the first slice. Baselines: tests/prd-gate/fixtures/realized_world_datum_*.ri, realized_world_guarded_branch.ri, realized_world_derived_let.ri, realized_world_single_relational_edge.ri, realized_world_override_instance_datum.ri. The B17 forms also need ε #9638 (upstream).
+Signal leaf of the first slice. Baselines: tests/prd-gate/fixtures/realized_world_datum_*.ri, tests/prd-gate/fixtures/realized_world_guarded_branch.ri, tests/prd-gate/fixtures/realized_world_derived_let.ri, tests/prd-gate/fixtures/realized_world_single_relational_edge.ri, tests/prd-gate/fixtures/realized_world_override_instance_datum.ri. The B17 forms also need ε #9638 (upstream).
 
 | Capability | Verdict | Evidence | Delivered check |
 |---|---|---|---|
@@ -44,7 +44,7 @@ Signal leaf of the first slice. Baselines: tests/prd-gate/fixtures/realized_worl
 | selector-cell-one-value | PASS | `grep:crates/reify-eval/src/engine_build.rs` (today defines `Engine::realization_read_cells`, the gate of ladder rung (b)). This leaf deletes rung (b) and that function; a selector cell keeps its descriptor (D9). | `absent` grep `fn realization_read_cells\(` in `crates/reify-eval/src` |
 | datum-reaches-op-inline-and-let-bound | PASS | built here, with `producer:task-9638` upstream for the decoder. Baseline observed with target/debug/reify eval: both fixtures fail "expected an Axis value, got undef". | manual: Behavioural: rows B1–B5 of PRD §6, asserted through the CLI harness on the committed fixtures. |
 | tessellate-stamp-and-producer-closure | PASS | built here: the per-Realize values stamp in `tessellate_from_values` and the value-read producer closure in realization_staleness.rs (PRD §5.5, §5.6). | manual: Behavioural: rows B14 and B15, Rust tests over the tessellate entries. S2 η #9159 deletes `tessellate_from_values`, so no grep on it is sound. |
-| override-paths-stay-loud-inline | PASS | rejection-check: realized_world_override_instance_datum.ri run with target/debug/reify eval prints `per-instance re-realization compile error for Outer.a.body` today; this leaf must keep an inline datum in an overridden instance a coded error (B17). | manual: Behavioural rejection, pinned by a CLI harness test on the fixture. |
+| override-paths-stay-loud-inline | PASS | rejection-check: tests/prd-gate/fixtures/realized_world_override_instance_datum.ri run with target/debug/reify eval prints `per-instance re-realization compile error for Outer.a.body` today; this leaf must keep an inline datum in an overridden instance a coded error (B17). | manual: Behavioural rejection, pinned by a CLI harness test on the fixture. |
 
 ## β #10136: realization-derived cells in an overridden instance (adopts #10136; follows instantiation-value-flow β #6592)
 
@@ -64,7 +64,7 @@ Adopted task #10136. Design-first (PRD §5.7). Narrowed 2026-11-17 by ruling R18
 
 ## γ #10156: geometry queries resolve wherever they occur
 
-Parked behind #9739. Baselines: realized_world_query_inline.ri, mwaste_fn_solid_no_fold.ri.
+Parked behind #9739. Baselines: tests/prd-gate/fixtures/realized_world_query_inline.ri, tests/prd-gate/fixtures/mwaste_fn_solid_no_fold.ri.
 
 | Capability | Verdict | Evidence | Delivered check |
 |---|---|---|---|
@@ -73,7 +73,7 @@ Parked behind #9739. Baselines: realized_world_query_inline.ri, mwaste_fn_solid_
 
 ## δ #10157: topology helpers, feature() and ad-hoc selectors resolve wherever they occur
 
-Parked behind #9739. Baseline: realized_world_flat_map_inline.ri.
+Parked behind #9739. Baseline: tests/prd-gate/fixtures/realized_world_flat_map_inline.ri.
 
 | Capability | Verdict | Evidence | Delivered check |
 |---|---|---|---|
@@ -82,7 +82,7 @@ Parked behind #9739. Baseline: realized_world_flat_map_inline.ri.
 
 ## ζ #10158: conformance, kinematic and mass-property members resolve wherever they occur
 
-Parked behind #9739. Baseline: realized_world_conformance_branch.ri.
+Parked behind #9739. Baseline: tests/prd-gate/fixtures/realized_world_conformance_branch.ri.
 
 | Capability | Verdict | Evidence | Delivered check |
 |---|---|---|---|

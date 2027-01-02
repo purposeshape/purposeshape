@@ -26,7 +26,7 @@ tasks:
     binding: 'signal premise — probe 2026-07-24 (PRD §0/§1) re-verified 2026-07-25
       against fresh 07:44 binary: tests/prd-gate/fixtures/stdlib_ns_mode_member.ri
       (m.eigenvalue) exits 1 with "structure ''Mode'' has no member ''eigenvalue''";
-      control stdlib_ns_mode_member_modal.ri (m.frequency) exits 0 — compile binds
+      control tests/prd-gate/fixtures/stdlib_ns_mode_member_modal.ri (m.frequency) exits 0 — compile binds
       modal Mode (last-wins) while eval binds buckling Mode (first-wins)'
     verdict: PASS
     delivered_check:
@@ -41,7 +41,7 @@ tasks:
   - name: duplicate-pub-name-rejection-fires
     binding: 'capability→producer (this leaf) — negative-assertion #3: rejection mechanism
       ABSENT today by design of the pre-state (collision is silent last-wins/first-wins
-      per §1 census; stdlib_ns_mode_member.ri proves the silent divergence). β builds
+      per §1 census; tests/prd-gate/fixtures/stdlib_ns_mode_member.ri proves the silent divergence). β builds
       the Error-at-stdlib-build panic path naming both modules; boundary #3''s injected-duplicate
       test observes it fire'
     verdict: PASS
@@ -163,7 +163,7 @@ tasks:
       — `import std.nonexistent` exits 0 with only a W-level "not resolved by this
       entry point" warning, no Error; stdlib resolves via prelude seeding, StdlibMode
       governs the seeding SOURCE only. η signal gains the negative control (fixture
-      stdlib_ns_std_nonexistent_import.ri): post-η that import is an ordinary Error'
+      tests/prd-gate/fixtures/stdlib_ns_std_nonexistent_import.ri): post-η that import is an ordinary Error'
     verdict: PASS
     delivered_check:
       kind: grep
@@ -281,7 +281,7 @@ tasks:
   - name: qualified-ref-does-not-parse-today
     binding: 'grammar-fixture (anti-mismatch, rejection direction) — probes 2026-07-25:
       tree-sitter parse tests/prd-gate/fixtures/stdlib_ns_qualified_expr.ri exit 1,
-      stdlib_ns_qualified_type.ri exit 1 (matches PRD §0 grammar-gate probe). μ IS
+      tests/prd-gate/fixtures/stdlib_ns_qualified_type.ri exit 1 (matches PRD §0 grammar-gate probe). μ IS
       the grammar producer (grammar_confirmed: false); the passing forms of both fixtures
       are committed with μ (§6 last row)'
     verdict: PASS

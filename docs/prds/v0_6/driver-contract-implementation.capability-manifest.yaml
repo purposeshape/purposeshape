@@ -141,7 +141,7 @@ tasks:
       reify build does not.
     verdict: PASS
   - name: dfm-arm-is-check-only
-    binding: 'observed by execution — driver_contract_dfm_measurement_arm.ri: check exit 1
+    binding: 'observed by execution — tests/prd-gate/fixtures/driver_contract_dfm_measurement_arm.ri: check exit 1
       with E_DFM_MIN_WALL + E_DFM_MIN_FEATURE; eval exit 0 with neither.'
     verdict: PASS
   - name: fixture-parses
@@ -195,7 +195,7 @@ tasks:
       paths:
       - crates/reify-eval/src/test_runner.rs
   - name: geometry-test-is-indeterminate
-    binding: 'observed by execution — driver_contract_geometry_test_indeterminate.ri: INDETERMINATE
+    binding: 'observed by execution — tests/prd-gate/fixtures/driver_contract_geometry_test_indeterminate.ri: INDETERMINATE
       TestBlockVolume, exit 0.'
     verdict: PASS
   - name: solver-half-is-upstream
@@ -260,7 +260,7 @@ tasks:
   title: reify eval gates exit on constraint violation
   capabilities:
   - name: eval-does-not-gate-today
-    binding: 'NEGATIVE-ASSERTION SENTINEL, observed by execution — driver_contract_eval_blind_to_violation.ri:
+    binding: 'NEGATIVE-ASSERTION SENTINEL, observed by execution — tests/prd-gate/fixtures/driver_contract_eval_blind_to_violation.ri:
       check exit 1 VIOLATED, eval exit 0 with no constraint output at all. Rejection ABSENT,
       so theta produces it.'
     verdict: PASS
@@ -288,7 +288,7 @@ tasks:
       path.
     verdict: PASS
   - name: report-does-not-gate-today
-    binding: 'NEGATIVE-ASSERTION SENTINEL, observed by execution — driver_contract_report_blind_to_violation.ri:
+    binding: 'NEGATIVE-ASSERTION SENTINEL, observed by execution — tests/prd-gate/fixtures/driver_contract_report_blind_to_violation.ri:
       check exit 1, report --bom exit 0 printing the line item and "Total: 0.42 USD". Rejection
       ABSENT, so iota produces it.'
     verdict: PASS

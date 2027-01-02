@@ -14,7 +14,7 @@ Signal (intermediate): `constant_field<D,C>` lowers to a `CompiledFunction` with
 
 | Capability | Check | Evidence | Verdict |
 |---|---|---|---|
-| `fn f<…>` parses (type-param head + bounded + `Field<D,C>`/`Scalar<Q>` sig + lambda body) | grammar reality | `grammar-fixture:tree-sitter-reify/test/fixtures/guf-{1,2,3,4}.ri` parse 0-ERROR; `grammar.js:193` (`optional($.type_parameters)`) | PASS |
+| `fn f<…>` parses (type-param head + bounded + `Field<D,C>`/`Scalar<Q>` sig + lambda body) | grammar reality | `grammar-fixture:tree-sitter-reify/test/fixtures/guf-{1-generic-fn,2-bounded,3-simple,4-compose}.ri` parse 0-ERROR; `grammar.js:193` (`optional($.type_parameters)`) | PASS |
 | name→`Type::TypeParam` when in the in-scope set | capability→producer (wired) | `grep:reify-compiler/src/type_resolution.rs:591-602` (`resolve_type_with_params` returns `Type::TypeParam(name)`) | PASS |
 | structure threading pattern to mirror | capability→producer (wired) | `grep:reify-compiler/src/entity.rs:560-564` (build `HashSet<String>` from `type_params`, pass to `resolve_type_expr_with_aliases`) | PASS |
 | AST→IR type-param conversion | capability→producer (wired) | `grep:reify-compiler/src/type_resolution.rs:1877` (`convert_type_params`); IR `TypeParam` `traits.rs:30` (as `TraitDef.type_params:94`) | PASS |
@@ -59,7 +59,7 @@ Signal (intermediate): `fn g<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q>` resolves 
 
 | Capability | Check | Evidence | Verdict |
 |---|---|---|---|
-| `Q: Dimension` parses | grammar reality | `grammar-fixture:tree-sitter-reify/test/fixtures/guf-2.ri` (bounded `Q: Dimension`) parses 0-ERROR | PASS |
+| `Q: Dimension` parses | grammar reality | `grammar-fixture:tree-sitter-reify/test/fixtures/guf-2-bounded.ri` (bounded `Q: Dimension`) parses 0-ERROR | PASS |
 | dimension-param representable in the quantity slot | capability→producer (DAG; NEW repr) | **ABSENT** — `Type::Scalar { dimension: DimensionVector }` is concrete-only (`grep:reify-compiler/src/type_resolution.rs:1401-1406`, `resolve_type_alias_expr_to_dimension`); `Dimension` is **not** a trait (verified) → **ε adds the repr (D7)** = `producer:ε`. *New type-system surface, gated behind Tier 1, acknowledged not-wiring.* | PASS (in-scope; new repr, gated) |
 | type-param threading | capability→producer (DAG) | `producer:α` upstream | PASS |
 

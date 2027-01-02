@@ -48,6 +48,40 @@ directory's undeclared fixtures unread, so adding a fixture stays inert. A fixtu
 in its `MUST_ERROR_RI_FIXTURES` is read and must keep showing its declared fault; such a
 fixture is Rust-coupled through that reference, like any other.
 
+### Enforced citation grammar (capability manifests)
+
+`tests/infra/test_manifest_fixture_citations.sh` fails when a tracked
+`docs/prds/**/*.capability-manifest.{md,yaml}` cites a fixture by anything but a
+full path that resolves. It runs in the merge gate, on every direct commit on
+`main`, and on a branch that changes a capability manifest or a fixture. To run the
+checker by hand: `python3 scripts/check-manifest-fixture-citations.py`.
+
+**What counts as a citation:**
+
+- a path with a `fixtures/` directory in it that ends in `.ri`. Braces expand and `*`
+  globs; every expansion must be tracked, and `fixtures/<name>.ri` alone is a
+  violation;
+- a bare `<name>.ri`, braces and globs included, whose stem contains `_` or `-`, that
+  names a tracked fixture and that no `.ri` outside a `fixtures/` directory shares;
+- a bare stem, containing `_` or `-`, of a fixture in this directory.
+
+**A path that is not tracked has two allowed spellings:**
+
+- `<path> (#NNNN pending)`: the live task #NNNN will create the fixture. The `#`
+  follows the `(` directly because a space and then `#` starts a comment in an
+  unquoted YAML value. Write the full path and the marker from the start: the gate
+  cannot see a bare name until the fixture lands, and then it fails the producer's own
+  branch. The marker may wrap onto the next line. A marker left behind after the
+  fixture lands does no harm.
+- `<sha>:<path>`: the fixture was deleted, and the commit `<sha>` holds it.
+
+**Exempt**, because a machine reads them literally: in a `.yaml` manifest, the value of
+a `pattern:` or `paths:` key that begins its line, over every line the value spans; and
+a code span that directly follows the word `grep`.
+
+**Not checked:** absolute paths such as `/tmp/prd-gate-fixtures/x.ri`, plain-word names
+such as `main.ri`, and bare names that match no tracked file.
+
 ### Every fixture is referenced or kept
 
 Every tracked `.ri` here is either **referenced** or **kept**. Referenced means a
@@ -56,7 +90,9 @@ probe set (`tests/prd-gate/*.json`), a `*.rs`, the GUI pin file
 cites it. Kept means `tests/prd-gate/fixtures-keep-list.toml` lists it with a
 reason. The keep-list covers evidence that is cited only in a form no machine can
 resolve: a bare stem, an abbreviation, an ambiguous bare basename, a brace, a
-directory or a glob. It also covers fixtures that landed beside their PRD without
+directory or a glob. In a capability manifest the gate above refuses bare stems and bare
+basenames, but a manifest may still cite a family by brace or glob, which the census
+does not expand. The keep-list also covers fixtures that landed beside their PRD without
 being named.
 
 `python3 scripts/prd-gate-fixture-census.py` reports any fixture that is neither. It

@@ -105,7 +105,7 @@ tasks:
   - name: rejection-mechanism-observed-firing-1e12x
     binding: 'PROBE (D3 prover, PASS): `reify eval tests/prd-gate/fixtures/dcr_material_dimension_silent.ri`
       EXIT 0, zero Errors, spring_rate 1.3802083333333336e-12 m^2·kg·s^-2·rad^-1;
-      the 200GPa twin (dcr_material_dimension_correct.ri) gives 1.3802083333333335.
+      the 200GPa twin (tests/prd-gate/fixtures/dcr_material_dimension_correct.ri) gives 1.3802083333333335.
       Exactly 1e12x, measured at HEAD efba5a8036. That is the RED this leaf must flip.'
     verdict: PASS
     delivered_check:

@@ -18,8 +18,8 @@ tasks:
       - crates/reify-compiler/src
       expect: present
   - name: scalar-chain-regression-floor
-    binding: 'signal premise — probe 2026-07-24: member_chain_scalar.ri eval Test.v=0.014m
-      / Test.direct=0.007m; member_let_read.ri Test.drill=0.008m — already-working
+    binding: 'signal premise — probe 2026-07-24: tests/prd-gate/fixtures/member_chain_scalar.ri eval Test.v=0.014m
+      / Test.direct=0.007m; tests/prd-gate/fixtures/member_let_read.ri Test.drill=0.008m — already-working
       paths must stay byte-identical'
     verdict: PASS
     delivered_check:
@@ -38,7 +38,7 @@ tasks:
   title: Type-driven geometry-position acceptance + GeomRef instance-member endpoint
   capabilities:
   - name: syntactic-rejection-is-the-gap
-    binding: 'signal premise (rejection observed) — probe: member_geom_let_instance.ri
+    binding: 'signal premise (rejection observed) — probe: tests/prd-gate/fixtures/member_geom_let_instance.ri
       → "difference() argument 2 must be a geometry expression", exit 1'
     verdict: PASS
     delivered_check:
@@ -46,7 +46,7 @@ tasks:
       reason: post-fix acceptance asserted by γ/ι e2e; the pre-fix rejection is the
         authored-time probe
   - name: sub-acceptance-reference-semantics
-    binding: capability→producer (substrate, wired) — member_sub_geom_baseline.ri
+    binding: capability→producer (substrate, wired) — tests/prd-gate/fixtures/member_sub_geom_baseline.ri
       check exit 0 via GeomRef::Sub (geometry_boolean.rs:40-107)
     verdict: PASS
     delivered_check:
@@ -65,7 +65,7 @@ tasks:
   title: Per-instance lazy realization of let-instance geometry members (inert-until-consumed)
   capabilities:
   - name: target-non-vacuous
-    binding: signal premise (rejection observed) — member_geom_let_instance.ri + member_geom_alias.ri
+    binding: signal premise (rejection observed) — tests/prd-gate/fixtures/member_geom_let_instance.ri + tests/prd-gate/fixtures/member_geom_alias.ri
       both exit 1 today with the geometry-position diagnostic
     verdict: PASS
     delivered_check:
@@ -73,7 +73,7 @@ tasks:
       reason: post-fix acceptance (check exit 0 + non-undef drilled volume) asserted
         by γ's own e2e (boundary rows 1-3, 12)
   - name: mechanism-gap-located
-    binding: 'signal premise — member_instance_geom_field.ri eval: instance value
+    binding: 'signal premise — tests/prd-gate/fixtures/member_instance_geom_field.ri eval: instance value
       has NO body field (geometry lets have no value cell, entity.rs:1327-1330)'
     verdict: PASS
     delivered_check:
@@ -119,7 +119,7 @@ tasks:
   title: Chained member paths ending in geometry endpoints
   capabilities:
   - name: chain-geom-rejected-today
-    binding: signal premise (rejection observed) — member_chain_geom.ri exit 1 with
+    binding: signal premise (rejection observed) — tests/prd-gate/fixtures/member_chain_geom.ri exit 1 with
       the geometry-position diagnostic
     verdict: PASS
     delivered_check:
@@ -139,14 +139,14 @@ tasks:
   title: .ri functions returning Geometry legal in geometry position
   capabilities:
   - name: wildcard-rejection-observed
-    binding: 'signal premise (rejection observed) — member_fn_geometry.ri → "unsupported
+    binding: 'signal premise (rejection observed) — tests/prd-gate/fixtures/member_fn_geometry.ri → "unsupported
       geometry function: clearance_cutter", exit 1 (geometry.rs:2620/UNSUPPORTED_GEOMETRY_FN_MSG:2668)'
     verdict: PASS
     delivered_check:
       kind: manual
       reason: post-fix acceptance asserted by ε e2e (boundary row 8)
   - name: fn-geometry-grammar-exists
-    binding: grammar-fixture — member_fn_geometry.ri parses (probe reached semantic
+    binding: grammar-fixture — tests/prd-gate/fixtures/member_fn_geometry.ri parses (probe reached semantic
       diagnostic, not parse error)
     verdict: PASS
     delivered_check:
@@ -157,7 +157,7 @@ tasks:
   title: Enum-typed ctor param binding for user-module structures
   capabilities:
   - name: over-rejection-observed
-    binding: signal premise (rejection observed) — member_enum_ctor.ri → "argument
+    binding: signal premise (rejection observed) — tests/prd-gate/fixtures/member_enum_ctor.ri → "argument
       'fit' has type 'Enum(Fit)' but param 'fit' requires structure type 'Fit'", exit
       1
     verdict: PASS
@@ -225,7 +225,7 @@ tasks:
   title: Two-way boundary-test suite (§6 rows 1-12) green on the merge gate
   capabilities:
   - name: fixtures-committed-and-probed
-    binding: grammar-fixture + probes — all nine member_*.ri fixtures committed beside
+    binding: grammar-fixture + probes — all nine tests/prd-gate/fixtures/member_*.ri fixtures committed beside
       the PRD; §2 probe corpus. 2026-12-09, task 8092 — the fixtures now live at
       tests/prd-gate/fixtures/member_*.ri (moved by task 6431); this is a decompose-time
       premise, true on main before ι lands, so it carries no mechanical check

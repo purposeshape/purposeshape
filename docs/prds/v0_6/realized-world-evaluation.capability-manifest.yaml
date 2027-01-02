@@ -32,7 +32,7 @@ tasks:
 - label: α
   task_id: 10154
   title: 'realized-world α (direction-typing ε′): feature datums and selector coercion resolve wherever they occur'
-  note: 'Signal leaf of the first slice. Baselines: tests/prd-gate/fixtures/realized_world_datum_*.ri, realized_world_guarded_branch.ri, realized_world_derived_let.ri, realized_world_single_relational_edge.ri, realized_world_override_instance_datum.ri. The B17 forms also need ε #9638 (upstream).'
+  note: 'Signal leaf of the first slice. Baselines: tests/prd-gate/fixtures/realized_world_datum_*.ri, tests/prd-gate/fixtures/realized_world_guarded_branch.ri, tests/prd-gate/fixtures/realized_world_derived_let.ri, tests/prd-gate/fixtures/realized_world_single_relational_edge.ri, tests/prd-gate/fixtures/realized_world_override_instance_datum.ri. The B17 forms also need ε #9638 (upstream).'
   capabilities:
   - name: capability-trait
     binding: 'built here: `pub trait RealizedQueries` in crates/reify-expr/src/lib.rs with an `EvalContext` field that is None in all three constructors.'
@@ -109,7 +109,7 @@ tasks:
       kind: manual
       reason: 'Behavioural: rows B14 and B15, Rust tests over the tessellate entries. S2 η #9159 deletes `tessellate_from_values`, so no grep on it is sound.'
   - name: override-paths-stay-loud-inline
-    binding: 'rejection-check: realized_world_override_instance_datum.ri run with target/debug/reify eval prints `per-instance re-realization compile error for Outer.a.body` today; this leaf must keep an inline datum in an overridden instance a coded error (B17).'
+    binding: 'rejection-check: tests/prd-gate/fixtures/realized_world_override_instance_datum.ri run with target/debug/reify eval prints `per-instance re-realization compile error for Outer.a.body` today; this leaf must keep an inline datum in an overridden instance a coded error (B17).'
     verdict: PASS
     delivered_check:
       kind: manual
@@ -152,7 +152,7 @@ tasks:
 - label: γ
   task_id: 10156
   title: 'realized-world γ: geometry queries resolve wherever they occur'
-  note: 'Parked behind #9739. Baselines: realized_world_query_inline.ri, mwaste_fn_solid_no_fold.ri.'
+  note: 'Parked behind #9739. Baselines: tests/prd-gate/fixtures/realized_world_query_inline.ri, tests/prd-gate/fixtures/mwaste_fn_solid_no_fold.ri.'
   capabilities:
   - name: nested-fold-deleted
     binding: '`grep:crates/reify-eval/src/geometry_ops.rs` (today defines `rewrite_geometry_queries`); this leaf moves the DFM harvest and the constraint re-check onto the realized context and deletes it.'
@@ -172,7 +172,7 @@ tasks:
 - label: δ
   task_id: 10157
   title: 'realized-world δ: topology helpers, feature() and ad-hoc selectors resolve wherever they occur'
-  note: 'Parked behind #9739. Baseline: realized_world_flat_map_inline.ri.'
+  note: 'Parked behind #9739. Baseline: tests/prd-gate/fixtures/realized_world_flat_map_inline.ri.'
   capabilities:
   - name: flat-map-walker-deleted
     binding: '`grep:crates/reify-eval/src/geometry_ops.rs` (today defines `try_eval_topology_flat_map`); the capability reaches members under a lambda, so the walker goes.'
@@ -192,7 +192,7 @@ tasks:
 - label: ζ
   task_id: 10158
   title: 'realized-world ζ: conformance, kinematic and mass-property members resolve wherever they occur'
-  note: 'Parked behind #9739. Baseline: realized_world_conformance_branch.ri.'
+  note: 'Parked behind #9739. Baseline: tests/prd-gate/fixtures/realized_world_conformance_branch.ri.'
   capabilities:
   - name: swept-kinematic-walker-deleted
     binding: '`grep:crates/reify-eval/src/geometry_ops.rs` (today defines `try_eval_swept_kinematic_query`).'

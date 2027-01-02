@@ -32,15 +32,15 @@ No accuracy-bound or exactness premises exist in this PRD. Discrete assertions
 enumeration either finds the assignment or it doesn't; the only numeric
 assertions are solver-tolerance-scoped (`a=6, b=4`, `t≈3.0` on 2-var linear /
 box-constrained problems well inside `DimensionalSolver`'s demonstrated
-capability — `objective_set_weighted.ri` precedent). No floor exposure.
+capability — `crates/reify-eval/tests/fixtures/objective_set_weighted.ri` precedent). No floor exposure.
 
 ## Grammar evidence (anti-mismatch)
 
 No novel syntax. All 8 committed fixtures parse with 0 ERROR nodes
-(`tree-sitter parse --quiet`, 2026-07-24): `discrete_let_cont`,
-`discrete_int_auto`, `discrete_mixed`, `discrete_set_hint`,
-`discrete_enum_auto`, `discrete_balance_inline`, `discrete_balance_lets`,
-`discrete_balance_min`.
+(`tree-sitter parse --quiet`, 2026-07-24): `tests/prd-gate/fixtures/discrete_let_cont.ri`,
+`tests/prd-gate/fixtures/discrete_int_auto.ri`, `tests/prd-gate/fixtures/discrete_mixed.ri`, `tests/prd-gate/fixtures/discrete_set_hint.ri`,
+`tests/prd-gate/fixtures/discrete_enum_auto.ri`, `tests/prd-gate/fixtures/discrete_balance_inline.ri`, `tests/prd-gate/fixtures/discrete_balance_lets.ri`,
+`tests/prd-gate/fixtures/discrete_balance_min.ri`.
 
 **Semantic-substrate wrinkle (captured 2026-07-24) — SUPERSEDED 2026-10-08:** the rejection below was the `@` port-selector parse join (an annotation after a valued member parses as `<value> @solver_hint(...)`, #8300), not a catalog rule; with the annotation first a local `let` catalog compiles clean. Catalogs are any in-scope list (`docs/prds/v0_6/catalog-membership-constraint.md`, Leo, esc-5470-5). The as-captured text follows:
 `@solver_hint("discrete_set", <local-let ident>)` is compile-REJECTED
@@ -59,7 +59,7 @@ v1 scopes catalogs to the stdlib surface (PRD §2.3/§3.7/§9).
 | Transitive-closure builder exists & is production-wired | `grep`: `fn build_dependent_cells` `engine_eval.rs:1553`; called from `build_solver_problem` paths `engine_eval.rs:1842/2179` (not test-only) | **PASS** |
 | `ResolutionProblem.dependent_cells` field + post-solve consumer exist (#5188) | `grep`: `materialize_dependent_cells` `engine_eval.rs:1684`; delivered_check `registry-threads-real-dependent-cells`: `grep:dependent_cells:\s*sub_dependent_cells` → `present` in `crates/reify-constraints/src/registry.rs` (the per-component slice in `SolverRegistry::solve_inner`). Accepted gap: proves the field init, not the fold contents; behavioural cover: `crates/reify-constraints/tests/joint_drive_per_trial_recompute.rs` | **PASS** |
 | Baseline bug is real (signal premise): let-indirected constraints dropped | probe `reify eval tests/prd-gate/fixtures/discrete_let_cont.ri` → exit 0, `W_UNDERDETERMINED … not touched by any constraint`, all values `undef` (captured 2026-07-24) | **PASS** (bug confirmed) |
-| 2-var linear resolve capability (post-fix values `a=6, b=4`) | shipped `DimensionalSolver` precedent (`objective_set_weighted.ri` calibration, PRD 1 §4); within-tolerance assertion, no new bound | **PASS** |
+| 2-var linear resolve capability (post-fix values `a=6, b=4`) | shipped `DimensionalSolver` precedent (`crates/reify-eval/tests/fixtures/objective_set_weighted.ri` calibration, PRD 1 §4); within-tolerance assertion, no new bound | **PASS** |
 
 ### β — CP-SAT honest enumeration core (`solve_all` + cap-2 unique + `solve_ranked` argmin)
 
@@ -78,7 +78,7 @@ v1 scopes catalogs to the stdlib surface (PRD §2.3/§3.7/§9).
 | Both production call sites exist (consumer surfaces) | `grep`: `SolverRegistry::production()` `reify-cli/src/main.rs:1319`, `gui/src-tauri/src/engine.rs:1981` | **PASS** |
 | Registry slots exist, currently empty (the gap γ fills) | `grep`: `logical: None` / `fallback: None` `registry.rs:42-43`; CrossDomain arm `registry.rs:90` | **PASS** |
 | Classifier routes natural Bool+numeric to CrossDomain (why the fallback slot is required) | `grep`: `has_numeric && has_logical → CrossDomain` (`classifier.rs` `into_domain`) | **PASS** |
-| Natural-formulation baselines (signal premises) | probes: `discrete_balance_inline.ri` → exit 1 misleading residual; `discrete_balance_lets.ri` → exit 0, autos `undef` (captured 2026-07-24) | **PASS** (bugs confirmed) |
+| Natural-formulation baselines (signal premises) | probes: `tests/prd-gate/fixtures/discrete_balance_inline.ri` → exit 1 misleading residual; `tests/prd-gate/fixtures/discrete_balance_lets.ri` → exit 0, autos `undef` (captured 2026-07-24) | **PASS** (bugs confirmed) |
 | CP-SAT solves the wired case (achievability) | spike e2e: n1 hexagon balance solved in 0.46 s, exact Bools, flag-off byte-identical | **PASS** |
 
 ### δ — discrete domain channel (~~`Int` bound-mining + `discrete_set` → `AutoParam.domain`~~ hard `AutoParam.domain` + `Int` bound-mining + Enum declared domain — *re-scoped 2026-10-08, esc-5470-5*)
@@ -89,7 +89,7 @@ v1 scopes catalogs to the stdlib surface (PRD §2.3/§3.7/§9).
 | Constraint-mining precedent in the same fn | `grep`: Enum arm scans constraint literals (`cpsat.rs:89-115`) | **PASS** |
 | ~~Compiler-side hints present; IR seam absent (the gap δ fills)~~ *Struck 2026-10-08: hints no longer cross the IR seam; replaced by `autoparam-is-discrete-in-ir` (grep `fn is_discrete` present in `crates/reify-ir/src`) and `enum-declared-domain-cold-and-warm` in the sidecar* | `grep`: `ValueCellDecl.solver_hints` `reify-compiler/src/types.rs:1125`; **zero** matches for `SolverHint` in `reify-ir`/`reify-constraints`/`reify-eval` src (M-008 re-verified 2026-07-24) | **PASS** |
 | ~~Stdlib catalog surface validates today~~ *Struck 2026-10-08: misdiagnosed parse defect (#8300); catalogs moved to `docs/prds/v0_6/catalog-membership-constraint.md`* | probe: `structure def` + `standard_bolt_lengths` → `reify check` exit 0; local-let catalog → exit 1 (out of scope, PRD §9); stdlib source `crates/reify-compiler/stdlib/standard_stock.ri` | **PASS** |
-| `Int`-auto baseline failure (signal premise) | probe `discrete_int_auto.ri` → exit 1, "not uniquely determined", `undef` (captured 2026-07-24) | **PASS** (bug confirmed) |
+| `Int`-auto baseline failure (signal premise) | probe `tests/prd-gate/fixtures/discrete_int_auto.ri` → exit 1, "not uniquely determined", `undef` (captured 2026-07-24) | **PASS** (bug confirmed) |
 | Typed no-finite-domain ~~/ unresolvable-catalog~~ diagnostics (*catalog half moved 2026-10-08*) | δ's **own deliverable** (G6 branch-4 producer = this leaf); asserted by δ's RED tests, not a substrate probe | **PASS** (in-set) |
 | `autoparam-is-discrete-in-ir` *re-pointed 2026-10-16 (Leo, `plans/gap-fill-deliberation-reify-20261016.md` §K3-D3)*: ~~grep `fn is_discrete` present in `crates/reify-ir/src`~~ → grep `fn is_discrete` present in `crates/reify-constraints/src` — the discrete domain is `ParamDomain.finite` in the reify-constraints `DomainTable` (carrier ξ₂ #9267 of `docs/prds/v0_6/solver-crates-layering.md`), not `AutoParam.domain` | `grep`: `fn is_discrete` has **zero** matches in `crates/` at main `c7bbfe2519` | **PASS** |
 
@@ -106,7 +106,7 @@ v1 scopes catalogs to the stdlib surface (PRD §2.3/§3.7/§9).
 
 | Capability | Evidence | Verdict |
 |---|---|---|
-| Mixed baseline failure (signal premise) | probe `discrete_mixed.ri` → exit 1, `constraints could not be satisfied (max absolute residual: 1.00e0)` (captured 2026-07-24) | **PASS** (bug confirmed) |
+| Mixed baseline failure (signal premise) | probe `tests/prd-gate/fixtures/discrete_mixed.ri` → exit 1, `constraints could not be satisfied (max absolute residual: 1.00e0)` (captured 2026-07-24) | **PASS** (bug confirmed) |
 | Inner continuous solve + Money machinery landed | `grep`: robustness floor `solver.rs:487` (#4789) in `DimensionalSolver` assembly → inherited by construction on the inner solve (PRD §3.8) | **PASS** |
 | CrossDomain dispatch slot exists | `grep`: `fallback` slot + `registry.rs:90` CrossDomain arm | **PASS** |
 | Always-`BestFound` honesty on mixed (never `ProvenOptimal`) | design invariant D2 (F-result I3 refinement) — asserted by ζ's boundary tests B9/B10; no substrate claim | **PASS** (in-set) |

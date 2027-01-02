@@ -81,7 +81,7 @@ tasks:
   - name: codeless-sites-are-informationless
     binding: capability→producer — five byte-identical code-less Diagnostic::warning sites emitting 'resolved
       via auto(free) -- result is not uniquely determined' (engine_eval.rs x3 incl. push_merged_cluster_nonunique_warnings,
-      engine_edit.rs x2). OBSERVED emitting identical text on ssc_two_roots_free.ri (two roots) and ssc_single_root_free.ri
+      engine_edit.rs x2). OBSERVED emitting identical text on tests/prd-gate/fixtures/ssc_two_roots_free.ri (two roots) and tests/prd-gate/fixtures/ssc_single_root_free.ri
       (one root) — the pair that proves the signal carries no information.
     verdict: PASS
   - name: undef-cause-enum-exists
@@ -160,8 +160,8 @@ tasks:
       could not be green end-to-end. UPSTREAM edge.
     verdict: PASS
   - name: fixtures-parse
-    binding: grammar-fixture — tests/prd-gate/fixtures/ssc_two_roots_free.ri, ssc_two_roots_strict.ri
-      and ssc_single_root_free.ri each parse under tree-sitter parse --quiet with exit 0 and 0 ERROR nodes,
+    binding: grammar-fixture — tests/prd-gate/fixtures/ssc_two_roots_free.ri, tests/prd-gate/fixtures/ssc_two_roots_strict.ri
+      and tests/prd-gate/fixtures/ssc_single_root_free.ri each parse under tree-sitter parse --quiet with exit 0 and 0 ERROR nodes,
       2026-08-26. No novel syntax (PRD section 2.3).
     verdict: PASS
   - name: baseline-is-measured
@@ -170,7 +170,7 @@ tasks:
     verdict: PASS
   - name: silence-assertion-falsifiable
     binding: G6 branch 4 (negative assertion) — BT4 asserts the non-uniqueness warning STOPS firing on
-      ssc_single_root_free.ri. It is OBSERVED firing there today, so the assertion has an observable before-state
+      tests/prd-gate/fixtures/ssc_single_root_free.ri. It is OBSERVED firing there today, so the assertion has an observable before-state
       and cannot pass vacuously.
     verdict: PASS
     delivered_check:

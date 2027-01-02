@@ -88,13 +88,13 @@ tasks:
       - crates/reify-core/src/diagnostics.rs
       - crates/reify-compiler/src/compile_builder/post_passes/one_sided_auto.rs
   - name: two-sided-still-resolves
-    binding: 'observed — driver_parity_two_sided_auto.ri resolves to 0.01 m, the ANALYTIC centre of [8,12]. Discriminating negative case; the asserted value has a closed-form basis, not a tuned guess.'
+    binding: 'observed — tests/prd-gate/fixtures/driver_parity_two_sided_auto.ri resolves to 0.01 m, the ANALYTIC centre of [8,12]. Discriminating negative case; the asserted value has a closed-form basis, not a tuned guess.'
     verdict: PASS
   - name: default-bounds-are-hardcoded
     binding: 'observed in source — default_bounds_for returns (1e-6, 10.0) for LENGTH and build_auto_param_list always passes bounds:None, so constraint-derived bounds never narrow the box. This is why the argmax is 10 m.'
     verdict: PASS
   - name: grammar-fixture
-    binding: 'grammar-fixture — tests/prd-gate/fixtures/driver_parity_one_sided_auto.ri and driver_parity_two_sided_auto.ri each parse with 0 ERROR nodes.'
+    binding: 'grammar-fixture — tests/prd-gate/fixtures/driver_parity_one_sided_auto.ri and tests/prd-gate/fixtures/driver_parity_two_sided_auto.ri each parse with 0 ERROR nodes.'
     verdict: PASS
   - name: inv-sf-4-static-arm
     binding: 'producer-self, G7 refinement stamped in the task''s details — INV-SF-4 makes an always-indeterminate constraint a COMPILE error, so the static arm is preferred and the runtime arm is the fallback for non-static populations.'
@@ -195,7 +195,7 @@ tasks:
   title: 'P1-rho: relate resolution reaches reify check'
   capabilities:
   - name: relate-vacuity-under-check
-    binding: 'rejection-check, OBSERVED ABSENT — check AND check --strict on driver_parity_relate_conflict.ri both exit 0 with "All constraints satisfied.", printing zero per-constraint lines for the relate block.'
+    binding: 'rejection-check, OBSERVED ABSENT — check AND check --strict on tests/prd-gate/fixtures/driver_parity_relate_conflict.ri both exit 0 with "All constraints satisfied.", printing zero per-constraint lines for the relate block.'
     verdict: PASS
   - name: eval-conflict-diagnostic-exists
     binding: 'capability→producer, wired on main AND OBSERVED FIRING — reify eval on the same fixture exits 1 naming the relation, both operands, the required separation and the primary conflict. Rho routes check to this existing message.'
@@ -239,7 +239,7 @@ tasks:
     binding: 'DAG-direction — phi asserts agreement across drivers it does not itself fix. All seven producing leaves (gamma, delta, zeta, eta, iota, rho, kappa) are UPSTREAM of phi by real edges. No capability phi asserts is owned by a task depending on phi.'
     verdict: PASS
   - name: fixture-corpus-committed
-    binding: 'grammar-fixture — all five driver_parity_*.ri fixtures are committed with this PRD and parse with 0 ERROR nodes.'
+    binding: 'grammar-fixture — all five tests/prd-gate/fixtures/driver_parity_*.ri fixtures are committed with this PRD and parse with 0 ERROR nodes.'
     verdict: PASS
   - name: gui-debug-listener-exists
     binding: 'capability→producer, wired on main — the GUI debug MCP listener is an observation surface over the same EngineSession pipeline, so phi can drive the GUI without standing up a fourth pipeline.'

@@ -39,7 +39,7 @@ its batch files.
   delivered check greps that successor site.
 - **mode-compile-eval-divergence-real** → PASS. Fixtures
   `tests/prd-gate/fixtures/stdlib_ns_mode_member.ri` (exit 1, `structure 'Mode'
-  has no member 'eigenvalue'`) vs `stdlib_ns_mode_member_modal.ri` (exit 0)
+  has no member 'eigenvalue'`) vs `tests/prd-gate/fixtures/stdlib_ns_mode_member_modal.ri` (exit 0)
   pin the divergence direction: compile binds modal `Mode` (last-wins), eval
   binds buckling `Mode` (first-wins).
 - **flip-precondition-is-β** → BLOCKING pre-state (recorded 2026-07-27,
@@ -117,7 +117,7 @@ its batch files.
   stdlib *source* for that seeding, not entry-level import resolution. η
   deletes both the filtered skip and `StdlibMode`. Signal refinement: η's
   boundary #9 gains a **negative control** (committed fixture
-  `stdlib_ns_std_nonexistent_import.ri`) — post-η that import is an ordinary
+  `tests/prd-gate/fixtures/stdlib_ns_std_nonexistent_import.ri`) — post-η that import is an ordinary
   Error — without which exit-0 on a valid std import cannot discriminate DAG
   resolution from the filtered skip.
 - **compiled-program-imports-surface** → PASS (producer: **cross-PRD**,
@@ -165,7 +165,7 @@ its batch files.
 
 - **qualified-ref-does-not-parse-today** → PASS. `tree-sitter parse` on
   `tests/prd-gate/fixtures/stdlib_ns_qualified_expr.ri` and
-  `stdlib_ns_qualified_type.ri` both exit 1 (2026-07-25, matching the PRD's
+  `tests/prd-gate/fixtures/stdlib_ns_qualified_type.ri` both exit 1 (2026-07-25, matching the PRD's
   grammar-gate probe). μ **is** the grammar producer (`grammar_confirmed:
   false`); μ commits the passing forms of both fixtures with the production
   (§6 last row).

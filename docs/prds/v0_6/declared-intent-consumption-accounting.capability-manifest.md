@@ -43,16 +43,16 @@ signal, not as a substrate probe.
 
 No accuracy-bound or exactness premises exist in this PRD. The only geometric
 assertions are combinatorial/colocation identities in the relate fixtures
-(datums either colocated by construction — `dic_relate_static_ok` translates
+(datums either colocated by construction — `tests/prd-gate/fixtures/dic_relate_static_ok.ri` translates
 both subs' datums to the same coordinates — or separated by 30–20 mm,
 orders of magnitude beyond assertion tolerance). No floor exposure.
 
 ## Grammar evidence (anti-mismatch)
 
 No novel syntax. All 7 committed fixtures parse with 0 ERROR nodes
-(`tree-sitter parse --quiet`, 2026-07-24): `dic_relate_static_violated`,
-`dic_relate_static_ok`, `dic_string_auto`, `dic_min_no_autos`,
-`dic_min_unread`, `dic_min_unconstrained`, `dic_inert_connect`.
+(`tree-sitter parse --quiet`, 2026-07-24): `tests/prd-gate/fixtures/dic_relate_static_violated.ri`,
+`tests/prd-gate/fixtures/dic_relate_static_ok.ri`, `tests/prd-gate/fixtures/dic_string_auto.ri`, `tests/prd-gate/fixtures/dic_min_no_autos.ri`,
+`tests/prd-gate/fixtures/dic_min_unread.ri`, `tests/prd-gate/fixtures/dic_min_unconstrained.ri`, `tests/prd-gate/fixtures/dic_inert_connect.ri`.
 
 ---
 
@@ -64,7 +64,7 @@ No novel syntax. All 7 committed fixtures parse with 0 ERROR nodes
 |---|---|---|
 | Verify machinery exists & is production-wired | `grep`: `fn solve_relate_scope` + step-4 remainder verification `relate_solve.rs:635-797`; pipeline entry `solve_scopes` called from `engine_build.rs:3710` (production, not test-only) | **PASS** |
 | The zero-auto drop is real (signal premise) | `grep`: the `:836` filter `!s.auto_unknowns.is_empty() && !s.relations.is_empty()`; doc comment `:809-811` confirms the deliberate skip | **PASS** (gap confirmed) |
-| Baseline false-green (signal premise) | probes 2026-07-24: `reify check dic_relate_static_violated.ri` → `All constraints satisfied.` exit 0; `reify eval` → zero relate output on both fixtures | **PASS** (bug confirmed) |
+| Baseline false-green (signal premise) | probes 2026-07-24: `reify check tests/prd-gate/fixtures/dic_relate_static_violated.ri` → `All constraints satisfied.` exit 0; `reify eval` → zero relate output on both fixtures | **PASS** (bug confirmed) |
 | Fixed-placement witness convention | substrate: the solve path already witnesses at identity (`relate_solve.rs:668` seed comment); ok-fixture datums colocated by construction | **PASS** |
 
 ### β — solver capability envelope + typed refusal
@@ -72,7 +72,7 @@ No novel syntax. All 7 committed fixtures parse with 0 ERROR nodes
 | Capability | Evidence | Verdict |
 |---|---|---|
 | No representability check exists (signal premise) | source read 2026-07-24: classifier `String` explicit no-op (`classifier.rs:115`), no-flag → `Dimensional` default (`classifier.rs:22-37`); `DimensionalSolver` builds `Value::Scalar` trial/solved values unconditionally (`solver.rs:138-150`, `:110-129`) | **PASS** (gap confirmed) |
-| Baseline misleading residual (signal premise) | probe 2026-07-24: `reify eval dic_string_auto.ri` → `constraints could not be satisfied (max absolute residual: 1.00e0)` + `s undef (solve failed: infeasible)` | **PASS** (bug confirmed) |
+| Baseline misleading residual (signal premise) | probe 2026-07-24: `reify eval tests/prd-gate/fixtures/dic_string_auto.ri` → `constraints could not be satisfied (max absolute residual: 1.00e0)` + `s undef (solve failed: infeasible)` | **PASS** (bug confirmed) |
 | Undef-cause channel for refusals | `grep`: `record_failed_autos` / `capture_undef_causes` `engine_eval.rs:4821-4857` (undef-self-describing, done) — production CLI `note:` loop renders causes | **PASS** |
 | §3.5 seam additive-method shape | substrate: `ConstraintSolver` trait + `SolverRegistry` dispatch (`registry.rs:85-92` `solver_for`); additive default method breaks no impl (rustc-guarded) | **PASS** |
 | PRD 2 landing-order independence | design property (E3): verdicts consult live registry contents; pinned fixture kind = `String`, outside CpSat's envelope too | **PASS** |
@@ -82,7 +82,7 @@ No novel syntax. All 7 committed fixtures parse with 0 ERROR nodes
 | Capability | Evidence | Verdict |
 |---|---|---|
 | The three silent drop sites are real (signal premise) | source read 2026-07-24: `registry.rs:152-162` (no autos), `:182-192` (`components.is_empty()`), `:208-210` (no-match → component 0, comment verbatim) | **PASS** (gap confirmed) |
-| Baselines (signal premises) | probes 2026-07-24: `dic_min_no_autos` → total silence; `dic_min_unread` → `a=3.06…`, objective silently useless; `dic_min_unconstrained` → `a undef (awaiting solve)`, objective never mentioned | **PASS** (bugs confirmed) |
+| Baselines (signal premises) | probes 2026-07-24: `tests/prd-gate/fixtures/dic_min_no_autos.ri` → total silence; `tests/prd-gate/fixtures/dic_min_unread.ri` → `a=3.06…`, objective silently useless; `tests/prd-gate/fixtures/dic_min_unconstrained.ri` → `a undef (awaiting solve)`, objective never mentioned | **PASS** (bugs confirmed) |
 | Transitive-reachability builder wired | `grep`: `fn build_dependent_cells` `engine_eval.rs:1553`, called from `build_solver_problem` paths (production; #5188 done) | **PASS** |
 | Engine objective-diagnostic site | `grep`: `W_SOLVER_OPTIMALITY_UNPROVEN` emission `engine_eval.rs:4867-4877` + merged `:6281-6291` (#4804 done) — the house pattern γ's diagnostic sits beside | **PASS** |
 | Vacuous-healthy severity rule is implementable | substrate: auto-declared-ness and per-instance binding are distinguishable at problem build (unresolved-auto set is what `build_auto_param_list`/the solve path already computes) | **PASS** |
@@ -93,7 +93,7 @@ No novel syntax. All 7 committed fixtures parse with 0 ERROR nodes
 |---|---|---|
 | Reason knowledge already recorded (signal premise) | `grep`: `classify_undef` `reify-constraints/src/lib.rs:68-102` distinguishes "undefined inputs: …" vs "operator undefined for these operand kinds: …"; GD&T free-text reason `engine_constraints.rs:2100` | **PASS** |
 | Carrier gap is real (signal premise) | source read: `ConstraintCheckEntry` `reify-eval/src/lib.rs:1140-1144` = `{id, label, satisfaction}` only; `Satisfaction` bare (`reify-ir/src/value.rs:3912-3919`) | **PASS** (gap confirmed) |
-| Misattribution baseline (signal premise) | probe 2026-07-24: `reify check --strict dic_inert_connect.ri` prints the synthesized generic "inputs undefined (e.g. auto-params unresolved or geometry did not realize)" while the recorded warning says "operator undefined for these operand kinds" | **PASS** (bug confirmed) |
+| Misattribution baseline (signal premise) | probe 2026-07-24: `reify check --strict tests/prd-gate/fixtures/dic_inert_connect.ri` prints the synthesized generic "inputs undefined (e.g. auto-params unresolved or geometry did not realize)" while the recorded warning says "operator undefined for these operand kinds" | **PASS** (bug confirmed) |
 | Additive-field compat | design property: `Satisfaction` untouched; entry field is `Option` — MCP/GUI consumers unaffected until they opt in | **PASS** |
 
 ### ε — inert-constraint detection (generation refusal + backstop + sweep)
@@ -101,7 +101,7 @@ No novel syntax. All 7 committed fixtures parse with 0 ERROR nodes
 | Capability | Evidence | Verdict |
 |---|---|---|
 | Generation site known (signal premise) | source read: `connect.rs:587-619` builds `frame_align_{l}_{r}` as `Eq(left_frame, right_frame)`; `@face`/`@edge` placeholder eval `reify-expr/src/lib.rs:1281`; Indeterminate bail `reify-constraints/src/lib.rs:173-206` | **PASS** |
-| Inertness of the class (signal premise) | probe 2026-07-24: `dic_inert_connect.ri` → `INDETERMINATE frame_align_a_b`, reason "operator undefined for these operand kinds", green non-strict exit 0 — run-invariant per the investigation (a0d342d4) probe evidence | **PASS** (bug confirmed) |
+| Inertness of the class (signal premise) | probe 2026-07-24: `tests/prd-gate/fixtures/dic_inert_connect.ri` → `INDETERMINATE frame_align_a_b`, reason "operator undefined for these operand kinds", green non-strict exit 0 — run-invariant per the investigation (a0d342d4) probe evidence | **PASS** (bug confirmed) |
 | `connect_compat` half unaffected | probe: same run reports `OK connect_compat_a_b` — the refusal targets only the frame_align generation | **PASS** |
 | Producer upstream (DAG-direction) | δ (reason taxonomy) is a hard upstream dep of ε in this batch | **PASS** |
 

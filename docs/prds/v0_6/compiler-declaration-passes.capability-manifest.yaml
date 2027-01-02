@@ -25,7 +25,7 @@ tasks:
   title: 'Classify each let once — LetKind / MemberKinds, order-free'
   capabilities:
   - name: forward-alias-divergence-on-main
-    binding: 'probe (debug reify built 2026-10-11; compiler source unchanged since a030ee7528) — reify check tests/prd-gate/fixtures/decl_passes_forward_geometry_alias.ri rc 0 "No constraints violated (1 indeterminate)"; decl_passes_backward_geometry_alias.ri rc 1 "comparison `>` left operand must be a comparable kind, got `Geometry`". Cause read in compile_entity: pass 1 registers a not-yet-classified alias at Type::dimensionless_scalar(); passes 2/3 re-run is_geometry_let against the completed set.'
+    binding: 'probe (debug reify built 2026-10-11; compiler source unchanged since a030ee7528) — reify check tests/prd-gate/fixtures/decl_passes_forward_geometry_alias.ri rc 0 "No constraints violated (1 indeterminate)"; tests/prd-gate/fixtures/decl_passes_backward_geometry_alias.ri rc 1 "comparison `>` left operand must be a comparable kind, got `Geometry`". Cause read in compile_entity: pass 1 registers a not-yet-classified alias at Type::dimensionless_scalar(); passes 2/3 re-run is_geometry_let against the completed set.'
     verdict: PASS
     delivered_check:
       kind: manual
@@ -121,7 +121,7 @@ tasks:
       - crates/reify-ir/src
       - crates/reify-compiler/src
   - name: parity-baseline
-    binding: 'captured on main 8e6ffcac9d — reify check: stdlib_sim_ready_geom_undef.ri rc 0 sha256 0f21fa69f791…, stdlib_sim_ready_material_active.ri rc 0 c1489f4636e6…, stdlib_sim_ready_material_ok.ri rc 0 2b91836a8e7a…, examples/determinacy_intrinsics.ri rc 0 fafa4b689743…, examples/m5_purpose.ri rc 0 "All constraints satisfied."'
+    binding: 'captured on main 8e6ffcac9d — reify check: crates/reify-cli/tests/fixtures/stdlib_sim_ready_geom_undef.ri rc 0 sha256 0f21fa69f791…, crates/reify-cli/tests/fixtures/stdlib_sim_ready_material_active.ri rc 0 c1489f4636e6…, crates/reify-cli/tests/fixtures/stdlib_sim_ready_material_ok.ri rc 0 2b91836a8e7a…, examples/determinacy_intrinsics.ri rc 0 fafa4b689743…, examples/m5_purpose.ri rc 0 "All constraints satisfied."'
     verdict: PASS
     delivered_check:
       kind: manual

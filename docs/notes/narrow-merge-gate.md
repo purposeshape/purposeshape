@@ -78,6 +78,7 @@ one of these is neither forced nor otherwise covered:
 | `scripts/docs-truth-sweep.py` | An offline timer, not a gate. Its test is hermetic. |
 | `scripts/delivered_check_drift.py` | Reads the `.yaml` sidecars under `docs/prds/`, which are not admitted. |
 | `scripts/prd-gate-fixture-census.py` | A report, not a gate. Its test builds scratch repos. |
+| `scripts/check-manifest-fixture-citations.py` | Reads every capability manifest. Every narrow run selects its gate through `STAGED_WHOLE_TREE_LEAVES`. |
 | `tests/infra/test_affected_crates_lib.sh` | Hands `docs/*.md` paths to `affected_crates` as names. |
 | `tests/infra/test_e3_*.py` | Read `.py` and `.json` under `docs/prds/v0_6/e3-granularity/analysis/`. |
 
@@ -121,8 +122,8 @@ dep-info step, and no cargo step but the reify-audit pre-build below. It runs:
 - the mapped rows of `scripts/verify-pipeline-infra-tests.txt`;
 - `STAGED_WHOLE_TREE_LEAVES`;
 - the PTODO leaf with `REIFY_PTODO_RATCHET_REQUIRED=1`;
-- the pdiag, pdoccover and pdrop branch ratchets, the harness-layout trigger
-  and the lock-charter selector.
+- the pdiag, pdoccover, pdrop and manifest-fixture-citation branch ratchets,
+  the harness-layout trigger and the lock-charter selector.
 
 For a delta holding a `.rs` path it also runs every Rust-comment reader in
 `scripts/reify_verify/selection.py`: the `RUST_COMMENT_LEAVES` (PTODO,

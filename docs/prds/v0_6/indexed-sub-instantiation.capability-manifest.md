@@ -37,9 +37,9 @@ direct re-probes; **no true substrate failure**:
   variant; γ's value-position/probe-#10 and distance-query baselines.
 Evidence fixtures committed beside this manifest at
 `tests/prd-gate/fixtures/` (24 files, `indexed_sub_*`, `collection_sub_*`,
-`forall_*`, `quantifier_expr_*`, `hand_placed_twin_two_subs_eval.ri`,
-`single_sub_pose_resolves.ri`, `posed_subs_distance_query_unresolvable.ri`,
-`self_collection_count_redirect_rejected.ri`, `collection_expr_index_resolves.ri`).
+`forall_*`, `quantifier_expr_*`, `tests/prd-gate/fixtures/hand_placed_twin_two_subs_eval.ri`,
+`tests/prd-gate/fixtures/single_sub_pose_resolves.ri`, `tests/prd-gate/fixtures/posed_subs_distance_query_unresolvable.ri`,
+`tests/prd-gate/fixtures/self_collection_count_redirect_rejected.ri`, `tests/prd-gate/fixtures/collection_expr_index_resolves.ri`).
 Two pre-existing defects surfaced by the run: the tree-sitter corpus red on
 main at decompose time (2026-07-25; `imaginary_literal.txt`, 218/219) was
 NEW — filed as independent task **#5492** (not part of this batch), since
@@ -123,7 +123,7 @@ diagnostics carry codes by construction (§3.6).
   forall-over-range + index_access in constraint position (load-bearing:
   the target fixture reaches 0 ERROR nodes from the indexer delta alone).
   Committed baselines: `tests/prd-gate/fixtures/indexed_sub_{inst,coll,spec}_arm_baseline.ri`,
-  `indexed_sub_forall_range_baseline.ri` (all re-verified exit 0 / 0 ERROR,
+  `tests/prd-gate/fixtures/indexed_sub_forall_range_baseline.ri` (all re-verified exit 0 / 0 ERROR,
   2026-07-25). **At decompose time, `tree-sitter test` corpus was NOT green
   on main** (218/219; pre-existing, sub-arm-UNRELATED failure in
   `test/corpus/imaginary_literal.txt` — filed as independent task #5492,
@@ -148,7 +148,7 @@ diagnostics carry codes by construction (§3.6).
   adversary's ANTI-VACUITY witness: `constraint d0 == 36mm` over
   `let d0 = idlers[0].od` → `OK Rig#constraint[0]` exit 0, mutated to
   `== 40mm` → VIOLATED exit 1 — the member cell is consumable, not
-  print-only (`fixtures/collection_sub_member_cell_consumable.ri`).
+  print-only (`tests/prd-gate/fixtures/collection_sub_member_cell_consumable.ri`).
   Polarity note per the D3 adversary: any ir-kind probe of this fixture
   must bind `observation='absent'` explicitly (eval exit 0, no EvalError);
   a `present` binding is wrong-polarity and FAILs.
@@ -184,13 +184,13 @@ diagnostics carry codes by construction (§3.6).
   ITEM_DEFINED_TRANSFORMATIONs) — but the EVAL-VALUE surface shows
   `Rig.<sub>.body = undef` even for hand-placed subs (and
   `distance(a.body, b.body)` on posed sub bodies is unresolvable at
-  check/eval — `fixtures/posed_subs_distance_query_unresolvable.ri`).
+  check/eval — `tests/prd-gate/fixtures/posed_subs_distance_query_unresolvable.ri`).
   Consequence: γ's "eval shows `ps[i].body` = real handle" (§6.2 row 1) and
   "queries see posed instances" (row 4) are NEW capability γ delivers for
   sub bodies generally, not a mirror of existing single-sub eval behavior;
   the hand-placed precedent γ extends is the build/export walk. Fixtures:
-  `hand_placed_twin_two_subs_eval.ri`, `single_sub_pose_resolves.ri`,
-  `collection_sub_value_position_undef_baseline.ri` (probe #10: value
+  `tests/prd-gate/fixtures/hand_placed_twin_two_subs_eval.ri`, `tests/prd-gate/fixtures/single_sub_pose_resolves.ri`,
+  `tests/prd-gate/fixtures/collection_sub_value_position_undef_baseline.ri` (probe #10: value
   position resolves, evals to `[undef, undef]` silently). γ closes
   sub-placement §10 deferral #1 — the deferral was explicitly parked for
   this successor.
@@ -234,14 +234,14 @@ diagnostics carry codes by construction (§3.6).
   out-of-range forms are SILENT today: literal `idlers[5].od` on count 2
   evals exit 0 with `d5 = undef` and `check` prints "All constraints
   satisfied."; computed index likewise (only an info note about dynamic
-  indices). Fixtures: `indexed_sub_oob_{literal,computed}_silent_undef.ri`
+  indices). Fixtures: `tests/prd-gate/fixtures/indexed_sub_oob_{literal,computed}_silent_undef.ri`
   — the defect baselines ε's diagnostics replace (INV-SF-1 territory).
 - `misroute-second-variant` (D3 adversary addition) → PASS. The probe-#8
   misroute has a SECOND variant: with a no-geometry element type,
   `self.idlers[0].od` fails with the generic poison tail "member access
   not yet supported: .od" (expr.rs:6301) instead of the geometry-projection
   error. ε's parity signal covers BOTH variants
-  (`fixtures/indexed_sub_self_member_nogeom_unsupported.ri`).
+  (`tests/prd-gate/fixtures/indexed_sub_self_member_nogeom_unsupported.ri`).
 - `out-of-range-rejection` (G6 branch 4, producer-self) →
   `E_INDEXED_SUB_INDEX_OUT_OF_RANGE` is ε's own deliverable (computed
   index at eval; literal-on-static-count at compile per open Q3); ε's

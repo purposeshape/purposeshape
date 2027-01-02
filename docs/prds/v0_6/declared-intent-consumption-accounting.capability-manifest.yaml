@@ -19,7 +19,7 @@ tasks:
   - name: zero-auto-drop-gap-real
     binding: 'signal premise — solve_scopes :836 filter drops zero-auto scopes before
       realization; probes 2026-07-24: check "All constraints satisfied." exit 0 +
-      zero relate output on dic_relate_static_violated/ok'
+      zero relate output on tests/prd-gate/fixtures/dic_relate_static_{violated,ok}.ri'
     verdict: PASS
     delivered_check:
       kind: manual
@@ -33,7 +33,7 @@ tasks:
   - name: no-representability-check-gap-real
     binding: 'signal premise — classifier.rs:115 String no-op → Dimensional default
       (classifier.rs:22-37); solver.rs:138-150/:110-129 build Value::Scalar unconditionally;
-      probe 2026-07-24: dic_string_auto → misleading "max absolute residual: 1.00e0"'
+      probe 2026-07-24: tests/prd-gate/fixtures/dic_string_auto.ri → misleading "max absolute residual: 1.00e0"'
     verdict: PASS
     delivered_check:
       kind: grep
@@ -65,8 +65,8 @@ tasks:
   capabilities:
   - name: registry-drop-sites-real
     binding: 'signal premise — registry.rs:152-162 (no autos), :182-192 (components.is_empty),
-      :208-210 (no-match → component 0, comment verbatim); probes 2026-07-24: dic_min_no_autos
-      total silence; dic_min_unread objective silently useless; dic_min_unconstrained
+      :208-210 (no-match → component 0, comment verbatim); probes 2026-07-24: tests/prd-gate/fixtures/dic_min_no_autos.ri
+      total silence; tests/prd-gate/fixtures/dic_min_unread.ri objective silently useless; tests/prd-gate/fixtures/dic_min_unconstrained.ri
       "awaiting solve", objective never mentioned'
     verdict: PASS
     delivered_check:
@@ -142,7 +142,7 @@ tasks:
       - crates/reify-compiler/src/connect.rs
       expect: present
   - name: inert-class-baseline
-    binding: 'signal premise — probe 2026-07-24: dic_inert_connect → OK connect_compat_a_b
+    binding: 'signal premise — probe 2026-07-24: tests/prd-gate/fixtures/dic_inert_connect.ri → OK connect_compat_a_b
       + INDETERMINATE frame_align_a_b, reason "operator undefined for these operand
       kinds", green non-strict exit 0; run-invariance per investigation a0d342d4 probe
       evidence'

@@ -32,7 +32,7 @@ tasks:
   title: 'fault_backstop at the parse entry, debug_assert, root-ERROR handling, corpus and probe must-error test'
   capabilities:
   - name: silent-accepts-on-main
-    binding: 'probe (debug reify 2026-10-16) — reify check rc 0 "All constraints satisfied." on tests/prd-gate/fixtures/slc_purpose_param_missing.ri, slc_purpose_body_error.ri, slc_trait_body_port.ri, slc_struct_header_fault.ri, slc_annotation_arg_fault.ri (only "unknown annotation @foo"), slc_field_analytical_fault.ri; each has a CST fault in the Rust runtime. Rejection mechanism absent today = the motivation; after β the backstop is the rejection mechanism.'
+    binding: 'probe (debug reify 2026-10-16) — reify check rc 0 "All constraints satisfied." on tests/prd-gate/fixtures/slc_purpose_param_missing.ri, tests/prd-gate/fixtures/slc_purpose_body_error.ri, tests/prd-gate/fixtures/slc_trait_body_port.ri, tests/prd-gate/fixtures/slc_struct_header_fault.ri, tests/prd-gate/fixtures/slc_annotation_arg_fault.ri (only "unknown annotation @foo"), tests/prd-gate/fixtures/slc_field_analytical_fault.ri; each has a CST fault in the Rust runtime. Rejection mechanism absent today = the motivation; after β the backstop is the rejection mechanism.'
     verdict: PASS
   - name: no-module-level-check-today
     binding: 'existing-substrate — parse_with_prelude_enums lowers, appends member_continuation::check_member_continuations, returns; no has_error() ⇒ !errors.is_empty() check (ts_parser.rs at baff3ed38b).'
@@ -112,7 +112,7 @@ tasks:
   title: 'lower_member_list + MemberListSpec over every member body; pragmas rejected in guards and specialization bodies, annotations in specialization bodies'
   capabilities:
   - name: silent-pragma-drops-on-main
-    binding: 'probe (debug reify 2026-10-16) — tests/prd-gate/fixtures/slc_where_pragma_dropped.ri and slc_spec_body_pragma_dropped.ri parse clean and give rc 0 with no diagnostic; the same `#frobnicate(1)` in a structure body (control) warns "unknown pragma #frobnicate".'
+    binding: 'probe (debug reify 2026-10-16) — tests/prd-gate/fixtures/slc_where_pragma_dropped.ri and tests/prd-gate/fixtures/slc_spec_body_pragma_dropped.ri parse clean and give rc 0 with no diagnostic; the same `#frobnicate(1)` in a structure body (control) warns "unknown pragma #frobnicate".'
     verdict: PASS
   - name: grammar-admits-them
     binding: 'node-types.json (generated, 2026-10-17) — guarded_block and specialization_body both list annotation and pragma as children; GuardedGroupDecl and SubDecl specialization members have no pragmas field in reify-ast decl.rs, hence Reject (R7′).'
@@ -232,7 +232,7 @@ tasks:
   title: 'Message quality: field definitions and config entries, declaration headers, purpose params; backstop gets UnattributedFault; backstop-never-sole ratchet'
   capabilities:
   - name: field-faults-on-main
-    binding: 'probe (debug reify 2026-10-16) — slc_field_analytical_fault.ri rc 0, no diagnostic; slc_field_imported_fault.ri rc 1 only via two compiler errors, "imported field source is missing required key: ''format''" and "… ''grid''" (the faulty entry is dropped by lower_field_source''s config loop).'
+    binding: 'probe (debug reify 2026-10-16) — tests/prd-gate/fixtures/slc_field_analytical_fault.ri rc 0, no diagnostic; tests/prd-gate/fixtures/slc_field_imported_fault.ri rc 1 only via two compiler errors, "imported field source is missing required key: ''format''" and "… ''grid''" (the faulty entry is dropped by lower_field_source''s config loop).'
     verdict: PASS
   - name: kind-variant-upstream
     binding: 'producer:task-8742 upstream (S9 μ, ParseErrorKind; UnattributedFault requested per ruling R8). Wired as a real dependency.'

@@ -6,7 +6,7 @@ Verified on `main` 2026-06-14.
 
 | Leaf | Asserted capability | Evidence form | Evidence | Verdict |
 |---|---|---|---|---|
-| **α grammar** | `Name<Args>::member` (applied-base projection) parses in type position | grammar-fixture | **Gap on main** (`tree-sitter parse` FAIL, PRD §3.2); α **produces** it + commits `f_applied_base_projection.ri`. `grammar_confirmed=false` until α lands. | **PASS** (owned producer, not fiction) |
+| **α grammar** | `Name<Args>::member` (applied-base projection) parses in type position | grammar-fixture | **Gap on main** (`tree-sitter parse` FAIL, PRD §3.2); α **produces** it + commits `tree-sitter-reify/test/fixtures/f_applied_base_projection.ri`. `grammar_confirmed=false` until α lands. | **PASS** (owned producer, not fiction) |
 | **α grammar** | every *other* novel form already parses | grammar-fixture | `tree-sitter parse --quiet` 0-ERROR on main for bounded structure type-params, `+`-multi-trait-bound, structure-body `type X = Y`, trait assoc-type decl, type-arg application, bare/type-param projection (PRD §3.2 table) | **PASS** |
 | **β variants** | `Type` is not serialized → no wire/persist breakage from a variant addition | wired-on-main (negative) | no `serde`/`bincode`/manual (de)serialize of `Type`; only `Display` is exhaustive (`reify-core/src/ty.rs:466`) | **PASS** |
 | **β variants** | all exhaustive `Type` matches enumerated for migration | wired-on-main | ~11 no-wildcard sites + `Display` listed with file:line (PRD §5); precedent task 3924 (`Type::Tuple`) | **PASS** |

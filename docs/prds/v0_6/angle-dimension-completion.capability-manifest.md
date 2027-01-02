@@ -118,14 +118,14 @@ findings; each is adjudicated here (the gate's own resolution paths):
 1. **α/β "fixtures not committed on main"** — true at probe time by construction: the
    sanctioned reify landing sequence writes artifacts untracked, files the batch, stamps the
    sidecar via `commit_planning`, then lands EVERYTHING in one hook-gated commit in the same
-   session turn (overlay "Landing PRD artifacts"). The fixtures (`angle_crossing_idiom.ri`,
-   `curvature_rad_literal.ri`, `rotational_closure_prestate.ri`,
-   `shear_angles_field_decl_pre.ri`, `shear_angles_vec3_angle_param_pre.ri`,
-   `shear_angles_vec3_wrongq_ctrl.ri`) are in that commit. Sequencing gate, not a content
+   session turn (overlay "Landing PRD artifacts"). The fixtures (`tests/prd-gate/fixtures/angle_crossing_idiom.ri`,
+   `tests/prd-gate/fixtures/curvature_rad_literal.ri`, `tests/prd-gate/fixtures/rotational_closure_prestate.ri`,
+   `tests/prd-gate/fixtures/shear_angles_field_decl_pre.ri`, `tests/prd-gate/fixtures/shear_angles_vec3_angle_param_pre.ri`,
+   `tests/prd-gate/fixtures/shear_angles_vec3_wrongq_ctrl.ri`) are in that commit. Sequencing gate, not a content
    defect — the adversary's own probes on the fixtures all PASS.
 2. **δ "ir-kind cannot evaluate stdout"** — real harness limitation; resolved by REBINDING:
    the closure identity is pinned by a typed param (`param rot_ke : Energy = …` in
-   `rotational_closure_prestate.ri`) so `reify check` exit 0/1 IS the machine gate.
+   `tests/prd-gate/fixtures/rotational_closure_prestate.ri`) so `reify check` exit 0/1 IS the machine gate.
    Re-probed directly 2026-08-10: typed-Energy exit 0; `: Torque` control exit 1 with the
    two-dimension diagnostic; parse exit 0. Stdout-vector identities stay prose evidence.
 3. **σ "no Vector3 component extraction / deg comparison in-language"** — real substrate

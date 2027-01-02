@@ -79,7 +79,7 @@ tasks:
       - crates/reify-compiler/src/lib.rs
       expect: absent
   - name: red-baseline-real
-    binding: 'signal premise — shadow_payload_binder.ri fails today with "no matching
+    binding: 'signal premise — tests/prd-gate/fixtures/shadow_payload_binder.ri fails today with "no matching
       overload
 
       for use_fit(Fit), candidates: use_fit(Enum(Fit))" (probe 2026-08-19/20 against
@@ -302,7 +302,7 @@ tasks:
   - name: omitted-path-widened
     binding: 'rejection-mechanism, pre-state OBSERVED (G6 branch 4, D3) —
 
-      shadow_oblig_omitted.ri today emits ZERO diagnostics and the member silently
+      tests/prd-gate/fixtures/shadow_oblig_omitted.ri today emits ZERO diagnostics and the member silently
 
       lowers to StructureRef(Appearance) (probe 2026-08-19/20; pinned in the fixture
 
@@ -380,7 +380,7 @@ tasks:
       files declaring an enum whose name is an obligation type are this PRD''s own
       three
 
-      shadow_oblig_*.ri fixtures. No existing tracked design collides, so D3''s widening
+      tests/prd-gate/fixtures/shadow_oblig_*.ri fixtures. No existing tracked design collides, so D3''s widening
 
       from silent to Error breaks nothing.'
     verdict: PASS
@@ -391,10 +391,10 @@ tasks:
 
         boundary row 8''s green regression floor.'
   - name: grammar-fixtures
-    binding: 'grammar-fixture — shadow_oblig_redeclared.ri, shadow_oblig_omitted.ri
+    binding: 'grammar-fixture — tests/prd-gate/fixtures/shadow_oblig_redeclared.ri, tests/prd-gate/fixtures/shadow_oblig_omitted.ri
       and
 
-      shadow_oblig_required.ri each parse with 0 ERROR nodes (tree-sitter parse --quiet
+      tests/prd-gate/fixtures/shadow_oblig_required.ri each parse with 0 ERROR nodes (tree-sitter parse --quiet
 
       from tree-sitter-reify/, 2026-08-20)'
     verdict: PASS
@@ -405,7 +405,7 @@ tasks:
 
         syntax.'
   - name: c3-regression-floor-exists
-    binding: 'capability→producer (C3) — member_enum_ctor.ri is already wired into
+    binding: 'capability→producer (C3) — tests/prd-gate/fixtures/member_enum_ctor.ri is already wired into
 
       harness_langcore/enum_ctor_param_binding_tests.rs via include_str!, alongside
 

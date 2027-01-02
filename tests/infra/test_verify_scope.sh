@@ -71,21 +71,26 @@ make_branch_fixture FIX_B
 # longer a ZERO-command plan: select_cited_test_path_gate and, since task #7797,
 # select_canonical_config_path_gate each emit one cheap selective-infra leaf for
 # any staged change whatever its extension, which is the whole point of those
-# gates (see the CT-* and CANON-* families below, which own those signals). The
-# count is pinned at exactly two so a future re-escalation of the docs arm still
-# reds here.
+# gates (see the CT-* and CANON-* families below, which own those signals).
+# Since task #6432 the manifest fixture-citation gate rides the same trigger. The
+# count is pinned at exactly three so a future re-escalation of the docs arm
+# still reds here.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Scenario 1: docs/*.md + *.yaml only -> no Rust, no GUI ---"
 plan_for "$FIX" staged docs/note.md config/thing.yaml
 assert "docs/yaml-only: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0" \
     plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
-assert "docs/yaml-only: exactly two command leaves — the cited-test-path and canonical-config-path gates (tasks #7831, #7797), nothing heavy" \
-    test "$(plan_cmdcount)" -eq 2
+assert "docs/yaml-only: exactly three command leaves — the cited-test-path, canonical-config-path and manifest-fixture-citation gates (tasks #7831, #7797, #6432), nothing heavy" \
+    test "$(plan_cmdcount)" -eq 3
 assert "docs/yaml-only: one leaf IS tests/infra/test_cited_test_paths_resolve.sh" \
     plan_has 'tests/infra/test_cited_test_paths_resolve\.sh'
-assert "docs/yaml-only: the other leaf IS tests/infra/test_orchestrator_config_canonical_path.sh" \
+assert "docs/yaml-only: one leaf IS tests/infra/test_orchestrator_config_canonical_path.sh" \
     plan_has 'tests/infra/test_orchestrator_config_canonical_path\.sh'
+assert "docs/yaml-only: one leaf IS tests/infra/test_manifest_fixture_citations.sh" \
+    plan_has 'tests/infra/test_manifest_fixture_citations\.sh'
+assert "docs/yaml-only: tests/infra/test_manifest_fixture_citations.sh exists (the emitted loop's [ -f ] guard would otherwise silently no-op)" \
+    test -f "$REPO_ROOT/tests/infra/test_manifest_fixture_citations.sh"
 
 # ---------------------------------------------------------------------------
 # Scenario PG-*: PRD-gate .ri fixture classification (task 5536).
@@ -100,27 +105,31 @@ assert "docs/yaml-only: the other leaf IS tests/infra/test_orchestrator_config_c
 # 16 command leaves) — which is why both 2026-07-25 PRD sessions split their
 # fixtures out into implementation tasks instead.
 #
-# PG-1's staged case is now THREE cheap leaves, not a zero-command plan — the
+# PG-1's staged case is now FOUR cheap leaves, not a zero-command plan — the
 # PT-* family below (task 6817) owns the PTODO one (PT-1), the CT-* family
-# (task #7831) owns the cited-test-path one (CT-1) and the CANON-* family
-# (task #7797) owns the canonical-config-path one (CANON-1). None is a
+# (task #7831) owns the cited-test-path one (CT-1), the CANON-* family
+# (task #7797) owns the canonical-config-path one (CANON-1), and Scenario 1
+# owns the manifest-fixture-citation one (task #6432). None is a
 # re-escalation: all are seconds-long hermetic bash, and the assertion that
 # no cargo workspace pass appears is what pins that.
-# PG-1b's branch case stays zero: task 5125's merge-tier-only PTODO stands
-# for --scope branch, which PT-CTRL-BRANCH (beside PG-1b) pins. PG-2..PG-5
+# PG-1b's branch case plans the manifest-fixture-citation leaf alone: task
+# 5125's merge-tier-only PTODO stands for --scope branch, which
+# PT-CTRL-BRANCH (beside PG-1b) pins. PG-2..PG-5
 # are CONTROLS: green before AND after, they pin the carve-out as narrow and
 # never-subtracting, so any later widening has to be a deliberate, reviewed
 # act rather than a silent side effect. PG-1b, right after it, is its
 # --scope branch twin.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Scenario PG-1: docs + manifest + NEW prd-gate .ri fixture -> no heavy checks, THREE cheap leaves (tasks 6817, #7831, #7797) ---"
+echo "--- Scenario PG-1: docs + manifest + NEW prd-gate .ri fixture -> no heavy checks, FOUR cheap leaves (tasks 6817, #7831, #7797, #6432) ---"
 plan_for "$FIX" staged docs/prds/v0_6/foo.md docs/prds/v0_6/foo.capability-manifest.yaml \
     tests/prd-gate/fixtures/new_prd_fixture.ri
 assert "PG-1/docs+fixture: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0" \
     plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
-assert "PG-1/docs+fixture: exactly three command leaves — the cheap PTODO, cited-test-path and canonical-config-path gates, not a re-escalation" \
-    test "$(plan_cmdcount)" -eq 3
+assert "PG-1/docs+fixture: exactly four command leaves — the cheap PTODO, cited-test-path, canonical-config-path and manifest-fixture-citation gates, not a re-escalation" \
+    test "$(plan_cmdcount)" -eq 4
+assert "PG-1/docs+fixture: one leaf is tests/infra/test_manifest_fixture_citations.sh" \
+    plan_has 'tests/infra/test_manifest_fixture_citations\.sh'
 assert "PG-1/docs+fixture: hook still completes in seconds — no cargo nextest --workspace" \
     plan_lacks '(cargo (test|nextest run)|build-test-programs\.py .* --) --workspace'
 
@@ -128,13 +137,15 @@ assert "PG-1/docs+fixture: hook still completes in seconds — no cargo nextest 
 # Scenario PG-1b: branch-scope twin of PG-1 (task 5536).
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Scenario PG-1b: docs + manifest + NEW prd-gate .ri fixture on a BRANCH -> no heavy checks ---"
+echo "--- Scenario PG-1b: docs + manifest + NEW prd-gate .ri fixture on a BRANCH -> no heavy checks, ONE cheap leaf (task #6432) ---"
 plan_for_branch "$FIX_B" docs/prds/v0_6/foo.md docs/prds/v0_6/foo.capability-manifest.yaml \
     tests/prd-gate/fixtures/new_prd_fixture.ri
 assert "PG-1b/branch docs+fixture: scope decision RUN_RUST=0, RUN_GUI=0, RUN_OCCT_GATE=0" \
     plan_header_fields_are "$PLAN_OUT" scope RUN_RUST 0 RUN_GUI 0 RUN_OCCT_GATE 0
-assert "PG-1b/branch docs+fixture: zero command leaves (empty plan)" \
-    test "$(plan_cmdcount)" -eq 0
+assert "PG-1b/branch docs+fixture: exactly one command leaf" \
+    test "$(plan_cmdcount)" -eq 1
+assert "PG-1b/branch docs+fixture: the leaf is tests/infra/test_manifest_fixture_citations.sh, whose verdict a manifest or a fixture can change" \
+    plan_has 'tests/infra/test_manifest_fixture_citations\.sh'
 
 echo ""
 echo "--- Scenario PG-2: Rust-consumed prd-gate fixture -> stays conservative (control, green before AND after) ---"
@@ -370,36 +381,43 @@ assert "PT-CASE: plan contains tests/infra/test_reify_audit_ptodo.sh (case-insen
 # rule — a genuinely non-swept docs landing must not gain the PTODO leaf.
 # Control for the PTODO half.
 #
-# The COUNT half moved with tasks #7831 and #7797: select_cited_test_path_gate
-# and select_canonical_config_path_gate fire on any staged change, so this plan
-# now carries exactly two leaves — and pinning them as those two is what keeps
-# this a control for the PTODO extension rule rather than a bare count that any
-# future leaf would satisfy.
+# The COUNT half moved with tasks #7831, #7797 and #6432: the cited-test-path,
+# canonical-config-path and manifest-fixture-citation gates fire on any staged
+# change, so this plan now carries exactly three leaves — and pinning them as
+# those three is what keeps this a control for the PTODO extension rule rather
+# than a bare count that any future leaf would satisfy.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Scenario PT-CTRL-DOCS: non-swept docs/*.md + *.yaml gains NO PTODO leaf (control, green before AND after) ---"
 plan_for "$FIX" staged docs/note.md config/thing.yaml
 assert "PT-CTRL-DOCS: plan lacks the cheap PTODO gate leaf (neither extension is reify-audit-swept)" \
     plan_lacks 'tests/infra/test_reify_audit_ptodo\.sh'
-assert "PT-CTRL-DOCS: exactly two command leaves, the cited-test-path and canonical-config-path gates (5536's no-heavy-checks win is preserved)" \
-    test "$(plan_cmdcount)" -eq 2
+assert "PT-CTRL-DOCS: exactly three command leaves, the cited-test-path, canonical-config-path and manifest-fixture-citation gates (5536's no-heavy-checks win is preserved)" \
+    test "$(plan_cmdcount)" -eq 3
 assert "PT-CTRL-DOCS: one leaf is tests/infra/test_cited_test_paths_resolve.sh, not a re-escalation" \
     plan_has 'tests/infra/test_cited_test_paths_resolve\.sh'
-assert "PT-CTRL-DOCS: the other leaf is tests/infra/test_orchestrator_config_canonical_path.sh, not a re-escalation" \
+assert "PT-CTRL-DOCS: one leaf is tests/infra/test_orchestrator_config_canonical_path.sh, not a re-escalation" \
     plan_has 'tests/infra/test_orchestrator_config_canonical_path\.sh'
+assert "PT-CTRL-DOCS: one leaf is tests/infra/test_manifest_fixture_citations.sh, not a re-escalation" \
+    plan_has 'tests/infra/test_manifest_fixture_citations\.sh'
 
 # ---------------------------------------------------------------------------
 # Scenario PT-CTRL-BRANCH: per-task --scope branch lanes are untouched by the
 # cheap PTODO gate (task 6817's selector is keyed on SCOPE=staged only — task
-# 5125's merge-tier-only PTODO stands deliberately for branch scope).
+# 5125's merge-tier-only PTODO stands deliberately for branch scope). The one
+# leaf a new fixture does select there is the manifest-fixture-citation gate
+# (task #6432), because a fixture add can turn a manifest's bare name into a
+# violation.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Scenario PT-CTRL-BRANCH: staged->branch twin of PT-1 -> NO cheap PTODO gate leaf, still zero command leaves (control) ---"
+echo "--- Scenario PT-CTRL-BRANCH: staged->branch twin of PT-1 -> NO cheap PTODO gate leaf, only the manifest-fixture-citation leaf (control) ---"
 plan_for_branch "$FIX_B" tests/prd-gate/fixtures/new_prd_fixture.ri
 assert "PT-CTRL-BRANCH: plan lacks the cheap PTODO gate leaf (task 5125's merge-tier-only PTODO stands for --scope branch; the merge gate remains the authority there)" \
     plan_lacks 'tests/infra/test_reify_audit_ptodo\.sh'
-assert "PT-CTRL-BRANCH: still zero command leaves (--scope branch is untouched by task 6817)" \
-    test "$(plan_cmdcount)" -eq 0
+assert "PT-CTRL-BRANCH: exactly one command leaf (--scope branch is untouched by task 6817)" \
+    test "$(plan_cmdcount)" -eq 1
+assert "PT-CTRL-BRANCH: the leaf is tests/infra/test_manifest_fixture_citations.sh" \
+    plan_has 'tests/infra/test_manifest_fixture_citations\.sh'
 
 # ---------------------------------------------------------------------------
 # Scenarios PT-RATCHET-*: the EMITTER half of REIFY_PTODO_RATCHET_REQUIRED

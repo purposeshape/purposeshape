@@ -2160,7 +2160,7 @@ tasks:
       — the durable signal is a committed extracted fixture (ToolBody + ToolDock)
       under tests/prd-gate/fixtures/, following the #8260 pattern; `reify check prj/printer_v01/printer.ri`
       SIGSEGVs today (#7383, cited, NOT an edge) and is noted, not asserted. File
-      name pinned by the lead (2026-10-08): tests/prd-gate/fixtures/implicit_solids_tooldock_gate.ri
+      name pinned by the lead (2026-10-08): tests/prd-gate/fixtures/implicit_solids_tooldock_gate.ri (#8403 pending)
       — the old y-pair sampled-union gates, the new y- and x-pair sdf_* gates and
       NOT the old x-pair union (a verbatim extraction keeping it SIGSEGVs, D3 2026-10-08)
       — registered in scripts/verify.sh _RUST_COUPLED_RI_FIXTURES in the same diff.'
@@ -2171,7 +2171,7 @@ tasks:
       paths:
       - tests/prd-gate/fixtures/implicit_solids_tooldock_gate.ri
   - name: seeded-violation-fixture
-    binding: producer-self (R25; critic B2 names it) — tests/prd-gate/fixtures/implicit_solids_tooldock_gate_seeded.ri
+    binding: producer-self (R25; critic B2 names it) — tests/prd-gate/fixtures/implicit_solids_tooldock_gate_seeded.ri (#8403 pending)
       (pitch = 55 mm flips pen_y_parked), registered in _RUST_COUPLED_RI_FIXTURES.
     verdict: PASS
     delivered_check:

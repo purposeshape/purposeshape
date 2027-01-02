@@ -83,7 +83,7 @@ The per-leaf premise-verification workflow returned `blocks: true` with 6 record
 was adjudicated by the decompose steward with executed evidence before filing:
 
 - **Every record carrying an executed command PASSED** — including both rejection
-  premises (anonymous intersection param type exit 1; `raw_lambda_material_field_rejected.ri`
+  premises (anonymous intersection param type exit 1; `tests/prd-gate/fixtures/raw_lambda_material_field_rejected.ri`
   exit 1), `examples/fdm_bracket.ri` check 0, both β descriptor fixtures, and
   P2 modal evals of committed `examples/modal/` files.
 - **4 blocking records were evidence-free adversary rows** (`exit=?`, no command) directly

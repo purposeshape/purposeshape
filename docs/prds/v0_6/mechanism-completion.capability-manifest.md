@@ -54,7 +54,7 @@ build.
 
 | Capability | Evidence | Verdict |
 |---|---|---|
-| Generic-fn grammar | `fn couple<P: DrivingJoint>(...)` + `guf-*.ri` fixtures parse 0-ERROR (generics PRD 4230). | **PASS** (grammar only) |
+| Generic-fn grammar | `fn couple<P: DrivingJoint>(...)` + `tree-sitter-reify/test/fixtures/guf-*.ri` fixtures parse 0-ERROR (generics PRD 4230). | **PASS** (grammar only) |
 | Generic-fn semantics | Generic user fns unimplemented on main (`FnDef.type_params` parsed-not-read, `functions.rs:16`). Dimension-param coherence needs `Type::ScalarParam`/dimension-kinded params. | **PREREQ** — deps **4232** (generics γ), **4235** (generics ζ) |
 | Status | Filed `deferred`, **not** flipped to `pending`. Forward-stub. | **DEFERRED** (by design) |
 

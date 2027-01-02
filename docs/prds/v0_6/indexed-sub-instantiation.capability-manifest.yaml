@@ -23,7 +23,7 @@ tasks:
       was NOT green on main (218/219, pre-existing imaginary_literal.txt failure
       #5492, since fixed; corpus not CI-run); floor = 4 committed baselines
       tests/prd-gate/fixtures/indexed_sub_{inst,coll,spec}_arm_baseline.ri
-      + indexed_sub_forall_range_baseline.ri (all exit 0 / 0 ERROR, re-verified 2026-07-25)
+      + tests/prd-gate/fixtures/indexed_sub_forall_range_baseline.ri (all exit 0 / 0 ERROR, re-verified 2026-07-25)
       + reify-syntax suites incl. sub_decl_specialization_body_parser_tests.rs'
     verdict: PASS
     delivered_check:
@@ -41,7 +41,7 @@ tasks:
     binding: 'substrate, probe #1 — CollectionSubInfo + EvaluationGraph::from_templates
       (graph.rs:320) elaborate per-member value cells at positional NodeId paths;
       D3 anti-vacuity witness: member cell consumable by constraints (OK→VIOLATED
-      under mutation, fixtures/collection_sub_member_cell_consumable.ri); ir-kind
+      under mutation, tests/prd-gate/fixtures/collection_sub_member_cell_consumable.ri); ir-kind
       probes of this baseline must bind observation=''absent'''
     verdict: PASS
     delivered_check:
@@ -77,7 +77,7 @@ tasks:
   capabilities:
   - name: silent-undef-baseline
     binding: 'signal premise, probe #2 — per-member geometry silently undef today
-      (eval ''.body = undef'', zero diagnostics; fixtures/indexed_sub_silent_undef_baseline.ri);
+      (eval ''.body = undef'', zero diagnostics; tests/prd-gate/fixtures/indexed_sub_silent_undef_baseline.ri);
       baseline inverts on delivery (INV-SF-1: replacement loud where it must be)'
     verdict: PASS
     delivered_check:
@@ -88,7 +88,7 @@ tasks:
     binding: 'substrate, probe #13 REFINED by D3 — build pipeline real for hand-placed
       N=2 (2 disjoint solids at expected AABBs in STL + STEP) but eval-value sub .body
       cells are undef even hand-placed, and posed-body distance queries unresolvable
-      (fixtures/posed_subs_distance_query_unresolvable.ri): §6.2 rows 1/4 are NEW
+      (tests/prd-gate/fixtures/posed_subs_distance_query_unresolvable.ri): §6.2 rows 1/4 are NEW
       capability γ delivers, not single-sub parity'
     verdict: PASS
     delivered_check:
@@ -123,7 +123,7 @@ tasks:
   capabilities:
   - name: forall-collection-lowering-substrate
     binding: 'substrate, probe #5 — forall over collection subs works today with per-element
-      OK forall@ lines (task 2364 lowering; fixtures/forall_collection_resolves.ri,
+      OK forall@ lines (task 2364 lowering; tests/prd-gate/fixtures/forall_collection_resolves.ri,
       D3 re-verified)'
     verdict: PASS
     delivered_check:
@@ -134,8 +134,8 @@ tasks:
       expect: present
   - name: range-domain-rejected-today
     binding: 'signal premise, probe #6 — Range<Int> forall domains rejected loudly
-      today in BOTH statement + quantifier-expression forms (fixtures/forall_range_domain_rejected.ri,
-      quantifier_expr_range_domain_rejected.ri); δ lifts exactly this rejection, no
+      today in BOTH statement + quantifier-expression forms (tests/prd-gate/fixtures/forall_range_domain_rejected.ri,
+      tests/prd-gate/fixtures/quantifier_expr_range_domain_rejected.ri); δ lifts exactly this rejection, no
       silent-accept to displace'
     verdict: PASS
     delivered_check:
@@ -160,7 +160,7 @@ tasks:
   capabilities:
   - name: bare-indexed-access-works
     binding: 'substrate, probe #7 — bare idlers[0].od evaluates today (task 2871 lineage;
-      fixtures/indexed_sub_bare_member_resolves.ri, D3 re-verified)'
+      tests/prd-gate/fixtures/indexed_sub_bare_member_resolves.ri, D3 re-verified)'
     verdict: PASS
     delivered_check:
       kind: manual
@@ -170,7 +170,7 @@ tasks:
     binding: 'signal premise, probe #8 + D3 second variant — self.<coll>[k].<member>
       mis-diagnoses today in BOTH element-type variants: geometry-membered (''Geometry
       has no projection'') and no-geometry (''member access not yet supported'', expr.rs
-      poison tail); fixtures/indexed_sub_self_member_misrouted.ri + indexed_sub_self_member_nogeom_unsupported.ri;
+      poison tail); tests/prd-gate/fixtures/indexed_sub_self_member_misrouted.ri + tests/prd-gate/fixtures/indexed_sub_self_member_nogeom_unsupported.ri;
       silent divergence is the only forbidden outcome'
     verdict: PASS
     delivered_check:
@@ -188,7 +188,7 @@ tasks:
         mechanical tests'
   - name: out-of-range-rejection
     binding: G6 branch 4, producer-self vs D3 silent baselines — literal AND computed
-      out-of-range are silent-undef today (fixtures/indexed_sub_oob_{literal,computed}_silent_undef.ri);
+      out-of-range are silent-undef today (tests/prd-gate/fixtures/indexed_sub_oob_{literal,computed}_silent_undef.ri);
       ε delivers compile-time error (literal/static, open Q3) + E_INDEXED_SUB_INDEX_OUT_OF_RANGE
       (computed, eval)
     verdict: PASS

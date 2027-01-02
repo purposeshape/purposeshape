@@ -51,23 +51,23 @@ before-image in a header comment so the RED is re-checkable at dispatch (D4).
 
 | Fixture | Role | Measured today |
 |---|---|---|
-| `dcr_material_dimension_silent.ri` | β RED (B4) | exit 0, `spring_rate` `1.3802083333333336e-12` |
-| `dcr_material_dimension_correct.ri` | β twin | exit 0, `spring_rate` `1.3802083333333335` — **exactly 1e12×** |
-| `dcr_yield_stress_dimension_silent.ri` | β RED (B5, replaces the PRD's ill-formed row) | exit 0, `prb_validity_range` ±`1.2e-10` rad vs ±`0.0873` rad |
-| `dcr_load_ctor_dimension_silent.ri` | γ1/γ2/γ3 RED | exit 0; only a ctor **Warning** on the dimensioned spelling |
-| `dcr_load_retype_target_resolves.ri` | γ2 grammar + resolution | `tree-sitter` 0 ERRORs, `reify check` 0, `reify eval` 0, zero diagnostics |
-| `dcr_solver_load_dropped_bare.ri` | γ1/π B1 control | `max_von_mises` **5139325.408614099 Pa**, 719 iterations, 0.33 s |
-| `dcr_solver_load_dropped_dimensioned.ri` | γ1/π B1 RED | `max_von_mises` **0 Pa**, **0** iterations, 0.18 s |
-| `dcr_reader_ctor_dimension_silent.ri` | ε/ζ/η RED | exit 0; `mass: 2 m`, `50 rad·s^-1`, `line_width: 0.4`, `ex: 0.002 m` |
-| `dcr_shaper_frequency_dimension_silent.ri` | ζ RED, **consuming** path | exit 0, 1024 shaped waypoints, no kernel, <1 s |
-| `dcr_langsurface_crossdim_silent.ri` | κ/θ RED | exit 0; `0.01`, `5`, `0.003 rad`, `2.5e-9`, `2.5e-6` vs `2.5` |
-| `dcr_dimension_rejection_channel_fires.ri` | rejection-mechanism binding | `reify eval` **exit 1** `E_StackupDimMismatch`; `reify check` prints it and **exits 0** |
-| `dcr_fn_force_param_already_rejects.ri` | ι **vacuity guard** | exit 1 on both `eval` and `check` — *already true* |
+| `tests/prd-gate/fixtures/dcr_material_dimension_silent.ri` | β RED (B4) | exit 0, `spring_rate` `1.3802083333333336e-12` |
+| `tests/prd-gate/fixtures/dcr_material_dimension_correct.ri` | β twin | exit 0, `spring_rate` `1.3802083333333335` — **exactly 1e12×** |
+| `tests/prd-gate/fixtures/dcr_yield_stress_dimension_silent.ri` | β RED (B5, replaces the PRD's ill-formed row) | exit 0, `prb_validity_range` ±`1.2e-10` rad vs ±`0.0873` rad |
+| `tests/prd-gate/fixtures/dcr_load_ctor_dimension_silent.ri` | γ1/γ2/γ3 RED | exit 0; only a ctor **Warning** on the dimensioned spelling |
+| `tests/prd-gate/fixtures/dcr_load_retype_target_resolves.ri` | γ2 grammar + resolution | `tree-sitter` 0 ERRORs, `reify check` 0, `reify eval` 0, zero diagnostics |
+| `tests/prd-gate/fixtures/dcr_solver_load_dropped_bare.ri` | γ1/π B1 control | `max_von_mises` **5139325.408614099 Pa**, 719 iterations, 0.33 s |
+| `tests/prd-gate/fixtures/dcr_solver_load_dropped_dimensioned.ri` | γ1/π B1 RED | `max_von_mises` **0 Pa**, **0** iterations, 0.18 s |
+| `tests/prd-gate/fixtures/dcr_reader_ctor_dimension_silent.ri` | ε/ζ/η RED | exit 0; `mass: 2 m`, `50 rad·s^-1`, `line_width: 0.4`, `ex: 0.002 m` |
+| `tests/prd-gate/fixtures/dcr_shaper_frequency_dimension_silent.ri` | ζ RED, **consuming** path | exit 0, 1024 shaped waypoints, no kernel, <1 s |
+| `tests/prd-gate/fixtures/dcr_langsurface_crossdim_silent.ri` | κ/θ RED | exit 0; `0.01`, `5`, `0.003 rad`, `2.5e-9`, `2.5e-6` vs `2.5` |
+| `tests/prd-gate/fixtures/dcr_dimension_rejection_channel_fires.ri` | rejection-mechanism binding | `reify eval` **exit 1** `E_StackupDimMismatch`; `reify check` prints it and **exits 0** |
+| `tests/prd-gate/fixtures/dcr_fn_force_param_already_rejects.ri` | ι **vacuity guard** | exit 1 on both `eval` and `check` — *already true* |
 
 > **AMENDMENT 2026-09-29 (Leo, esc-7372-3 follow-on).** The "Measured today" column is the
 > 2026-07-28 decompose record. Since #5306 made struct-ctor conformance a compile-time
 > `ArgTypeMismatch` Error, every fixture above that builds its wrong value through a ctor call
-> exits 1 at compile. That includes `dcr_solver_load_dropped_dimensioned.ri`, whose units-correct
+> exits 1 at compile. That includes `tests/prd-gate/fixtures/dcr_solver_load_dropped_dimensioned.ri`, whose units-correct
 > `force: 1000N` fails against the still-`Real` `PointLoad.force` until γ2. So none of those files
 > can carry a `DimensionedArgRejected` signal from `.ri`. The PRD's §8 amendment re-scopes B1, B2,
 > B4 and B5 and the leaf signals to reader-level tests on hand-built values. It also moves γ1's

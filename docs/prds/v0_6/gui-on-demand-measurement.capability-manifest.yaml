@@ -539,7 +539,7 @@ tasks:
   - name: thickness-dfm-measures-today-under-check
     binding: 'signal premise, PROBE-VERIFIED 2026-08-26 against target/release/reify.
       reify check crates/reify-cli/tests/fixtures/dfm_thickness.ri → "warning: W_DFM_MIN_WALL…"
-      + "warning: W_DFM_MIN_FEATURE…", exit 0; dfm_thickness_error.ri → the E_ twins,
+      + "warning: W_DFM_MIN_FEATURE…", exit 0; crates/reify-cli/tests/fixtures/dfm_thickness_error.ri → the E_ twins,
       exit 1. Both drive the OpenVDB SDF path (realize_solid_sdf → Voxel demand) via
       ensure_openvdb_kernel. ε''s parity reference is live and deterministic.'
     verdict: PASS
@@ -771,7 +771,7 @@ tasks:
       and violated (examples/representation_within.ri); geometric Conforms both polarities
       (examples/gdt_conformance_satisfied.ri / _violated.ri); DFM overhang both severities
       (crates/reify-cli/tests/fixtures/dfm_overhang.ri / _error.ri); the combined-kind
-      case (dfm_with_repr_within.ri) and the three-kind ordering weave (examples/tolerancing/gdt_pass_weave.ri).
+      case (crates/reify-cli/tests/fixtures/dfm_with_repr_within.ri) and the three-kind ordering weave (examples/tolerancing/gdt_pass_weave.ri).
       TWO GAPS: (1) _DFM_DRAFT has no focused CLI-harness fixture, only the broad
       examples/process/std_process_dfm_metrology.ri; (2) the nine tests/prd-gate/fixtures/pnrg_*.ri
       probes are consumed by NO automated test and carry a documented "OK trap" —

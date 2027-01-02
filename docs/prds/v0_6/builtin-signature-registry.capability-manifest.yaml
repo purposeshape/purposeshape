@@ -111,7 +111,7 @@ tasks:
       expect: absent
   - name: dimensioned-silent-accept-pre-state
     binding: fixtures tests/prd-gate/fixtures/numeric_floor_dimensioned_silent_accept.ri
-      + numeric_sinh_dimensioned_silent_accept.ri (check exit 0 today, D3-verified);
+      + tests/prd-gate/fixtures/numeric_sinh_dimensioned_silent_accept.ri (check exit 0 today, D3-verified);
       probe floor(2.5mm) -> Int(0) (2026-08-03 sweep)
     verdict: PASS
     delivered_check:
@@ -229,8 +229,8 @@ tasks:
   capabilities:
   - name: compose-is-ri-owned
     binding: wired — grep:crates/reify-compiler/stdlib/fields.ri:118 typed generic
-      decl (task 4224); fixtures compose_fn_field_resolves.ri + compose_one_arg_rejected.ri
-      + compose_middle_type_mismatch_rejected.ri (D3-verified)
+      decl (task 4224); fixtures tests/prd-gate/fixtures/compose_fn_field_resolves.ri + tests/prd-gate/fixtures/compose_one_arg_rejected.ri
+      + tests/prd-gate/fixtures/compose_middle_type_mismatch_rejected.ri (D3-verified)
     verdict: PASS
     delivered_check:
       kind: grep
