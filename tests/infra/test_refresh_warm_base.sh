@@ -35,6 +35,7 @@
 #   REAP — a retired generation leaves no sidecar: refresh creates each gen's reader .lock before the swap; the GC reaps .lock/.basecommit/.buildroot/.buildconfig and the pin ref of retired gens whose dir is already gone, unless a reader holds the lock; a reap that fails for another reason warns with its exit status
 #   I — WIP refusal: advancing worktree with tracked WIP is refused; wording advises committing, never stashing
 #   LAND — landed-ness guard: a --landed-commit that is not an ancestor of refs/heads/main (or a repo without it, or an ancestry check git cannot evaluate) is refused before any copy; main's tip and its strict ancestors are accepted
+#   PG — the provenance refusals under a cp that would succeed, the symlink-gen swap (absent base, real-dir base, second generation), and the reader-refcount GC: a retired gen outlives its readers and is reaped once they release
 #   DEPS — debug/deps faithful copy: every hash variant in the advancing debug/deps reaches the new gen, incl. same-mtime registry variants (#8366)
 #   LIVE — liveness prune: debug/deps units whose fingerprint was not consulted within 7 days of the tree's newest consult are pruned from the base gen, together with their .fingerprint records and depth-1 .dwo shards unless the hash has a build/ dir; live variants, non-candidates and other dirs survive
 #
@@ -218,8 +219,6 @@ stamp_built_tree() {
 #   BASE="$MY_TMP/base"                        # base OUTSIDE the lane repo
 #   run_helper "$LANE/advancing" "$BASE" --landed-commit "$HEAD"
 #
-# Mirrors _mk_clean_advancing_lane() in tests/infra/test_warm_lane_pool.sh — the
-# authoritative pattern for satisfying the inv.9 provenance guard hermetically.
 # The advancing subdir is left UNtracked (--untracked-files=no ignores it) so
 # that adding content to it does NOT dirty the worktree status.
 mk_git_advancing() {
@@ -1278,6 +1277,134 @@ assert "LAND6: <base> not created" \
     bash -c '[ ! -e "$1" ] && [ ! -L "$1" ]' _ "$LAND6_BASE"
 assert "LAND6: no staging cp ran" \
     bash -c '! grep -q "^cp " "$1"' _ "$CALLS_FILE"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block PG — provenance refusals, the symlink-gen swap and the reader-refcount GC
+#
+# B12: every refusal runs under a cp that WOULD succeed, so "base NOT created"
+# means the guard refused before the copy, not that the copy failed.
+# SGSWAP and GC take one base through four refreshes: created, flipped with a
+# reader on the retired gen, swept with the reader still there, swept once it
+# has gone. GC1 and GC2 are a pair: a refresh that never reaps passes GC1.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block PG: provenance refusals, symlink-gen swap, reader-refcount GC ---"
+
+# _pg_lane <parent_dir>: a clean advancing lane whose target/ holds
+# debug/placeholder. Prints the lane dir.
+_pg_lane() {
+    local lane
+    lane="$(mk_git_advancing "$1" target)"
+    mkdir -p "$lane/target/debug"
+    printf 'artifact-placeholder\n' > "$lane/target/debug/placeholder"
+    echo "$lane"
+}
+
+# _pg_refresh <lane> <base> [refresh args...]
+_pg_refresh() {
+    local lane="$1" base="$2"
+    shift 2
+    REIFY_TEST_REFLINK_OK=1 run_helper "$lane/target" "$base" "$@"
+}
+
+PG_TMP="$(mktemp -d /tmp/test-refresh-warm-base-pg-XXXXXX)"
+_TMPDIRS+=("$PG_TMP")
+PG_LANE="$(_pg_lane "$PG_TMP/clean")"
+PG_HEAD="$(git -C "$PG_LANE" rev-parse HEAD)"
+
+# B12a: tracked WIP is refused even though --landed-commit names the lane's HEAD.
+PG_WIP_LANE="$(_pg_lane "$PG_TMP/wip")"
+printf 'uncommitted WIP\n' >> "$PG_WIP_LANE/.placeholder"
+_pg_refresh "$PG_WIP_LANE" "$PG_TMP/base-a" --landed-commit "$(git -C "$PG_WIP_LANE" rev-parse HEAD)"
+assert "B12a: WIP lane refresh exits non-zero (provenance refused)" test "$RC" -ne 0
+assert "B12a: stderr names WIP/provenance refusal (actionable)" \
+    bash -c 'printf "%s\n" "$1" | grep -qiE "wip|dirty|uncommitted|provenance|tracked"' _ "$ERR_OUT"
+assert "B12a: base NOT created after WIP refusal (no swap)" test ! -e "$PG_TMP/base-a"
+
+# B12b: no --landed-commit.
+_pg_refresh "$PG_LANE" "$PG_TMP/base-b"
+assert "B12b: missing --landed-commit exits non-zero (provenance refused)" test "$RC" -ne 0
+assert "B12b: stderr names landed-commit/provenance required (actionable)" \
+    bash -c 'printf "%s\n" "$1" | grep -qiE "landed.commit|provenance"' _ "$ERR_OUT"
+assert "B12b: base NOT created after missing --landed-commit (no swap)" test ! -e "$PG_TMP/base-b"
+
+# B12c: a --landed-commit that is not the lane's HEAD.
+_pg_refresh "$PG_LANE" "$PG_TMP/base-c" --landed-commit 0000000000000000000000000000000000000000
+assert "B12c: wrong --landed-commit sha exits non-zero (head mismatch refused)" test "$RC" -ne 0
+assert "B12c: stderr names head mismatch (actionable)" \
+    bash -c 'printf "%s\n" "$1" | grep -qiE "head|mismatch"' _ "$ERR_OUT"
+assert "B12c: base NOT created after head mismatch refusal (no swap)" test ! -e "$PG_TMP/base-c"
+
+# Positive control: the lane and base B12c refused, with the right sha.
+_pg_refresh "$PG_LANE" "$PG_TMP/base-c" --landed-commit "$PG_HEAD"
+assert "PG-pos: clean lane + correct --landed-commit exits 0 (positive control)" test "$RC" -eq 0
+
+# Why the swap is a symlink flip: rename(2) cannot replace a populated dir.
+mkdir -p "$PG_TMP/nc-src" "$PG_TMP/nc-dst"
+touch "$PG_TMP/nc-dst/existing-file"
+PG_NC_RC=0
+PG_NC_ERR="$(mv -T "$PG_TMP/nc-src" "$PG_TMP/nc-dst" 2>&1)" || PG_NC_RC=$?
+assert "B11-NC: mv -T over populated dir exits non-zero (ENOTEMPTY — symlink-gen required)" \
+    test "$PG_NC_RC" -ne 0
+assert "B11-NC: mv -T error names directory not empty (ENOTEMPTY message)" \
+    bash -c 'printf "%s\n" "$1" | grep -qiE "not empty|directory"' _ "$PG_NC_ERR"
+
+# SGSWAP1+2: the first refresh on an absent base.
+PG_BASE="$PG_TMP/base"
+_pg_refresh "$PG_LANE" "$PG_BASE" --landed-commit "$PG_HEAD"
+PG_GEN1="$(readlink "$PG_BASE" || true)"
+assert "SGSWAP1: first refresh on absent base exits 0" test "$RC" -eq 0
+assert "SGSWAP1: <base> is a SYMLINK after first refresh" test -L "$PG_BASE"
+assert "SGSWAP1: symlink target is a real <base>.gen.<N> dir" \
+    bash -c '[ -d "$1" ] && [ ! -L "$1" ] && [[ "$1" =~ [.]gen[.][0-9]+$ ]]' _ "$PG_GEN1"
+assert "SGSWAP2: symlink resolves to populated dir (advancing content present)" \
+    test -f "$PG_BASE/debug/placeholder"
+
+# SGSWAP4: a second refresh while a reader holds gen.1's lock, so the GC defers.
+exec {PG_FD}<>"${PG_GEN1}.lock"
+flock -s "$PG_FD"
+_pg_refresh "$PG_LANE" "$PG_BASE" --landed-commit "$PG_HEAD"
+PG_GEN2="$(readlink "$PG_BASE" || true)"
+assert "SGSWAP4: second refresh exits 0" test "$RC" -eq 0
+assert "SGSWAP4: <base> is still a SYMLINK after second refresh" test -L "$PG_BASE"
+assert "SGSWAP4: symlink re-pointed (gen link changed between refreshes)" \
+    bash -c '[ -n "$1" ] && [ "$1" != "$2" ]' _ "$PG_GEN2" "$PG_GEN1"
+assert "SGSWAP4: prior gen dir still exists after flip (GC deferred while reader held lock)" \
+    test -d "$PG_GEN1"
+
+# GC1: a later refresh still finds the reader and skips gen.1.
+_pg_refresh "$PG_LANE" "$PG_BASE" --landed-commit "$PG_HEAD"
+assert "GC1: third refresh exits 0 (GC attempt with active reader)" test "$RC" -eq 0
+assert "GC1: retired gen NOT removed while reader holds shared flock" test -d "$PG_GEN1"
+
+# GC2: once the reader has gone, the next refresh reaps gen.1.
+flock -u "$PG_FD"
+exec {PG_FD}<&-
+_pg_refresh "$PG_LANE" "$PG_BASE" --landed-commit "$PG_HEAD"
+assert "GC2: fourth refresh exits 0 (GC should reap free retired gen)" test "$RC" -eq 0
+assert "GC2: retired gen IS reaped after reader releases lock (dir removed)" test ! -d "$PG_GEN1"
+
+# SGSWAP3: bootstrap over a pre-existing REAL dir, renamed intact to gen.1. A
+# fresh bootstrap always computes gen.1, so a reader on gen.1's lock taken
+# beforehand keeps the renamed dir for the asserts.
+PG_BOOT="$PG_TMP/base-boot"
+mkdir -p "$PG_BOOT/debug"
+echo "pre-existing-content" > "$PG_BOOT/debug/old-artifact"
+PG_BOOT_GEN1="$PG_BOOT.gen.1"
+exec {PG_FD}<>"${PG_BOOT_GEN1}.lock"
+flock -s "$PG_FD"
+_pg_refresh "$PG_LANE" "$PG_BOOT" --landed-commit "$PG_HEAD"
+flock -u "$PG_FD"
+exec {PG_FD}<&-
+assert "SGSWAP3: bootstrap refresh on real-dir base exits 0" test "$RC" -eq 0
+assert "SGSWAP3: <base> is a SYMLINK after bootstrap refresh" test -L "$PG_BOOT"
+assert "SGSWAP3: retired gen dir still exists on disk" test -d "$PG_BOOT_GEN1"
+assert "SGSWAP3: retired gen holds original old content (renamed intact, not clobbered)" \
+    bash -c '[ "$(cat "$1/debug/old-artifact")" = "pre-existing-content" ]' _ "$PG_BOOT_GEN1"
+assert "SGSWAP3: retired gen is a different dir than the live gen (anti-tautology)" \
+    test "$PG_BOOT_GEN1" != "$(readlink "$PG_BOOT" || true)"
+assert "SGSWAP3: <base> symlink points to new gen (advancing content present)" \
+    test -f "$PG_BOOT/debug/placeholder"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block DEPS — debug/deps faithful copy (task 8366)

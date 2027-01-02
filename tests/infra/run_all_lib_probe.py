@@ -5,7 +5,8 @@ run_all_lib_probe.py — the hermetic probe the run_all lib suites share
 Not a test module itself (no `test_` prefix): run_all.sh never discovers it,
 and the suites import it via the sys.path idiom. Its callers are
 test_run_all_output_lib.py, test_run_all_flaky_ledger_lib.py and
-test_run_all_content_skip_lib.py.
+test_run_all_content_skip_lib.py. test_warm_lane_pool_harness_lib.py borrows
+run_lib for warm_lane_pool_harness_lib.sh, a lib run_all.sh does not source.
 
 The probe IS the "no lib reads a run_all.sh global" check. Each call runs a
 fresh `bash --noprofile --norc` that sources ONLY the lib under
