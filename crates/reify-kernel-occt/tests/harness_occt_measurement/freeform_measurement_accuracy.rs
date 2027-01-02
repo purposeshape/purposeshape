@@ -405,6 +405,65 @@ fn centroid_is_exact_on_a_cut_scaled_sphere() {
     );
 }
 
+/// The half of `left` where `x cos(angle) + y sin(angle) < 0`.
+fn halved(kernel: &mut OcctKernel, left: GeometryHandleId, angle_rad: f64) -> GeometryHandleId {
+    let size = metres(0.200);
+    let cube = GeometryOp::Box {
+        size_x: size,
+        size_y: size,
+        size_z: size,
+    };
+    let target = build(kernel, cube);
+    let beside = GeometryOp::Translate {
+        target,
+        dx: 0.100,
+        dy: 0.0,
+        dz: 0.0,
+    };
+    let target = build(kernel, beside);
+    let axis = [0.0, 0.0, 1.0];
+    let turned = GeometryOp::Rotate {
+        target,
+        axis,
+        angle_rad,
+    };
+    let right = build(kernel, turned);
+    build(kernel, GeometryOp::Difference { left, right })
+}
+
+/// At these angles the cut's section edge runs along the face's first `u`, and
+/// its pcurve leaves that line only by rounding noise.
+///
+/// Reproduces defect `review:13367:620e02f250ef`.
+#[test]
+fn volume_and_area_are_exact_on_halved_freeform_bodies() {
+    let mut kernel = OcctKernel::new();
+
+    let loft = circular_loft(&mut kernel);
+    let half = halved(&mut kernel, loft, 270.6_f64.to_radians());
+    let (end_radius, bulge, height) = (0.010, 0.040, 0.030);
+    let radius = |t: f64| end_radius + bulge * t * (1.0 - t);
+    let half_ring = |t: f64| PI * radius(t) * (bulge * (1.0 - 2.0 * t)).hypot(height);
+    let volume = PI / 2.0 * height * simpson(|t| radius(t).powi(2), 0.0, 1.0);
+    let section = 2.0 * height * simpson(radius, 0.0, 1.0);
+    let area = simpson(half_ring, 0.0, 1.0) + PI * end_radius * end_radius + section;
+    let measured = real(&kernel, GeometryQuery::Volume(half));
+    assert_relative("volume of half a loft", measured, volume, 1e-6);
+    assert_area(&kernel, "half a loft", half, area);
+
+    let angle = 48.6_f64.to_radians();
+    let ellipsoid = scaled_sphere(&mut kernel);
+    let half = halved(&mut kernel, ellipsoid, angle);
+    let (a, b) = (0.030_f64, 0.010_f64);
+    let volume = 2.0 / 3.0 * PI * a * b * b;
+    let e = (1.0 - (b / a).powi(2)).sqrt();
+    let section = PI * b / (angle.sin() / a).hypot(angle.cos() / b);
+    let area = PI * b * b * (1.0 + a / (b * e) * e.asin()) + section;
+    let measured = real(&kernel, GeometryQuery::Volume(half));
+    assert_relative("volume of half a scaled sphere", measured, volume, 1e-6);
+    assert_area(&kernel, "half a scaled sphere", half, area);
+}
+
 // ---- Bounding box -----------------------------------------------------------
 
 /// The least and the greatest x, y, z.
