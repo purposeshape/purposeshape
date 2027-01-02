@@ -55,6 +55,14 @@
 //! ([`BracesRead::Itself`]), so `self.other.w` in the braces of `other` bears
 //! on what the bare `w` does.
 //!
+//! Where such a line reads an unknown of the instance, what else it reads is
+//! given to that unknown's solve, in this one instance alone. So the
+//! definition keeps it beside the instance (`Closures::braces_given`), and the
+//! closures of the instance's own form, which are of every instance of it,
+//! hold none of it. What can affect the instance's own constraints, in the
+//! definition's terms, is read from both
+//! ([`AffectClosures::verdicts_below`], #13214).
+//!
 //! A value handed into a definition by path ([`Source::Handed`], leaf ψ₄
 //! #12087) is an input of it as a parameter is: it feeds what the definition
 //! gives the sub the path passes through first, as that sub's parameter

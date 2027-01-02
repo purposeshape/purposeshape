@@ -3,7 +3,9 @@
 //! records per definition (`TableAffects`, PRD solve-on-the-core 5.3): the
 //! definition table's for the instance's own members and the instances it
 //! writes or makes, and the braces table's for the constraints and
-//! objectives its declarer wrote in its braces.
+//! objectives its declarer wrote in its braces. Neither record follows what
+//! the braces tie to an unknown of the instance through that unknown's solve,
+//! since neither holds the other's links: `own_solves` adds it (#13214).
 //!
 //! It reads only what `problem_of` already has: the member tables, the
 //! arguments and the braces, never a cell or a child (scenario S1).

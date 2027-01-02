@@ -3,12 +3,14 @@
 //! holds, the table's own constraints it can affect, verdict by verdict
 //! ([`VerdictAt`]), and each instance one level below the table's instance
 //! that it reaches, with the inputs it reaches there and that instance's own
-//! constraints those inputs can affect, or reached whole. Built by the pass of [`crate::can_affect`] from
-//! source alone, never a value. The relation is compositional: a reader
-//! goes deeper through each instance's own relation, so a collection or a
-//! recursive definition stays finite. What only the inside of an instance
-//! tells, at any depth, is recorded of each instance one level below
-//! ([`InstanceBelow`]), from a fixpoint of its own (`crate::inside`).
+//! constraints it can affect, by those inputs or by what the instance's braces
+//! give the solves of its own unknowns (#13214), or reached whole. Built by
+//! the pass of [`crate::can_affect`] from source alone, never a value. The
+//! relation is compositional: a reader goes deeper through each instance's own
+//! relation, so a collection or a recursive definition stays finite. What only
+//! the inside of an instance tells, at any depth, is recorded of each instance
+//! one level below ([`InstanceBelow`]), from a fixpoint of its own
+//! (`crate::inside`).
 //!
 //! A [`TableAffects`] is of one form of the table's instance: what a source
 //! can affect depends on which of the definition's arguments the paths the
@@ -814,8 +816,8 @@ pub enum Reached {
     Inputs(InputsReached),
 }
 
-/// The inputs of an instance below that a source reaches, and what they
-/// reach of the instance's own constraints.
+/// The inputs of an instance below that a source reaches, and the verdicts of
+/// the instance's constraints it can affect.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct InputsReached {
     /// The instance's parameters whose arguments it can affect.
@@ -827,8 +829,9 @@ pub struct InputsReached {
     /// `self`, that it can affect, ordered (#13156). A reader follows each
     /// into the braces' own table, as it follows an input.
     pub writer: Vec<WriterRead>,
-    /// The verdicts of the instance's own constraints its parameters and
-    /// handed paths can affect, ascending.
+    /// The verdicts of the instance's own constraints it can affect,
+    /// ascending: by its parameters and handed paths, and by what the
+    /// instance's braces give the solves of its own unknowns (#13214).
     pub constraints: Vec<VerdictAt>,
     /// The verdicts of the constraints written in the instance's braces it can
     /// affect, ascending.

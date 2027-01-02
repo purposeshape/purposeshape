@@ -12,10 +12,11 @@
 //! block over a keyed collection verdict by verdict (#13237), and each
 //! instance one level below it reaches: whole, where the source can affect
 //! the instance's existence or the pass cannot see what it is given, and
-//! otherwise with the inputs it reaches there, that instance's own
-//! constraints those inputs reach, what the instance's braces read of the
-//! table's instance that it can affect (#13156), and the constraints those
-//! braces write. A definition's own table also records the deep summaries a
+//! otherwise with the inputs it reaches there, what the instance's braces read
+//! of the table's instance that it can affect (#13156), the constraints those
+//! braces write, and that instance's own constraints it can affect: by those
+//! inputs, or by what the braces give the solve of one of the instance's own
+//! unknowns (#13214). A definition's own table also records the deep summaries a
 //! problem cannot read from its children: for each instance one level below, which
 //! of its inputs some link inside it reads together at any depth; each
 //! objective's terms and what it reads directly; each guard's sources, and
