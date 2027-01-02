@@ -18,7 +18,10 @@
 //! ([`crate::below_contents`]): an instance made through what the pass does not
 //! see into (a function value, a branch between instances) may hold both, and
 //! everything that reaches it reads it. So may one in which another may be that
-//! no list of the pass names. A list is taken by the definition of its elements.
+//! no list of the pass names: one that an argument makes, by name or by a path
+//! from further out, or that a line of its braces does, or a line of its
+//! definition otherwise than as a named member's value (a constraint alone, the
+//! last). A list is taken by the definition of its elements.
 
 use std::collections::HashMap;
 
