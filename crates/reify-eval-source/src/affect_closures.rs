@@ -36,6 +36,12 @@
 //! constraint counts: a constraint with no unit is affected by every source
 //! of its table.
 //!
+//! Each instance one level below is listed with what reaches it
+//! ([`AffectClosures::below_instances`]), and with what the source tells of its
+//! contents ([`crate::below_contents`], #13325): an instance made on the way,
+//! by an argument or a line of braces, has no entry, and the one it is inside
+//! says so.
+//!
 //! A line of the braces a definition writes for an instance below is taken
 //! in two terms at once (`AffectClosures::braces_lines`). In the
 //! instance's, what it reads of the definition through `self` is a source of
@@ -81,6 +87,7 @@ use crate::affect_sources::{
     AutosAt, BracesRead, SourceOrder, Sources, braces_read, element_places, entry_read,
     numbers_holding, own_sources, placement_source, readable_below, unknown_sources, writer_reads,
 };
+use crate::below_contents::Contents;
 use crate::definition_forms::{BelowKey, Form, FormKey, Forms, WrittenBelow};
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
@@ -189,14 +196,10 @@ pub(crate) struct BelowInstance<'d> {
     pub(crate) steps: Vec<PathStep>,
     /// Its definition in the form it takes there, where the pass knows it.
     pub(crate) target: Option<Form<'d>>,
-    /// The definition whose members the instance has, or each element of a
-    /// list, in the form taken there; none where the source names none. A
-    /// list has one and no `target`: its elements are given nothing.
-    pub(crate) holds: Option<Form<'d>>,
-    /// Whether an argument written for it here may make an instance: one at
-    /// the cell that holds the argument, so inside this one, which no entry
-    /// lists and no source is said to reach.
-    pub(crate) given_an_instance: bool,
+    /// What the source tells of what is inside it, or inside each element of a
+    /// list. A list may have it and has no `target`: its elements are given
+    /// nothing.
+    pub(crate) contents: Contents<'d>,
     /// The sources that reach it whole.
     pub(crate) whole: Sources,
     /// Per input given, a parameter or a handed path, as a source of the
@@ -228,8 +231,7 @@ impl BelowInstance<'_> {
         Self {
             steps,
             target: None,
-            holds: None,
-            given_an_instance: false,
+            contents: Contents::Unseen,
             whole,
             inputs: Vec::new(),
             braces: Vec::new(),
@@ -1255,7 +1257,9 @@ impl<'d> AffectClosures<'_, 'd> {
                 {
                     let element = self.forms.written_definition(&member.declared_type);
                     found.push(BelowInstance {
-                        holds: element.map(|definition| self.forms.plain(definition)),
+                        contents: Contents::listed(
+                            element.map(|definition| self.forms.plain(definition)),
+                        ),
                         ..BelowInstance::unseen(
                             vec![PathStep::Member(name.clone())],
                             closures.members.get(name).cloned().unwrap_or_default(),
@@ -1292,16 +1296,6 @@ impl<'d> AffectClosures<'_, 'd> {
                 (input.clone(), sources.clone(), constraints)
             })
             .collect();
-        // Whichever braces or call it is written in, its unit is `form`'s.
-        let units = &form.definition.units;
-        let by_path = below.path_arguments.iter().map(|path| &path.argument);
-        let given_an_instance = below
-            .arguments
-            .iter()
-            .copied()
-            .chain(by_path)
-            .filter_map(|argument| argument.unit)
-            .any(|unit| units.get(unit).may_make_instances_looking_into_functions());
         let braces_objectives = below.braces.map_or_else(Vec::new, |table| {
             let frame = Frame::braces(target, form, Some(table));
             self.table_objectives(frame, table, Some(&below.key))
@@ -1319,8 +1313,7 @@ impl<'d> AffectClosures<'_, 'd> {
         BelowInstance {
             steps,
             target: Some(target),
-            holds: Some(target),
-            given_an_instance,
+            contents: Contents::written(form, below),
             whole: presence.clone(),
             inputs,
             braces: in_writer(constraints).collect(),
@@ -1381,7 +1374,10 @@ impl<'d> AffectClosures<'_, 'd> {
                 None,
             ));
             let steps = vec![PathStep::Member(name.clone())];
-            return vec![BelowInstance::unseen(steps, whole)];
+            return vec![BelowInstance {
+                contents: Contents::of_unseen_value(unit),
+                ..BelowInstance::unseen(steps, whole)
+            }];
         };
         let reach = self.reach_of(target);
         let inputs = made
@@ -1403,9 +1399,7 @@ impl<'d> AffectClosures<'_, 'd> {
                 PathStep::Made(made.chain.clone()),
             ],
             target: Some(target),
-            holds: Some(target),
-            // Each other constructor call of the unit is listed by itself.
-            given_an_instance: false,
+            contents: Contents::made(target, unit),
             whole: presence.clone(),
             inputs,
             braces: Vec::new(),

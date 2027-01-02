@@ -35,8 +35,9 @@
 //!
 //! This is the top of the pass's layers, each a crate-level module that
 //! imports only those below it: `definition_forms` lists each definition's forms
-//! and what each writes for the instances below it, `affect_sources` names a
-//! form's sources, `affect_closures` settles what can
+//! and what each writes for the instances below it, `below_contents` says of
+//! such an instance whether the pass lists all that is inside it,
+//! `affect_sources` names a form's sources, `affect_closures` settles what can
 //! affect each thing and reads over it, `inside` settles over that what lies
 //! inside each instance one level below, `argument_reads` lists what the
 //! values a definition writes read of unknowns, `reached_directly` lists

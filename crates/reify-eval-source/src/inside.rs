@@ -14,11 +14,11 @@
 //! read off the tie classes, which hold what reaches an objective through
 //! another unknown's solve too.
 //!
-//! It errs to a constraint and to a read where the source cannot tell: an
-//! instance made through what the pass does not see into (a function value, a
-//! branch between instances) may hold both, and everything that reaches it
-//! reads it. So may one given an argument that may make an instance, which no
-//! list of the pass names. A list is taken by the definition of its elements.
+//! It errs to a constraint and to a read where the source cannot tell
+//! ([`crate::below_contents`]): an instance made through what the pass does not
+//! see into (a function value, a branch between instances) may hold both, and
+//! everything that reaches it reads it. So may one in which another may be that
+//! no list of the pass names. A list is taken by the definition of its elements.
 
 use std::collections::HashMap;
 
@@ -26,6 +26,7 @@ use reify_core::PathStep;
 
 use crate::affect_closures::{AffectClosures, BelowInstance};
 use crate::affect_sources::Sources;
+use crate::below_contents::Contents;
 use crate::definition_forms::{Form, FormKey};
 use crate::table_frame::Frame;
 use crate::table_walk::{Absorb, Settling, settle, walk};
@@ -105,19 +106,22 @@ impl<'d> Inside<'d> {
     /// is given for it, and the lines of its braces. Whether it is there is
     /// read by each objective inside, as a guard is by one it is over.
     fn within(&self, instance: &BelowInstance<'d>) -> Held {
-        let seen = instance.holds.filter(|_| !instance.given_an_instance);
-        let Some(form) = seen else {
-            let given = instance.inputs.iter().map(|(_, sources, _)| sources);
-            let reads = [&instance.whole].into_iter().chain(given);
-            return Held {
-                constraint: true,
-                objective: true,
-                read: reads
-                    .chain(&instance.braces_objectives)
-                    .flatten()
-                    .cloned()
-                    .collect(),
-            };
+        let form = match &instance.contents {
+            Contents::Nothing => return Held::default(),
+            Contents::Of(form) => form,
+            Contents::Unseen => {
+                let given = instance.inputs.iter().map(|(_, sources, _)| sources);
+                let reads = [&instance.whole].into_iter().chain(given);
+                return Held {
+                    constraint: true,
+                    objective: true,
+                    read: reads
+                        .chain(&instance.braces_objectives)
+                        .flatten()
+                        .cloned()
+                        .collect(),
+                };
+            }
         };
         let inner = self.held.get(&form.key()).unwrap_or(&self.none);
         let mut held = Held {

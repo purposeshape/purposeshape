@@ -9,7 +9,7 @@ use reify_eval_instances::{AnswerFailure, DecisionAnswer, HostAnswer, ReasonAnsw
 use reify_ir::Value;
 
 use crate::ordered_answers::{
-    answers, assert_in_both_orders, candidates, decision_in_either_order, mm, satisfied, violated,
+    assert_in_both_orders, candidates, decision_in_either_order, mm, satisfied, violated,
 };
 use crate::scenario_builders::with_an_undecided_inner;
 use crate::solving::solve_kinds;

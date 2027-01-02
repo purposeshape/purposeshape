@@ -6,8 +6,11 @@
 //!
 //! Beside it, a finer test asks the same question looking into the bodies of
 //! the source functions a unit reaches, by the same per-node rule: a call of
-//! one makes an instance only where its callee may. Its one reader is the
-//! flat problem (solve-on-the-core 5.6, #13040).
+//! one makes an instance only where its callee may. Its readers are the flat
+//! problem (solve-on-the-core 5.6, #13040) and what the source tells of an
+//! instance's contents ([`crate::below_contents`], #13325), which asks by the
+//! same rule, too, whether a unit whose value is an instance may make another
+//! beside it.
 
 use reify_core::Type;
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
@@ -50,12 +53,46 @@ pub(crate) fn may_make_instances_looking_into(
             .any(|function| function_makes(function, functions))
 }
 
+/// Whether evaluating `tree`, whose value is an instance the affect pass sees
+/// made ([`crate::made_reads::made_value`]), may make another beside it. Its
+/// root is a constructor call, or a call of one of `functions` whose body makes
+/// one instance, at its result; the rest is asked by the finer test's per-node
+/// rule, [`may_make_instances_looking_into`]: what the root is given, and each
+/// other function. What the root's callee is given may hold an instance that is
+/// made elsewhere, so its signature tells nothing.
+pub(crate) fn may_make_another_looking_into(
+    tree: &CompiledExpr,
+    functions: &[CompiledFunction],
+) -> bool {
+    let is_root = |function: &CompiledFunction| match &tree.kind {
+        CompiledExprKind::UserFunctionCall { callee, .. } => function.is(callee),
+        _ => false,
+    };
+    let mut may = false;
+    tree.for_each_child(&mut |child| may = may || makes_anywhere(child, functions));
+    may || functions.iter().any(|function| {
+        if is_root(function) {
+            let made: usize = body_trees(function)
+                .map(|tree| makers(tree, functions))
+                .sum();
+            made > 1 || default_makes(function, functions)
+        } else {
+            function_makes(function, functions)
+        }
+    })
+}
+
 /// Whether any node of `tree` may make an instance, by the finer test's
 /// per-node rule.
 fn makes_anywhere(tree: &CompiledExpr, functions: &[CompiledFunction]) -> bool {
-    let mut may = false;
-    tree.walk(&mut |node| may = may || makes_here_looking_into(node, functions));
-    may
+    makers(tree, functions) > 0
+}
+
+/// How many nodes of `tree` may make an instance, by the same rule.
+fn makers(tree: &CompiledExpr, functions: &[CompiledFunction]) -> usize {
+    let mut count = 0;
+    tree.walk(&mut |node| count += usize::from(makes_here_looking_into(node, functions)));
+    count
 }
 
 /// Whether the node `node` itself may make an instance, looking into the
@@ -80,17 +117,24 @@ fn function_makes(function: &CompiledFunction, functions: &[CompiledFunction]) -
         .iter()
         .any(|(_, ty)| holds_a_function_or_structure(ty))
         || holds_a_function_or_structure(&function.return_type)
-        || function
-            .param_defaults
-            .iter()
-            .flatten()
-            .any(|default| makes_anywhere(default, functions))
-        || function
-            .body
-            .let_bindings
-            .iter()
-            .any(|(_, value)| makes_anywhere(value, functions))
-        || makes_anywhere(&function.body.result_expr, functions)
+        || default_makes(function, functions)
+        || body_trees(function).any(|tree| makes_anywhere(tree, functions))
+}
+
+/// Whether a parameter's default of `function` may make an instance.
+fn default_makes(function: &CompiledFunction, functions: &[CompiledFunction]) -> bool {
+    function
+        .param_defaults
+        .iter()
+        .flatten()
+        .any(|default| makes_anywhere(default, functions))
+}
+
+/// The expressions of `function`'s body: its `let`s' and its result.
+fn body_trees(function: &CompiledFunction) -> impl Iterator<Item = &CompiledExpr> {
+    let body = &function.body;
+    let lets = body.let_bindings.iter().map(|(_, value)| value);
+    lets.chain([&body.result_expr])
 }
 
 /// Whether a value of type `ty` is a function or may hold a structure

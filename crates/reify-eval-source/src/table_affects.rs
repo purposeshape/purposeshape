@@ -145,7 +145,8 @@ pub struct InstanceBelow {
     pub steps: Vec<PathStep>,
     /// Whether it, or for a list any element, may hold a constraint: one of
     /// its definition, of the braces written for it, or of an instance below
-    /// it, at any depth; true where the pass does not see into it.
+    /// it, at any depth; true where the pass does not see into it, or where
+    /// an instance it lists nowhere may be inside, as one an argument makes is.
     pub may_hold_constraint: bool,
     /// The sources of the table an objective inside it, at any depth, reads
     /// directly (specification 1, "Reads directly"), its braces' included,
