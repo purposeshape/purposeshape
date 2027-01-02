@@ -38,8 +38,9 @@ pub enum Unclaimable {
     Value {
         value: String,
         /// The parameter the call that makes the value could be given, where
-        /// the unknown is one of the value's own and the definition writes
-        /// the value.
+        /// the unknown is one of the value's own and that call is written in
+        /// the definition's own text: not one in a function's body, where an
+        /// `auto` is refused.
         parameter: Option<PathName>,
     },
     /// It is inside a value a `let` in the braces of `sub` makes. Braces

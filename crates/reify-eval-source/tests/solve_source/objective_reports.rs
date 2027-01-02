@@ -243,9 +243,59 @@ fn an_unknown_no_line_claims_says_why() {
             "m/braces.v.t is decided inside Leaf; v is a value in the braces of m, which hold no \
              sub; declare it as a sub outside them to decide it here",
         ),
+        (
+            format!(
+                "{LEAF}fn made() -> Leaf {{ Leaf() }}\n\
+                 structure def Asm {{ let v = made()   minimize v.mass }}"
+            ),
+            "v.mass",
+            "v.t is decided inside Leaf; v is a value and a call takes no path yet; declare it as \
+             a sub to decide it here",
+        ),
     ] {
         assert_chooses_nothing(&source, expression, clauses);
     }
+}
+
+/// A `let` of the definition that decides it is set by no line from outside,
+/// whatever holds the instance: no other advice is given first.
+#[test]
+fn an_unknown_written_as_a_let_says_so_wherever_it_is() {
+    let cut = "structure def Cut { let x : Length = auto   constraint x >= 1mm   pub let y = x }\n\
+               structure def Holder { pub let v = Cut() }\n\
+               structure def Shut { priv sub c : Cut   pub let y = self.c.y }\n\
+               fn made() -> Cut { Cut() }\n";
+    for (held, place, expression) in [
+        ("sub c : Cut", "c.x", "self.c.y"),
+        ("let v = Cut()", "v.x", "v.y"),
+        ("let v = made()", "v.x", "v.y"),
+        ("sub m : Holder", "m.v.x", "self.m.v.y"),
+        ("sub m : Shut", "m.c.x", "self.m.y"),
+        ("sub c = Cut()", "c.x", "self.c.y"),
+        (
+            "sub xs : List<Cut>   constraint self.xs.count == 2",
+            "xs[0].x",
+            "self.xs[0].y",
+        ),
+    ] {
+        assert_chooses_nothing(
+            &format!("{cut}structure def Asm {{ {held}   minimize {expression} }}"),
+            expression,
+            &format!(
+                "{place} is decided inside Cut; x is a `let`, which is set where it is written; \
+                 declare it as a `param` of Cut to decide it here"
+            ),
+        );
+    }
+}
+
+/// The `auto` the report says to write in the call that makes a value is
+/// one the source takes, and leaves nothing to report.
+#[test]
+fn the_auto_a_report_tells_a_call_to_write_answers_it() {
+    assert_neither(&format!(
+        "{LEAF}structure def Asm {{ let v = Leaf(t: auto)   minimize v.mass }}"
+    ));
 }
 
 /// An objective that has something to choose is warned of, each unknown

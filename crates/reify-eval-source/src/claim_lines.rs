@@ -9,7 +9,8 @@
 //! under, by name or by path ([`crate::written_subs`]), where every step on
 //! the way is a hop of a path by [`crate::hop_declarations`]' rule and the
 //! last is a parameter; where none can, [`Unclaimable`] says why and what to
-//! change.
+//! change. An unknown written as a `let` is set by nothing outside, however
+//! it is held, so that reason comes before every other.
 
 use reify_core::{DefinitionName, InstancePath, PathElement, PathName, PathStep};
 
@@ -17,6 +18,7 @@ use crate::decided_below::{Claim, ConstraintReads, DecidedBelow, Unclaimable};
 use crate::definition_list::{Definition, DefinitionForm};
 use crate::direct_reads::{DirectReads, Line, LineBraces, UnknownRead, lines};
 use crate::hop_declarations::declared;
+use crate::made_reads::{MadeDefinition, made_value};
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
 use crate::path_arguments::Declaration;
@@ -50,16 +52,19 @@ pub(crate) enum Way<'s> {
 }
 
 impl<'s> Way<'s> {
-    /// The way to claim the unknown at `at`, decided below `line`, in the
-    /// definition that writes it, whose subs are written as `subs`. `at` is
-    /// by steps below an instance of that definition, as the walk of `reads`
-    /// gives them.
+    /// The way to claim `unknown`, which the walk of `reads` found decided
+    /// below `line`, in the definition that writes the line, whose subs are
+    /// written as `subs`.
     pub(crate) fn to(
-        at: &[PathStep],
+        unknown: &UnknownRead<'_>,
         line: &Line<'_>,
         subs: &'s WrittenSubs,
         reads: &DirectReads<'_>,
     ) -> Self {
+        if let Some(why) = of_a_let(unknown, reads) {
+            return Self::No(why);
+        }
+        let at = &unknown.at[..];
         let FirstHop {
             under,
             declaration,
@@ -72,7 +77,7 @@ impl<'s> Way<'s> {
                 declaration: braces.declaration,
                 target: braces.written.target,
             },
-            None => match FirstHop::of(at, &line.definition.members) {
+            None => match FirstHop::of(at, line.definition) {
                 Ok(hop) => hop,
                 Err(why) => return Self::No(why),
             },
@@ -117,10 +122,42 @@ struct FirstHop<'d> {
     target: &'d DeclaredType,
 }
 
+/// Why no line claims `unknown`, where the instance that decides it writes it
+/// as a `let`.
+fn of_a_let(unknown: &UnknownRead<'_>, reads: &DirectReads<'_>) -> Option<Unclaimable> {
+    let UnknownRead {
+        at,
+        owner,
+        decided_in,
+        ..
+    } = unknown;
+    // One the instance writes as an argument is a parameter of the instance
+    // it is for, further below.
+    let [PathStep::Member(name)] = at.strip_prefix(&owner[..])? else {
+        return None;
+    };
+    let decider = reads
+        .definition(decided_in)
+        .unwrap_or_else(|| panic!("the walk went into `{}`", decided_in.name().as_str()));
+    (!decider.members.declares_parameter(name.as_str())).then(|| Unclaimable::Let {
+        name: name.clone(),
+        of: (*decided_in).clone(),
+    })
+}
+
+/// Whether a constructor call `member`, of `definition`, is written as makes
+/// the value it holds, so that the call can be given one argument more.
+fn is_written_as_a_call(definition: &Definition, member: &Member) -> bool {
+    let unit = member.unit.map(|unit| definition.units.get(unit));
+    let made = unit.and_then(made_value);
+    made.is_some_and(|made| matches!(made.definition, MadeDefinition::Bound(_)))
+}
+
 impl<'d> FirstHop<'d> {
-    /// Where the unknown at `at`, read by a line of the text of `members`, is
+    /// Where the unknown at `at`, read by a line of `definition`'s text, is
     /// claimed; why nowhere, where it is in no single sub and no keyed entry.
-    fn of(at: &[PathStep], members: &'d MemberTable) -> Result<Self, Unclaimable> {
+    fn of(at: &[PathStep], definition: &'d Definition) -> Result<Self, Unclaimable> {
+        let members = &definition.members;
         let [PathStep::Member(first), inside @ ..] = at else {
             panic!("what is below an instance is read through a member of it: {at:?}");
         };
@@ -150,8 +187,10 @@ impl<'d> FirstHop<'d> {
                 });
             }
             _ => {
+                // A parameter's default is a value a writer may replace.
+                let takes_it = !member.parameter && is_written_as_a_call(definition, member);
                 let parameter = match inside {
-                    [PathStep::Member(parameter)] if !member.parameter => Some(parameter.clone()),
+                    [PathStep::Member(parameter)] if takes_it => Some(parameter.clone()),
                     _ => None,
                 };
                 return Err(Unclaimable::Value {
@@ -192,9 +231,9 @@ pub(crate) fn line(sub: &WrittenSub, written: &[&str]) -> String {
 }
 
 /// What stops a path into an instance of `target`, which holds the steps of
-/// `at` from `from` on, before the parameter it would end at. The walk that
-/// gave `at` went into each instance on the way, so each has a definition,
-/// which declares the name the next step goes on in.
+/// `at` from `from` on, on the way to the parameter it would end at. The walk
+/// that gave `at` went into each instance on the way, so each has a
+/// definition, which declares the name the next step goes on in.
 fn blocked(
     at: &[PathStep],
     from: usize,
@@ -210,7 +249,7 @@ fn blocked(
         panic!("the walk went into the sub, so its definition resolved: {target:?}");
     };
     let mut holder = inside(name);
-    for end in from..at.len() {
+    for end in from..at.len() - 1 {
         let name = match &at[end..] {
             [PathStep::Member(name), ..] => name,
             // What only the sub's braces declare, its definition does not.
@@ -223,12 +262,6 @@ fn blocked(
             _ => panic!("a collection's element is not gone past, and no other hop is left"),
         };
         let declared = declared(&holder.members, name.as_str());
-        if end + 1 == at.len() {
-            return (!declared.parameter).then(|| Unclaimable::Let {
-                name: name.clone(),
-                of: holder.name.clone(),
-            });
-        }
         let place = || place_text(&at[..=end]);
         let hop = match &declared.members[..] {
             [only] => only,
@@ -315,13 +348,17 @@ fn judged(
     DecidedBelow {
         at: unknown.at.clone(),
         decided_in: unknown.decided_in.clone(),
-        claim: Way::to(&unknown.at, line, subs, reads).claim(),
+        claim: Way::to(unknown, line, subs, reads).claim(),
     }
 }
 
 /// The place at `steps` below an instance, as its definition's text writes
-/// it: `m.leaf.t`, `xs["k"].t`.
+/// it: `m.leaf.t`, `xs["k"].t`, and a list's count `m.xs.count`.
 pub(crate) fn place_text(steps: &[PathStep]) -> String {
+    if let [holder @ .., PathStep::Count(list)] = steps {
+        let list = [holder, &[PathStep::Member(list.clone())]].concat();
+        return format!("{}.count", place_text(&list));
+    }
     let root = DefinitionName::new(None, PathName::new("D").expect("an identifier"));
     let path = InstancePath::from_steps(root, steps.to_vec())
         .unwrap_or_else(|error| panic!("a place below an instance is a path: {error}"))

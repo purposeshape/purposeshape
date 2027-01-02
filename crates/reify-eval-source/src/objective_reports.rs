@@ -193,7 +193,7 @@ fn clauses(
 ) -> Vec<String> {
     let mut clauses: Vec<Clause<'_>> = Vec::new();
     for unknown in below {
-        match Way::to(&unknown.at, line, subs, reads) {
+        match Way::to(unknown, line, subs, reads) {
             Way::No(why) => clauses.push(Clause::Unclaimable {
                 decided: decided(&place_text(&unknown.at), unknown),
                 why,
