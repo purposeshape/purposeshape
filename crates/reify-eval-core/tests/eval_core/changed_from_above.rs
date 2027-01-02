@@ -5,13 +5,14 @@
 //! when everything below the child is settled. Beside that, the other rules
 //! that say when what a declarer read before its child is as it was: what
 //! the walk is working on, and what an unfinished walk of the snapshot
-//! edited from had found changed.
+//! edited from had found changed. And what a child's declarer costs to
+//! confirm where they leave the child to it.
 
 use std::slice;
 
 use reify_eval_core::{Binding, Budget, Declaration, Input, InputKey, Kind, Path, Ref, Step, Turn};
 
-use crate::toy::{self, Calls, Cell, Got, Scope, Watch};
+use crate::toy::{self, Calls, Cell, Got, Scope, Watch, Work};
 
 type Inputs = Vec<(InputKey, Input)>;
 
@@ -126,20 +127,45 @@ fn both_changed() -> Inputs {
     vec![made_child(0), toy::named("v", 1_i64)]
 }
 
+/// What a core did to answer after an edit: what `Work` counts, and its
+/// bookkeeping steps.
+struct Cost {
+    work: Work,
+    steps: u64,
+}
+
 /// What a core that answered `demand` on `inputs` tells at each path of it
-/// once `edit` is made, and what a fresh core answers there.
-fn told_and_fresh(inputs: &Inputs, edit: &Inputs, demand: &[Path]) -> (Vec<i64>, Vec<i64>) {
+/// once `edit` is made, what that cost it, and what a fresh core answers
+/// there.
+fn told_cost_and_fresh(
+    inputs: &Inputs,
+    edit: &Inputs,
+    demand: &[Path],
+) -> (Vec<i64>, Cost, Vec<i64>) {
     let mut core = toy::with_every_kind().build();
     let demanded: Vec<&Path> = demand.iter().collect();
     let before = core.snapshot(inputs.clone());
     let (first, _) = toy::evaluate_to_idle(&mut core, &before, &demanded);
+    let work = Work::of(&core, &[]);
+    let steps = core.counters().bookkeeping_steps();
     let after = toy::edited(&before, edit.clone());
     let (second, events) = toy::evaluate_to_idle(&mut core, &after, &demanded);
+    let cost = Cost {
+        work: Work::of(&core, &[]).since(&work),
+        steps: core.counters().bookkeeping_steps() - steps,
+    };
     let told = toy::told_i64(&events, &second, demand);
     core.end(first);
     core.end(second);
     let edited = toy::with_changed(inputs, edit);
-    (told, toy::fresh_i64(toy::with_every_kind(), edited, demand))
+    let fresh = toy::fresh_i64(toy::with_every_kind(), edited, demand);
+    (told, cost, fresh)
+}
+
+/// What `told_cost_and_fresh` gives but the cost.
+fn told_and_fresh(inputs: &Inputs, edit: &Inputs, demand: &[Path]) -> (Vec<i64>, Vec<i64>) {
+    let (told, _, fresh) = told_cost_and_fresh(inputs, edit, demand);
+    (told, fresh)
 }
 
 /// Contract 4.4, 7.1: an edit that changes what the maker declares its
@@ -407,4 +433,88 @@ fn a_child_is_settled_as_declared_over_a_node_an_unfinished_walk_had_found_chang
     let edited = toy::with_changed(&inputs, &[&first_edit[..], &second_edit].concat());
     let (fresh, _) = toy::fresh_on_kernel(toy::with_every_kind(), edited, &[top]);
     assert_eq!(told, fresh);
+}
+
+/// The sizes of caller the growth test is asserted at.
+const CHILDREN: [u64; 3] = [10, 100, 1000];
+
+/// Root scope R, whose call maker, over a chain of three cells, declares
+/// its child as the constant 1, and whose call caller, over a cell over
+/// that child, declares `children` children, each over an input and the
+/// last of six cells. Each child is a sum far below 1000 divided by 1000,
+/// so it answers 0 whatever its input holds: v for the first, and w for the
+/// others. beside is a cell over the maker's chain and v too, or w where
+/// `beside_changes` is not set. top reads the maker, the caller and beside.
+fn a_caller_of(children: u64, beside_changes: bool) -> Inputs {
+    let mut members = Members::default();
+    let t = members.chain("t", 3, toy::constant(0));
+    let k = members.chain("k", 6, toy::constant(0));
+    members.add("maker", toy::call([t.clone()], toy::input("made")));
+    let made = Binding::Declarer(child_of("maker"));
+    let made = members.chain("b", 1, made);
+    let declares = (0..children).map(|site| {
+        let read = if site == 0 { "v" } else { "w" };
+        let sum = toy::cell_over([toy::constant(0), toy::input(read), k_passed_on()]);
+        let callee = toy::divided(sum, toy::constant(1000));
+        toy::site(&[site], false, 0, callee)
+    });
+    let declares = Binding::Constant(toy::input_of(Calls(declares.collect())));
+    members.add("caller", toy::call([made], declares).bind("k", k));
+    let read = if beside_changes { "v" } else { "w" };
+    members.add("beside", toy::cell_over([t, toy::input(read)]));
+    let all = ["maker", "caller", "beside"].map(|member| toy::sibling(&[member]));
+    members.add("top", toy::cell_over(all));
+    members.with([
+        made_child(1),
+        toy::named("v", 1_i64),
+        toy::named("w", 1_i64),
+    ])
+}
+
+/// What an edit of v costs on `a_caller_of` each size of `CHILDREN`, the
+/// answer being a fresh core's.
+fn cost_at_each_size(beside_changes: bool) -> [Cost; 3] {
+    CHILDREN.map(|children| {
+        let inputs = a_caller_of(children, beside_changes);
+        let edit = vec![toy::named("v", 2_i64)];
+        let (told, cost, fresh) = told_cost_and_fresh(&inputs, &edit, &[member("top")]);
+        assert_eq!(told, fresh, "N = {children}");
+        cost
+    })
+}
+
+/// Contract 11 (G1): an edit inside one of a call's N children, each
+/// answering alike, where the call read another call's child first, which a
+/// run above it may declare otherwise. With nothing else changed, that
+/// child is as it was, and the edit costs work that does not grow with N.
+/// With another node changed beside it, the call's own re-check settles it,
+/// and reads its other children on the way: each is an entry touched and a
+/// few steps, and none is looked up or resolved.
+#[test]
+fn an_edit_inside_one_of_n_children_never_looks_the_others_up_whatever_their_call_read_first() {
+    type Part = (&'static str, fn(&Cost) -> u64);
+    let lookups: Part = ("store lookups", |cost| cost.work.lookups);
+    let resolved: Part = ("paths resolved", |cost| cost.work.resolved);
+    let touched: Part = ("index entries touched", |cost| cost.work.touched);
+    let steps: Part = ("bookkeeping steps", |cost| cost.steps);
+
+    let alone = cost_at_each_size(false);
+    for (what, of) in [lookups, resolved, touched, steps] {
+        let at_each = alone.each_ref().map(of);
+        toy::assert_same_figure(&CHILDREN, &at_each, what);
+    }
+
+    let with_another = cost_at_each_size(true);
+    for (what, of) in [lookups, resolved] {
+        let at_each = with_another.each_ref().map(of);
+        toy::assert_same_figure(&CHILDREN, &at_each, what);
+    }
+    for (what, of) in [touched, steps] {
+        let at_each = with_another.each_ref().map(of);
+        assert!(
+            at_each[2] - at_each[1] <= 10 * (at_each[1] - at_each[0]),
+            "{what} grow linearly in N: the step from 100 to 1,000 adds at most ten times what \
+             the step from 10 to 100 does: {at_each:?} at N = {CHILDREN:?}"
+        );
+    }
 }
