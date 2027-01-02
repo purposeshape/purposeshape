@@ -92,6 +92,37 @@ class TestCounts(SessionCountsCase):
         self.assertEqual(self.counts(document), expected)
 
 
+class TestInfraScripts(SessionCountsCase):
+    """The counts of the infra scripts one step starts, picked from the session's by a pattern of their ids."""
+
+    SCRIPTS = {
+        "tests/infra/test_a.sh": "replay", "tests/infra/test_ab.sh": "would_replay", "tests/infra/test_b.sh": "run",
+        "tests/sync_comments_test.sh": "run",
+    }
+
+    def test_a_pattern_counts_the_scripts_it_matches(self):
+        document = session_report(DECIDED)
+        document["units"] += session_report(self.SCRIPTS, unit_class="infra")["units"]
+        counts = self.counts(document)
+        for pattern, expected in (
+            ("tests/infra/test_*.sh", UnitCounts(INFRA, replayed=1, would_replay=1, ran=1)),
+            ("tests/infra/test_a*.sh", UnitCounts(INFRA, replayed=1, would_replay=1)),
+            ("tests/sync_comments_test.sh", UnitCounts(INFRA, ran=1)),
+            ("tests/infra/test_c*.sh", UnitCounts(INFRA)),
+        ):
+            with self.subTest(pattern):
+                self.assertEqual(counts.of_infra(pattern), expected)
+
+    def test_a_test_of_another_class_is_never_counted(self):
+        self.assertEqual(self.counts(session_report(DECIDED)).of_infra("*"), UnitCounts(INFRA))
+
+    def test_the_decisions_cannot_be_written(self):
+        counts = self.counts(session_report(self.SCRIPTS, unit_class="infra"))
+        self.assertEqual(dict(counts.infra), self.SCRIPTS)
+        with self.assertRaises(TypeError):
+            counts.infra["tests/infra/test_a.sh"] = "run"
+
+
 class TestProgramsLeftOut(SessionCountsCase):
     """A program left out is a replay of every test it holds, though no runner reported one."""
 

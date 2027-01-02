@@ -60,6 +60,10 @@
 # proved behaviourally by run_all_stripped_env_keys, and a live key's
 # missing-row failure names the source that injected it.
 #
+# Task 12931: a FIFTH source -- what verify itself hands the run_all.sh step
+# while dark-factory's test-unit cache has a session open, read from
+# testunits.INFRA_HAND_OVER. Its rows are all `strip` rows.
+#
 # Coverage-shape note: closing the ledger-drift gap (full set-equality over
 # every ledger var, above) is a DIFFERENT claim from broadening
 # isolation-bug coverage. Of the ledger's entries, only
@@ -169,7 +173,7 @@ note_origin() {
 }
 
 # ---------------------------------------------------------------------------
-# Derivation (source 1 of 4): the run_all.sh plan line's prefix env.
+# Derivation (source 1 of 5): the run_all.sh plan line's prefix env.
 #
 # Direct-REPO_ROOT `verify.sh ... --print-plan` capture (no git fixture) --
 # mirrors tests/infra/test_verify_gate_exclude_heavy.sh:63-64. --print-plan is
@@ -182,7 +186,7 @@ note_origin() {
 # it here is belt-and-braces.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Derivation (1/4): run_all.sh plan-line prefix env (scripts/verify.sh --print-plan) ---"
+echo "--- Derivation (1/5): run_all.sh plan-line prefix env (scripts/verify.sh --print-plan) ---"
 
 PLAN_DUMP=""
 capture_print_plan PLAN_DUMP 3 \
@@ -232,7 +236,7 @@ while IFS= read -r _kv; do
 done <<< "$PLAN_LINE_KV"
 
 # ---------------------------------------------------------------------------
-# Derivation (source 2 of 4): dark-factory-orchestrator.yaml's verify_env block.
+# Derivation (source 2 of 5): dark-factory-orchestrator.yaml's verify_env block.
 #
 # verify_env_exports is the awk form of the parse contract stated in the
 # docstring of orchestrator_verify_env.py::verify_env_exports.
@@ -241,7 +245,7 @@ done <<< "$PLAN_LINE_KV"
 # and that function together.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Derivation (2/4): dark-factory-orchestrator.yaml verify_env block (verify_env_exports) ---"
+echo "--- Derivation (2/5): dark-factory-orchestrator.yaml verify_env block (verify_env_exports) ---"
 
 verify_env_exports() {
     local yaml_file="$1"
@@ -293,14 +297,14 @@ while IFS= read -r _kv; do
 done <<< "$VERIFY_ENV_KV"
 
 # ---------------------------------------------------------------------------
-# Derivation (source 3 of 4): what run_all.sh itself -- and every lib it
+# Derivation (source 3 of 5): what run_all.sh itself -- and every lib it
 # sources, transitively -- injects into a pool member it spawns (task 7234).
 # OBSERVED, not grepped: run_all_injected_env_keys (run_all_ambient_isolation_lib.sh)
 # spawns the real run_all.sh against a one-member fixture and diffs that
 # member's env keys against a direct spawn of the same member.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Derivation (3/4): what run_all.sh itself (and every lib it sources) injects into a spawned pool member ---"
+echo "--- Derivation (3/5): what run_all.sh itself (and every lib it sources) injects into a spawned pool member ---"
 
 PROBE_KEYS=""
 _probe_rc=0
@@ -324,7 +328,7 @@ while IFS= read -r _probe_key; do
 done <<< "$PROBE_KEYS"
 
 # ---------------------------------------------------------------------------
-# Derivation (source 4 of 4): the orchestrator systemd unit's Environment=
+# Derivation (source 4 of 5): the orchestrator systemd unit's Environment=
 # (task 10716). Every *.conf drop-in reify tracks under
 # deploy/systemd/orchestrator-reify.service.d/ is merged into the unit the
 # orchestrator runs as (scripts/install-warm-lane-units.sh copies it
@@ -335,7 +339,7 @@ done <<< "$PROBE_KEYS"
 # the assignment that left it in effect.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Derivation (4/4): orchestrator systemd unit Environment= (deploy/systemd/orchestrator-reify.service.d) ---"
+echo "--- Derivation (4/5): orchestrator systemd unit Environment= (deploy/systemd/orchestrator-reify.service.d) ---"
 
 UNIT_ENV_LINES=""
 _unit_rc=0
@@ -355,15 +359,46 @@ assert "orchestrator unit Environment= contains REIFY_LANE_LEAK_STATUS_CMD (pars
     kv_key_member REIFY_LANE_LEAK_STATUS_CMD "$UNIT_ENV_KEYS"
 
 # ---------------------------------------------------------------------------
-# LIVE_KEYS: sort-unique union of all four injection sources. LIVE_KV mirrors
+# Derivation (source 5 of 5): what verify hands the run_all.sh step while a
+# test-unit cache session is open (task 12931). Read from the constant the
+# planner package names those variables by; test_verify_test_units.py holds the
+# step's env to it.
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- Derivation (5/5): what verify hands the run_all.sh step in a test-unit cache session (testunits.INFRA_HAND_OVER) ---"
+
+HAND_OVER_KEYS=""
+_hand_over_rc=0
+HAND_OVER_KEYS="$(python3 -I -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from reify_verify import testunits
+print(*testunits.INFRA_HAND_OVER, sep="\n")
+' "$REPO_ROOT/scripts")" || _hand_over_rc=$?
+
+assert "testunits.INFRA_HAND_OVER was read (non-vacuity) [rc=$_hand_over_rc]" \
+    test "$_hand_over_rc" -eq 0
+
+assert "testunits.INFRA_HAND_OVER contains DF_VERIFY_UNITS (read sanity)" \
+    kv_key_member DF_VERIFY_UNITS "$HAND_OVER_KEYS"
+
+[ -z "$HAND_OVER_KEYS" ] || HAND_OVER_KEYS+=$'\n'
+
+while IFS= read -r _hand_over_key; do
+    [ -z "$_hand_over_key" ] && continue
+    note_origin "$_hand_over_key" "scripts/reify_verify/testunits.py"
+done <<< "$HAND_OVER_KEYS"
+
+# ---------------------------------------------------------------------------
+# LIVE_KEYS: sort-unique union of all five injection sources. LIVE_KV mirrors
 # the union of the two greppable sources at the KEY=VALUE level so the
 # hostile-ambient loop below can look up a live value for a verify_env-only
 # ledger var, not just a plan-line one. The probe yields keys only, and no
-# HOSTILE_LOOP_KEYS entry is probe-only or unit-only, so LIVE_KV needs nothing
-# from either.
+# HOSTILE_LOOP_KEYS entry is probe-only, unit-only or handed over by verify
+# alone, so LIVE_KV needs nothing from those three.
 # ---------------------------------------------------------------------------
 LIVE_KV="${PLAN_LINE_KV}${VERIFY_ENV_KV}"
-LIVE_KEYS="$(sort -u <<< "${PLAN_LINE_KEYS}${VERIFY_ENV_KEYS}${PROBE_KEYS}${UNIT_ENV_KEYS}")"
+LIVE_KEYS="$(sort -u <<< "${PLAN_LINE_KEYS}${VERIFY_ENV_KEYS}${PROBE_KEYS}${UNIT_ENV_KEYS}${HAND_OVER_KEYS}")"
 
 # ---------------------------------------------------------------------------
 # Ledger: tests/infra/run-all-ambient-vars.manifest. Each row is `<KEY>` or
@@ -398,7 +433,7 @@ assert "run-all-ambient-vars.manifest declares at least one var" \
     test -n "$MANIFEST_KEYS"
 
 # Full set-equality guard (upgraded from the step-1 plan-line-only subset
-# guard, task 5152): every LIVE var (the union of all four sources) must be
+# guard, task 5152): every LIVE var (the union of all five sources) must be
 # declared in the ledger, AND every ledger var must still be part of the
 # LIVE set -- together these two directions are full set equality, so a var
 # newly injected by any source without a matching ledger entry, or a

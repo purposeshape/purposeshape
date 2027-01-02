@@ -755,6 +755,8 @@ _PAIR_E_PLAN_LEAF_GROUND_TRUTH=(
     scripts/verify.sh
     # The infra-test plan line; also matched by the tests/infra glob clause.
     tests/infra/run_all.sh
+    # Starts every static check and selected leaf (task 12931).
+    scripts/run-test-unit.sh
 )
 
 # THE SWEEP — every ground-truth gate is load-bearing by verdict, by --list

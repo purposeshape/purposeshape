@@ -50,11 +50,38 @@ configuration gives any test (1,200 s today).
   `open` are steps the executor carries out itself, as it does the semaphore's (`plan.py::TestUnitsBegin`,
   `TestUnitsOpen`).
 - No step inherits the three `DF_VERIFY_UNITS*` variables (`environment.py::STEP_DROPPED_ENV`): a verify nested in an
-  infra script would close the outer session. A pass's run step alone is given them back, with three of
-  reify's own for the runner: the pass, the limit and the policy's path (`testunits.py::TestUnits.step_env`). γ and
-  δ add their steps there. The runner drops all of them before it starts a test.
+  infra script would close the outer session. Of a pass's steps its run alone is given them back, with three of
+  reify's own for the runner: the pass, the limit and the policy's path (`testunits.py::TestUnits.step_env`). The
+  runner drops all of them before it starts a test. γ gives them to infra steps too (below); δ adds its steps there.
 - The policy's path is the checkout's real one in every call. `run` executes at `/opt/reify-canon/ws` inside a mount
   namespace, and the collector outside it could not read a file by that name.
+
+**Decided in γ (2027-01-02), the infra scripts.**
+
+- verify opens the session itself before the first infra step, unless a pass's `begin` or `open` has succeeded: with a
+  `begin` whose document names no program (`TestUnits._opened`). In a merge plan the infra steps come before the first
+  Rust `begin`, and a lint has no Rust pass. Measured with the real client: when a step's `run` was the first call, no
+  collector was left running and the session ended `abandoned`; after an opening `begin` from verify's own process it
+  ended `closed` and complete. The call took 2.7 and 3.7 s. When it fails, the infra steps are not handed the session.
+  A8.4 does not provide for this call: it has `begin` called once per pass, and a command without a Rust pass call only
+  `run` and `close`. The client accepts it as measured, but nothing in dark-factory holds that; dark-factory task 15858
+  is to state it in A8.4 and test it, or to give a call meant for it. A client that refused it would cost every infra
+  step before the first Rust pass the cache, and a lint all of them, after one warning line.
+- The prefix of all three places is one script, `scripts/run-test-unit.sh`. The plan always shows it in front of a leaf
+  and a static check, and without a session it only starts the script; `run_all.sh` adds it only while a session is
+  open. The script, not its callers, keeps a host-exclusive script away from the client (decision 5), because a
+  selected leaf can be one, and neither does one whose bucket pragma is unknown or repeated go through it.
+- Each infra step is handed the session and the policy's path. Its ledger block counts the session's units whose ids
+  match the scripts it starts: a leaf's glob, a check's path, or `run_all.sh`'s members.
+- **For π to measure:** the share of infra units that run because the other tier recorded them last. A leaf and
+  `run_all.sh` record one script under one unit id, but never with equal commands: a leaf runs
+  `bash tests/infra/<name>.sh`, `run_all.sh` runs `bash` with the script's absolute path, and its members also see its
+  own exports and those its step sets (`build.py::RUN_ALL_POOL_ENV`). For a class decided at `run`, dark-factory holds
+  the most recent recording whose observations hold, without a look at the command
+  (`units/decide.py::_first_that_holds`), and the client, which compares the command afterwards, runs the unit when it
+  differs (`command_differs` in the report). So a leaf's recording can hide an older one of `run_all.sh`'s that would
+  have replayed, and the reverse. That costs savings, never a wrong replay. With the share known, π decides whether to
+  give both places one command or to ask dark-factory to pass over recordings whose command differs.
 
 **Build, list, run.** #12901 split the debug pass into a build step with its own time limit and a
 run step. α1 extends that split; it does not invent a second one. In each pass the order becomes: `begin`; a
@@ -274,7 +301,7 @@ Files are the main ones; an architect may add others. Every leaf that changes a 
 | δ #12932 | The GUI prefix; generating the grammar before the unit; vitest's cache and the reporters' files | `scripts/gui-vitest-run.sh`, `gui/package.json`, `scripts/reify_verify/build.py`, `scripts/reify_verify/render.py`, `scripts/reify_verify/testcounts.py` | unlocks β4; on a second run of one tree the vitest unit and the typecheck would replay. If something still prevents it, the report names it and θ leaves `gui` off | γ |
 | β4 #12933 | A command that runs one class as a merge verify plans it, in whatever role it is started, for recording outside the verify (A8.5) | `scripts/reify_verify/cli.py`, `scripts/reify_verify/policy.py`, `scripts/reify_verify/build.py` | unlocks ε; for each class it runs the same units with the same commands as a merge verify, started from the offline lane's environment | δ |
 | ε #12934 | Integration gate: the reify boundary tests | new members, each wrapper's `# run-all-bucket:` pragma | leaf: the members pass in the gate | β4 |
-| π #12935 | Run A8 P's harness on reify's own programs and scripts: outcomes, CPU and wall time traced and untraced, per class; every program of two builds of one tree compared. Then two verifies of one tree with the environment a dispatcher and the canonical build path give, first in log, then on | `docs/notes/verify-units-trace-cost.md`, `verify-units.toml` | leaf: the committed report; it names the host, the classes over 15%, the share of recorded units that held in the second verify and every value that differed, and adds the policy rows for tests that cannot be traced and programs whose content is unstable | ε, A8 P, A8 G |
+| π #12935 | Run A8 P's harness on reify's own programs and scripts: outcomes, CPU and wall time traced and untraced, per class; every program of two builds of one tree compared. Then two verifies of one tree with the environment a dispatcher and the canonical build path give, first in log, then on | `docs/notes/verify-units-trace-cost.md`, `verify-units.toml` | leaf: the committed report; it names the host, the classes over 15%, the share of recorded units that held in the second verify, the share of infra units the other tier's recording hid (the γ note in "One prefix") and every value that differed, and adds the policy rows for tests that cannot be traced and programs whose content is unstable | ε, A8 P, A8 G |
 | θ #12936 | Allow the classes in `dark-factory-orchestrator.yaml`: `units_rust`, `units_infra` and, if δ made it recordable, `units_gui` to `auto`; classes over 15% into `units_offline_recording`, with their offline-lane command (β4). A class of which less than half held in π's second verify stays `off` until that is fixed | `dark-factory-orchestrator.yaml` | unlocks ρ; the keys are on main and dark-factory's loader accepts the file | α2, π, A8 I |
 | ρ #12937 | Deterministic: reload the configuration and confirm the running orchestrator took the keys | none | unlocks κ; done, with the reload's verdict | θ |
 | κ #12938 | Deterministic predicate, asked daily: log mode is live (`units check live`) | none | leaf, and the pair's first production signal: `merge_verify` events from every host that verifies, with non-zero counts of units that would have replayed, for each class allowed | ρ |

@@ -15,6 +15,8 @@ from reify_verify.plan import Chain, Command, Guarded, Script
 VERIFY_SH = "scripts/verify.sh"
 COMPILE_GATE = Script(VERIFY_SH, ("compile-gate",))
 RUN_ALL = DataFile("tests/infra/run_all.sh")
+# The fnmatch pattern of the members run_all.sh starts, as repo paths.
+RUN_ALL_MEMBERS = f"{RUN_ALL.path.rpartition('/')[0]}/test_*.sh"
 
 
 @dataclass(frozen=True)

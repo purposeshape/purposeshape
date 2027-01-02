@@ -80,11 +80,13 @@ echo "--- (e): timeout --kill-after=60 wraps the invocation in lint_command ---"
 # 'timeout --kill-after=60' and 'check_event_inventory.sh' is a short
 # literal/anchored class — no greedy '.*' that would cross clause boundaries.
 # The exact-shape pattern:
-#   timeout --kill-after=60 <digits>m bash scripts/check_event_inventory.sh
+#   timeout --kill-after=60 <digits>m bash scripts/run-test-unit.sh <options>
+#       -- bash scripts/check_event_inventory.sh
+# (the test-unit runner is what the wall wraps, and it starts the check)
 # cannot cross clause boundaries because every segment between
 # 'timeout --kill-after=60' and 'check_event_inventory.sh' is a short
 # literal/anchored class with no greedy '.*'.
-TIMEOUT_PATTERN='timeout --kill-after=60 [0-9]+m bash scripts/check_event_inventory\.sh'
+TIMEOUT_PATTERN='timeout --kill-after=60 [0-9]+m bash scripts/run-test-unit\.sh --class infra --unit scripts/check_event_inventory\.sh --attempt 1 --limit [0-9]+ -- bash scripts/check_event_inventory\.sh'
 
 assert "lint plan wraps check_event_inventory.sh with 'timeout --kill-after=60'" \
     bash -c "printf '%s\n' \"\$LINT_PLAN_SEGS\" | grep -qE '$TIMEOUT_PATTERN'"
@@ -93,7 +95,7 @@ assert "lint plan wraps check_event_inventory.sh with 'timeout --kill-after=60'"
 # where 'timeout' appears on a *different* clause from check_event_inventory.sh.
 # A greedy '.*' regex silently passes this case; the tight pattern rejects it.
 assert "TIMEOUT_PATTERN rejects: timeout on different clause than check_event_inventory.sh" \
-    bash -c "! echo 'lint_command: timeout --kill-after=60 30m cargo clippy && bash scripts/check_event_inventory.sh' | grep -qE '$TIMEOUT_PATTERN'"
+    bash -c "! echo 'lint_command: timeout --kill-after=60 30m cargo clippy && bash scripts/run-test-unit.sh --class infra --unit scripts/check_event_inventory.sh --attempt 1 --limit 300 -- bash scripts/check_event_inventory.sh' | grep -qE '$TIMEOUT_PATTERN'"
 
 # Synthetic-negative (defense-in-depth): TIMEOUT_PATTERN must NOT match a
 # path-only reference where the script is invoked with 'cat' (not 'bash')

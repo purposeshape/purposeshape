@@ -95,6 +95,7 @@ from reify_verify.plan import (  # noqa: E402
     ConfirmRecorded,
     CountedBy,
     Guarded,
+    InfraCheck,
     InfraLeafLoop,
     Launcher,
     Marker,
@@ -1457,12 +1458,8 @@ class TestCountedByInvariant(unittest.TestCase):
                 self.assertIsNone(Step(kind, phase, command, None, None, counted_by=None).counted_by)
 
 
-class TestCountedSteps(unittest.TestCase):
-    """The planner marks exactly the steps that run tests, each with the way its tests are counted.
-
-    Read off the composed plan (build.build_steps, nextest.emit_steps, testregion.steps), by phase and
-    command record, so the tests survive splitting, merging or renaming an emitter.
-    """
+class MergePlan(unittest.TestCase):
+    """The steps build.build_steps composes of the merge role's --include-infra inputs, for any action."""
 
     @classmethod
     def setUpClass(cls):
@@ -1476,6 +1473,28 @@ class TestCountedSteps(unittest.TestCase):
         fields = dict(families=families, test_region=empty_region() if families.test else None)
         fields.update(overrides)
         return dataclasses.replace(self.merge, **fields)
+
+    def steps(self, action: Action, **overrides) -> tuple[Step, ...]:
+        """The plan's steps as build_steps composes them from the merge lint inputs running `action`'s families."""
+        return build.build_steps(self.inputs(action, **overrides))
+
+    def selective_steps(self, *leaves: SelectedLeaf) -> list[Step]:
+        """The steps of a task plan that selects `leaves`."""
+        steps = self.steps(
+            Action.TEST,
+            role_policy=policy.ROLE_TABLE[Role.TASK],
+            selection=Selection(leaves),
+            git_env_scrub_prefix="env -u GIT_DIR",
+        )
+        return [step for step in steps if step.phase is Phase.INFRA_SELECTIVE]
+
+
+class TestCountedSteps(MergePlan):
+    """The planner marks exactly the steps that run tests, each with the way its tests are counted.
+
+    Read off the composed plan (build.build_steps, nextest.emit_steps, testregion.steps), by phase and
+    command record, so the tests survive splitting, merging or renaming an emitter.
+    """
 
     def lane(self, action: Action, vitest: "build.VitestArm | None") -> build.NodeLane:
         lane = build.NodeLane.compose(build.Families.of(action), self.merge.decision, vitest)
@@ -1512,10 +1531,6 @@ class TestCountedSteps(unittest.TestCase):
                     expected = CountedBy.NEXTEST_JUNIT if step.phase.nextest else None
                     self.assertIs(step.counted_by, expected, step)
 
-    def steps(self, action: Action, **overrides) -> tuple[Step, ...]:
-        """The plan's steps as build_steps composes them from the merge lint inputs running `action`'s families."""
-        return build.build_steps(self.inputs(action, **overrides))
-
     def test_the_infra_pool_counts_its_run_all_step_only(self):
         steps = self.steps(Action.TEST)
         pool = [step for step in steps if step.phase is Phase.INFRA_POOL]
@@ -1526,15 +1541,8 @@ class TestCountedSteps(unittest.TestCase):
 
     def test_each_selective_leaf_counts_its_glob(self):
         leaves = (SelectedLeaf("tests/infra/test_a*.sh"), SelectedLeaf("tests/infra/test_b*.sh"))
-        steps = self.steps(
-            Action.TEST,
-            role_policy=policy.ROLE_TABLE[Role.TASK],
-            selection=Selection(leaves),
-            git_env_scrub_prefix="env -u GIT_DIR",
-        )
-        selective = [step for step in steps if step.phase is Phase.INFRA_SELECTIVE]
         self.assertEqual(
-            [(step.command, step.counted_by) for step in selective],
+            [(step.command, step.counted_by) for step in self.selective_steps(*leaves)],
             [(InfraLeafLoop(leaf.glob, leaf.env, leaf.wall, "env -u GIT_DIR", build.INFRA_LEAF_UNSET),
               CountedBy.INFRA_LEAF_GLOB) for leaf in leaves],
         )
@@ -1583,6 +1591,72 @@ class TestCountedSteps(unittest.TestCase):
                 self.assertIs(start.counted_by, CountedBy.VITEST_REPORT if vitest else None)
                 (join,) = [step for step in steps if step.phase is Phase.GUI_NODE_JOIN]
                 self.assertIsNone(join.counted_by)
+
+
+TEST_UNIT_RUNNER = "scripts/run-test-unit.sh"
+
+
+class TestInfraScriptsRunThroughTheRunner(MergePlan):
+    """Every infra script the plan itself starts is started by the test-unit runner, under the wall the plan gives
+    it (task 12931). run_all.sh starts its own members, so its step is as it was."""
+
+    def static_steps(self) -> dict[str, Step]:
+        return {step.guard_file: step for step in self.steps(Action.ALL) if step.phase is Phase.INFRA_STATIC}
+
+    def test_a_static_check(self):
+        steps = self.static_steps()
+        self.assertEqual(
+            sorted(steps), sorted(path for path, _ in (*build.TEST_INFRA_CHECKS, *build.LINT_INFRA_CHECKS))
+        )
+        for path, wall, secs in (
+            ("scripts/check_event_inventory.sh", "5m", 300), ("tests/sync_comments_test.sh", "10m", 600)
+        ):
+            with self.subTest(path):
+                self.assertEqual(
+                    render.render_step(steps[path]),
+                    f"{render.LD_SCRUB}if test -f {path}; then timeout --kill-after=60 {wall} "
+                    f"bash {TEST_UNIT_RUNNER} --class infra --unit {path} --attempt 1 --limit {secs} -- bash {path}; "
+                    f"else echo 'WARNING: {Path(path).name} not found, skipping'; fi",
+                )
+
+    def test_a_selected_leaf(self):
+        glob = "tests/infra/test_a*.sh"
+        for wall, secs in (("10m", 600), ("30m", 1800)):
+            with self.subTest(wall=wall):
+                (step,) = self.selective_steps(SelectedLeaf(glob, (("K", "1"),), wall))
+                self.assertEqual(
+                    render.render_step(step),
+                    f'{render.LD_SCRUB}( for _vt in {glob}; do [ -f "$_vt" ] || continue; '
+                    f"K=1 timeout --kill-after=60 {wall} env -u GIT_DIR -u REIFY_VERIFY_EVENT_LOG "
+                    f'bash {TEST_UNIT_RUNNER} --class infra --unit "$_vt" --attempt 1 --limit {secs} -- bash "$_vt" '
+                    f"{render.INFRA_MEMBER_EXIT_ARM}; done )",
+                )
+
+    def test_the_json_plan_shows_the_runner(self):
+        (leaf,) = self.selective_steps(SelectedLeaf("tests/infra/test_a*.sh"))
+        checks = [step.command.body for step in self.static_steps().values()]
+        self.assertTrue(checks, "premise: the plan runs static checks")
+        for command in (leaf.command, *checks):
+            runner = jsondata.to_data(command, tagged=True)["runner"]
+            with self.subTest(command=type(command).__name__):
+                self.assertEqual(
+                    (runner["type"], runner["path"], runner["launcher"]), ("Script", TEST_UNIT_RUNNER, "bash")
+                )
+
+    def test_the_emitters_declare_the_runner(self):
+        """So verify-pipeline-guard.sh asks for the full gate when it changes."""
+        declaring = {emitter.name for emitter in build.EMITTERS if TEST_UNIT_RUNNER in emitter.gate_paths}
+        self.assertEqual(declaring, {"test infra checks", "lint infra checks", "selective infra"})
+
+    def test_the_run_all_step_has_no_runner(self):
+        (pool,) = [step for step in self.steps(Action.TEST) if step.phase is Phase.INFRA_POOL]
+        self.assertNotIn(TEST_UNIT_RUNNER, render.render_step(pool))
+
+    def test_a_check_is_held_behind_its_guard_alone(self):
+        check = InfraCheck(Script("a.sh", launcher=Launcher.BASH), "5m")
+        with self.assertRaises(ValueError):
+            Step(StepKind.TOOL, Phase.INFRA_STATIC, check, None, None)
+
 
 class TestMeshWorkerPrebuild(unittest.TestCase):
     """The worker the tests spawn is built, with its faults, before the test region's first pass,

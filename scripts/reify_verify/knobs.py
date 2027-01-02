@@ -23,7 +23,8 @@ removes, REIFY_VITEST_TEST_COUNTS, which testcounts sets on each vitest step,
 REIFY_VITEST_CONFIRM_EVENTS, which a recording gui vitest step exports to
 its reporter, and REIFY_TEST_UNITS_PASS, REIFY_TEST_UNITS_LIMIT_SECS and
 REIFY_TEST_UNITS_POLICY, which testunits sets on a nextest run for
-.cargo/run-with-occt.sh).
+.cargo/run-with-occt.sh; the last also on a step that starts infra scripts,
+for scripts/run-test-unit.sh).
 
 It imports nothing from the package: scripts/verify.py's PRD D8 boundary
 imports it before cli, outside the boundary's try.
@@ -55,7 +56,7 @@ def is_duration(text: str) -> bool:
 
 
 def duration_secs(text: str) -> int:
-    """The seconds of a DURATION knob's value, for a wait verify makes itself; `timeout` reads the others."""
+    """The seconds of a duration, for a wait verify makes itself and a limit it names; `timeout` reads the others."""
     digits = text.rstrip("smhd")
     return int(digits) * _DURATION_UNIT_SECS[text[len(digits):]]
 
