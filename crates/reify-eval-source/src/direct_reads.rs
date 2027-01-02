@@ -57,6 +57,13 @@ pub(crate) struct Line<'d> {
     enclosing: Vec<UnitId>,
 }
 
+impl Line<'_> {
+    /// The units of the guards it is under in its own table, its own first.
+    pub(crate) fn guards(&self) -> Vec<UnitId> {
+        guards_of(self.member, &self.enclosing)
+    }
+}
+
 /// The braces a line is written in.
 #[derive(Clone)]
 pub(crate) struct LineBraces<'d> {
@@ -207,7 +214,7 @@ impl<'d> DirectReads<'d> {
         };
         reading.expression(frame, line.member);
         reading.in_guard = true;
-        for guard in guards_of(line.member, &line.enclosing) {
+        for guard in line.guards() {
             reading.unit(frame, guard);
         }
         for guard in line.braces.iter().flat_map(|braces| &braces.guards) {

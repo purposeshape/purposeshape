@@ -173,6 +173,55 @@ fn an_argument_that_reads_an_unknown_spares_it() {
     );
 }
 
+/// Which value a parameter takes follows an unknown its argument's guard
+/// reads, as its value follows one the argument reads.
+#[test]
+fn an_argument_whose_guard_reads_an_unknown_spares_it() {
+    assert_not_inert(&format!(
+        "{INERT}structure def Top {{ {OWN}   sub i : Inert {{ a = 4mm where self.u > 2mm }} }}"
+    ));
+    assert_not_inert(&format!(
+        "{INERT}structure def Mid {{ sub i : Inert }}\n\
+         structure def Top {{ {OWN}   sub m : Mid {{ i.a = 4mm where self.u > 2mm }} }}"
+    ));
+    let constant = errors(&format!(
+        "{INERT}structure def Top {{ param on : Bool = true\n\
+         sub i : Inert {{ a = 4mm where self.on }} }}"
+    ));
+    assert_eq!(constant.len(), 1, "{constant:#?}");
+}
+
+/// An objective is under what decides whether its instance is there, so an
+/// unknown a sub's guard or a collection's count reads is one it reads.
+#[test]
+fn an_instance_an_unknown_decides_the_presence_of_spares_it() {
+    for (parts, top) in [
+        ("", "sub i : Inert where self.u > 2mm"),
+        ("", "where self.u > 2mm { sub i : Inert }"),
+        (
+            "structure def Mid { sub i : Inert }",
+            "sub m : Mid where self.u > 2mm",
+        ),
+        (
+            "structure def Mid { param on : Bool = true   sub i : Inert where self.on }",
+            "sub m : Mid { on = self.u > 2mm }",
+        ),
+        (
+            "",
+            "param n : Int = auto   sub is : List<Inert>   constraint self.is.count == n",
+        ),
+    ] {
+        assert_not_inert(&format!(
+            "{INERT}{parts}\nstructure def Top {{ {OWN}\n{top} }}"
+        ));
+    }
+    let constant = errors(&format!(
+        "{INERT}structure def Top {{ param on : Bool = true\n\
+         sub i : Inert where self.on }}"
+    ));
+    assert_eq!(constant.len(), 1, "{constant:#?}");
+}
+
 /// A constructor call written in another argument, and one a function's body
 /// makes, are uses.
 #[test]

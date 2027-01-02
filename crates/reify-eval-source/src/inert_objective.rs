@@ -19,7 +19,10 @@
 //!   that reads an unknown, since an objective follows one through the value
 //!   it is part of (ruled 2026-12-15, the sixth smaller point). An argument
 //!   that reads a parameter of the writer's own is followed to the writer's
-//!   uses in turn.
+//!   uses in turn;
+//! - no use the program writes makes its being there follow an unknown: an
+//!   objective is under what decides whether its instance is there, a sub's
+//!   guard or a collection's count, as it is under its own guard.
 
 use std::collections::HashSet;
 
@@ -34,7 +37,7 @@ use crate::direct_reads::{DirectReads, Line, Reads, lines};
 use crate::hop_declarations::next_definitions;
 use crate::made_reads::{read_steps, references_in};
 use crate::member_kind::MemberKind;
-use crate::member_table::{MemberOrigin, MemberTable};
+use crate::member_table::{CollectionMember, MemberOrigin, MemberTable};
 use crate::objective_reports::braces_objective;
 use crate::reference_table::{ReferenceRead, ReferenceRoot};
 use crate::table_affects::Source;
@@ -72,6 +75,7 @@ fn report<'d>(line: &Line<'d>, uses: &Uses<'_, 'd>, reads: &DirectReads<'d>) -> 
             .parameters
             .iter()
             .any(|parameter| uses.give_an_unknown(line.definition, parameter, &mut HashSet::new()))
+        || uses.are_there_by_an_unknown(line.definition, &mut HashSet::new())
     {
         return None;
     }
@@ -172,11 +176,17 @@ fn bare(name: &DefinitionName) -> Bare<'_> {
 struct Uses<'r, 'd> {
     reads: &'r DirectReads<'d>,
     given: Vec<Given<'d>>,
-    calls: Vec<Call<'d>>,
+    /// The guards of the subs and collections, and the counts of the lists,
+    /// by what each declares an instance of.
+    present: Vec<Use<'d>>,
+    /// Each definition an instance is declared of, with the one that
+    /// declares it.
+    declared_in: Vec<(Bare<'d>, &'d Definition)>,
+    calls: Vec<Use<'d>>,
 }
 
-/// An argument a definition writes for `parameter` of an instance of
-/// `receiver`.
+/// What a definition writes that decides `parameter` of an instance of
+/// `receiver`: an argument's value, or the guard it is under.
 struct Given<'d> {
     receiver: Bare<'d>,
     parameter: &'d PathName,
@@ -192,9 +202,10 @@ enum Text<'d> {
     Unit(UnitId, Option<Written<'d>>),
 }
 
-/// A unit of `writer` that may make an instance of `receiver` by a
-/// constructor call, its own or one in a function it reaches.
-struct Call<'d> {
+/// A unit of `writer` that decides whether an instance of `receiver` is
+/// there, or that may make one by a constructor call, its own or one in a
+/// function it reaches.
+struct Use<'d> {
     receiver: Bare<'d>,
     writer: &'d Definition,
     text: Text<'d>,
@@ -205,10 +216,13 @@ impl<'r, 'd> Uses<'r, 'd> {
         let mut uses = Self {
             reads,
             given: Vec::new(),
+            present: Vec::new(),
+            declared_in: Vec::new(),
             calls: Vec::new(),
         };
         for writer in program {
             uses.record_arguments(writer);
+            uses.record_presence(writer);
             uses.record_calls(writer);
         }
         uses
@@ -271,16 +285,52 @@ impl<'r, 'd> Uses<'r, 'd> {
         receiver: &'d Definition,
     ) {
         let braces = (argument.written == ArgumentScope::Braces).then(|| written.clone());
-        let text = match argument.unit {
+        let value = match argument.unit {
             Some(unit) => Text::Unit(unit, braces),
             None => Text::Unknown,
         };
-        self.given.push(Given {
+        // Which value holds follows the guard, so what it reads counts too.
+        let guard = argument.guard.map(|guard| match guard.unit {
+            Some(unit) => Text::Unit(unit, Some(written.clone())),
+            None => Text::Unknown,
+        });
+        let given = [value].into_iter().chain(guard).map(|text| Given {
             receiver: bare(&receiver.name),
             parameter: &argument.parameter,
             writer,
             text,
         });
+        self.given.extend(given);
+    }
+
+    /// Records what decides whether each instance `writer` declares is there,
+    /// and how many elements its lists have.
+    fn record_presence(&mut self, writer: &'d Definition) {
+        let lines: Vec<Line<'d>> = lines(writer)
+            .into_iter()
+            .filter(|line| line.braces.is_none())
+            .collect();
+        for line in &lines {
+            let declares = matches!(line.member.kind, MemberKind::Sub | MemberKind::Collection);
+            let target = self.reads.declared(&line.member.declared_type);
+            let Some(target) = target.filter(|_| declares) else {
+                continue;
+            };
+            let counts = lines.iter().filter_map(|count| {
+                let Some(CollectionMember::Count { collection }) = &count.member.collection else {
+                    return None;
+                };
+                let of_it = line.member.name.as_ref() == Some(collection);
+                of_it.then(|| count.member.unit.into_iter().chain(count.guards()))
+            });
+            let units = line.guards().into_iter().chain(counts.flatten());
+            self.present.extend(units.map(|unit| Use {
+                receiver: bare(&target.name),
+                writer,
+                text: Text::Unit(unit, None),
+            }));
+            self.declared_in.push((bare(&target.name), writer));
+        }
     }
 
     /// Records the units of `writer` that make an instance by a constructor
@@ -299,7 +349,7 @@ impl<'r, 'd> Uses<'r, 'd> {
             made.dedup();
             for receiver in made {
                 let found = texts.iter().find(|(held, _)| *held == id);
-                self.calls.push(Call {
+                self.calls.push(Use {
                     receiver,
                     writer,
                     text: match found {
@@ -340,6 +390,29 @@ impl<'r, 'd> Uses<'r, 'd> {
         given
             .chain(calls)
             .any(|(writer, text)| self.may_be_an_unknown(writer, text, asked))
+    }
+
+    /// Whether an instance of `definition` may be there by an unknown, in a
+    /// use the program writes; `asked` holds the definitions already asked
+    /// of.
+    fn are_there_by_an_unknown(
+        &self,
+        definition: &'d Definition,
+        asked: &mut HashSet<Bare<'d>>,
+    ) -> bool {
+        let receiver = bare(&definition.name);
+        if !asked.insert(receiver) {
+            return false;
+        }
+        let of_it = |call: &&Use<'d>| call.receiver == receiver;
+        let decided = self.present.iter().chain(&self.calls).filter(of_it);
+        let mut decided = decided.map(|call| (call.writer, &call.text));
+        decided.any(|(writer, text)| self.may_be_an_unknown(writer, text, &mut HashSet::new()))
+            || self
+                .declared_in
+                .iter()
+                .filter(|(declared, _)| *declared == receiver)
+                .any(|(_, writer)| self.are_there_by_an_unknown(writer, asked))
     }
 
     /// Whether the value `text`, which `writer` writes, reads an unknown, or
