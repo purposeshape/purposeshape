@@ -404,3 +404,260 @@ fn centroid_is_exact_on_a_cut_scaled_sphere() {
         "centroid ({x}, {y}, {z}) is {distance} m off"
     );
 }
+
+// ---- Bounding box -----------------------------------------------------------
+
+/// The least and the greatest x, y, z.
+type Corners = [[f64; 3]; 2];
+
+/// How far a side may lie inside (`short`) or outside (`loose`) the body.
+#[derive(Clone, Copy)]
+struct BoxTolerance {
+    short: f64,
+    loose: f64,
+}
+
+const EXACT: BoxTolerance = BoxTolerance {
+    short: 1e-8,
+    loose: 1e-8,
+};
+/// For a reference that is itself sampled.
+const SAMPLED: BoxTolerance = BoxTolerance {
+    short: 1e-6,
+    loose: 1e-5,
+};
+
+fn assert_box(
+    kernel: &OcctKernel,
+    what: &str,
+    id: GeometryHandleId,
+    [least, most]: Corners,
+    tol: BoxTolerance,
+) {
+    let b = tight_box(kernel, id);
+    let (lo, hi) = ([b.xmin, b.ymin, b.zmin], [b.xmax, b.ymax, b.zmax]);
+    let wrong: Vec<String> = (0..3)
+        .flat_map(|k| [("min", k, lo[k] - least[k]), ("max", k, most[k] - hi[k])])
+        .filter(|&(_, _, short)| short > tol.short || -short > tol.loose)
+        .map(|(side, k, short)| format!("{side} on axis {k}: {short:e} m"))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{what}: box sides inside the body by {wrong:?}"
+    );
+}
+
+/// The box of the body's own fine tessellation. Not for a pipe, whose mesh
+/// misses the surface by 20 um (#8274).
+fn mesh_corners(kernel: &OcctKernel, id: GeometryHandleId) -> Corners {
+    let mesh = kernel
+        .tessellate(id, 5e-6)
+        .expect("tessellation should succeed");
+    let coordinate = |k: usize| {
+        mesh.vertices
+            .iter()
+            .skip(k)
+            .step_by(3)
+            .map(|&x| f64::from(x))
+    };
+    [
+        [0, 1, 2].map(|k| coordinate(k).fold(f64::INFINITY, f64::min)),
+        [0, 1, 2].map(|k| coordinate(k).fold(f64::NEG_INFINITY, f64::max)),
+    ]
+}
+
+/// Reproduces defect `explore:20270101T152414:4`.
+#[test]
+fn bounding_box_of_a_scaled_sphere_is_its_semi_axes() {
+    let mut kernel = OcctKernel::new();
+    let ellipsoid = scaled_sphere(&mut kernel);
+    let corners = [[-0.030, -0.010, -0.010], [0.030, 0.010, 0.010]];
+    assert_box(&kernel, "scaled sphere", ellipsoid, corners, EXACT);
+}
+
+/// Row `k` of the rotation by `angle` about `axis`, by Rodrigues' formula.
+fn rotation_row(axis: [f64; 3], angle: f64, k: usize) -> [f64; 3] {
+    let n = axis.map(|x| x / norm(axis));
+    let (sin, cos) = angle.sin_cos();
+    [0, 1, 2].map(|i| {
+        let identity = if i == k { cos } else { 0.0 };
+        let cross = match (i + 3 - k) % 3 {
+            0 => 0.0,
+            1 => -n[(k + 2) % 3] * sin,
+            _ => n[(k + 1) % 3] * sin,
+        };
+        identity + cross + (1.0 - cos) * n[k] * n[i]
+    })
+}
+
+#[test]
+fn bounding_box_of_a_tilted_scaled_sphere_is_its_support() {
+    let (axis, angle_rad) = ([1.0, 2.0, 3.0], 0.7);
+    let mut kernel = OcctKernel::new();
+    let target = scaled_sphere(&mut kernel);
+    let rotate = GeometryOp::Rotate {
+        target,
+        axis,
+        angle_rad,
+    };
+    let tilted = build(&mut kernel, rotate);
+    let semi_axes = [0.030, 0.010, 0.010];
+    let extent = [0, 1, 2].map(|k| {
+        let row = rotation_row(axis, angle_rad, k);
+        norm([0, 1, 2].map(|i| row[i] * semi_axes[i]))
+    });
+    assert_box(
+        &kernel,
+        "tilted scaled sphere",
+        tilted,
+        [extent.map(|x| -x), extent],
+        EXACT,
+    );
+}
+
+/// Reproduces defect `explore:20270101T152414:4`.
+#[test]
+fn bounding_box_of_a_circular_loft_reaches_its_waist() {
+    let mut kernel = OcctKernel::new();
+    let loft = circular_loft(&mut kernel);
+    let corners = [[-0.020, -0.020, 0.0], [0.020, 0.020, 0.030]];
+    assert_box(&kernel, "circular loft", loft, corners, EXACT);
+}
+
+#[test]
+fn bounding_box_of_an_ellipse_prism_is_its_semi_axes() {
+    let mut kernel = OcctKernel::new();
+    let prism = ellipse_prism(&mut kernel);
+    let corners = [[-0.020, -0.001, 0.0], [0.020, 0.001, 0.010]];
+    assert_box(&kernel, "ellipse prism", prism, corners, EXACT);
+}
+
+/// Pinned from 4000 x 4000 samples of the built lateral surface plus the exact
+/// end discs.
+#[test]
+fn bounding_box_matches_direct_sampling_on_pipes() {
+    let mut kernel = OcctKernel::new();
+    let bezier = bezier_pipe(&mut kernel);
+    let corners = [[-0.0016, -0.0012, -0.002], [0.0616, 0.021997379, 0.002]];
+    assert_box(&kernel, "bezier pipe", bezier, corners, SAMPLED);
+    let interp = interp_pipe(&mut kernel);
+    let corners = [
+        [-0.000988258, -0.008806000, -0.001106252],
+        [0.050947407, 0.021415665, 0.011004556],
+    ];
+    assert_box(&kernel, "interp pipe", interp, corners, SAMPLED);
+}
+
+/// A surface's extreme outside the trimmed face must not count.
+#[test]
+fn bounding_box_is_tight_around_a_trimmed_scaled_sphere() {
+    let mut kernel = OcctKernel::new();
+    let left = scaled_sphere(&mut kernel);
+    let (radius, height) = (metres(0.004), metres(0.100));
+    let target = build(&mut kernel, GeometryOp::Cylinder { radius, height });
+    let post = GeometryOp::Translate {
+        target,
+        dx: 0.025,
+        dy: 0.003,
+        dz: -0.050,
+    };
+    let right = build(&mut kernel, post);
+    let trimmed = build(&mut kernel, GeometryOp::Intersection { left, right });
+    let corners = mesh_corners(&kernel, trimmed);
+    assert_box(&kernel, "trimmed scaled sphere", trimmed, corners, SAMPLED);
+}
+
+/// A spline patch with the given degrees and clamped knots along u and v.
+fn spline_patch(
+    kernel: &mut OcctKernel,
+    [u_degree, v_degree]: [usize; 2],
+    [u_knots, v_knots]: [&[f64]; 2],
+    pole: impl Fn(usize, usize) -> [f64; 3],
+    weight: impl Fn(usize, usize) -> f64,
+) -> GeometryHandleId {
+    let (rows, columns) = (u_knots.len() - u_degree - 1, v_knots.len() - v_degree - 1);
+    let op = GeometryOp::NurbsSurface {
+        control_points: (0..rows)
+            .map(|i| (0..columns).map(|j| pole(i, j)).collect())
+            .collect(),
+        weights: (0..rows)
+            .map(|i| (0..columns).map(|j| weight(i, j)).collect())
+            .collect(),
+        u_knots: u_knots.to_vec(),
+        v_knots: v_knots.to_vec(),
+        u_degree,
+        v_degree,
+    };
+    build(kernel, op)
+}
+
+/// Regression guard: many interior extremes, some of them close together.
+#[test]
+fn bounding_box_is_tight_around_a_crumpled_spline_patch() {
+    let wobble = |i: usize, j: usize, k: usize| ((i * 7 + j * 13 + k * 29) as f64 * 1.7).sin();
+    let pole = |i: usize, j: usize| {
+        [
+            0.010 * i as f64 + 0.012 * wobble(i, j, 0),
+            0.010 * j as f64 + 0.012 * wobble(i, j, 1),
+            0.030 * wobble(i, j, 2),
+        ]
+    };
+    let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0];
+    let mut kernel = OcctKernel::new();
+    let weight = |i, j| 1.0 + 0.6 * wobble(i, j, 3);
+    let patch = spline_patch(&mut kernel, [3, 3], [&knots, &knots], pole, weight);
+    let corners = mesh_corners(&kernel, patch);
+    assert_box(&kernel, "crumpled patch", patch, corners, SAMPLED);
+}
+
+/// Along a crease, where the surface is only continuous, a coordinate can peak
+/// inside the face without being stationary.
+///
+/// Reproduces defect `explore:20270101T152414:4`.
+#[test]
+fn bounding_box_reaches_a_crease_inside_a_face() {
+    let mut kernel = OcctKernel::new();
+    let unit = |_, _| 1.0;
+
+    // A ruled roof whose ridge is the cubic with heights 0, 13, 2, 0 mm.
+    let (ridge, heights) = ([0.0, 1.0, 0.0], [0.0, 0.013, 0.002, 0.0]);
+    let pole = |i: usize, j: usize| [0.010 * i as f64, 0.010 * j as f64, ridge[i] * heights[j]];
+    let knots: [&[f64]; 2] = [
+        &[0.0, 0.0, 1.0, 2.0, 2.0],
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+    ];
+    let roof = spline_patch(&mut kernel, [1, 3], knots, pole, unit);
+    let height = |t: f64| (0..4).map(|j| bernstein(3, j, t) * heights[j]).sum();
+    let top = (0..=100_000)
+        .map(|i| height(i as f64 * 1e-5))
+        .fold(0.0, f64::max);
+    assert_box(
+        &kernel,
+        "cubic ridge",
+        roof,
+        [[0.0; 3], [0.020, 0.030, top]],
+        EXACT,
+    );
+
+    // A biquadratic and a bilinear peak, creased both ways through the top.
+    let quadratic = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+    let quadratic_rise = [0.0, 0.4, 1.0, 0.4, 0.0];
+    let linear = [0.0, 0.0, 1.0, 2.0, 2.0];
+    let linear_rise = [0.0, 1.0, 0.0];
+    let cases: [(usize, &[f64], &[f64]); 2] =
+        [(2, &quadratic, &quadratic_rise), (1, &linear, &linear_rise)];
+    for (degree, knots, rise) in cases {
+        let step = 0.020 / (rise.len() - 1) as f64;
+        let pole =
+            |i: usize, j: usize| [step * i as f64, step * j as f64, 0.010 * rise[i] * rise[j]];
+        let peak = spline_patch(&mut kernel, [degree; 2], [knots; 2], pole, unit);
+        let corners = [[0.0; 3], [0.020, 0.020, 0.010]];
+        assert_box(
+            &kernel,
+            &format!("degree {degree} peak"),
+            peak,
+            corners,
+            EXACT,
+        );
+    }
+}
