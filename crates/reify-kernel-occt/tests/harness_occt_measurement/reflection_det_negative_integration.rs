@@ -123,7 +123,7 @@ use reify_test_support::quantities::metres;
 /// check); `AffineApply` is [`affine_bbox_tolerance`]-per-fixture, NOT a
 /// single shared bound — `ConservativeBoundingBox` computes via `BRepBndLib`'s
 /// default non-precise mode, which bounds a B-spline surface by its control polygon
-/// rather than the surface itself, and a NURBS approximation of a curved
+/// rather than the surface itself, and the NURBS form of a curved
 /// surface has a control polygon that measurably bulges outside the true
 /// envelope (measured worst case 2.105e-1 relative, on the cone) — but a
 /// FLAT surface's B-spline image is exact (measured delta 0 on the box), so
@@ -132,12 +132,9 @@ use reify_test_support::quantities::metres;
 /// scaled by each fixture's own characteristic size (the largest-magnitude
 /// source AABB component) rather than applied per-coordinate — a coordinate
 /// close to the x=0 mirror plane would make a coordinate-relative tolerance
-/// meaningless. (f) reads the conservative box, not the tight `BoundingBox`:
-/// the conservative box pads the analytic source and its B-spline image by the
-/// same tolerance, so a correct mirror matches to the last digit, while the
-/// tight box is exact on the analytic source but keeps a ≈1e-7 m residual on
-/// the B-spline faces `AffineApply` produces (measured on `box_10x20x30`:
-/// xmin delta 1.0e-7) — an asymmetry of the query, not of the reflection.
+/// meaningless. The conservative box pads the analytic source and its
+/// B-spline image by the same tolerance, so a correct mirror matches to the
+/// last digit.
 #[test]
 fn both_reflection_paths_yield_valid_positive_volume_solids() {
     let mut kernel = OcctKernel::new();

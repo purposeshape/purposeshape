@@ -9,8 +9,6 @@ use reify_ir::{GeometryOp, GeometryQuery};
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::quantities::metres;
 
-/// Margin over the bounding-box query's error: zero on a box's planar faces, at most
-/// ~1e-7 m on B-spline faces.
 const TOL: f64 = 1e-6;
 
 fn assert_close(axis: &str, what: &str, actual: f64, expected: f64) {

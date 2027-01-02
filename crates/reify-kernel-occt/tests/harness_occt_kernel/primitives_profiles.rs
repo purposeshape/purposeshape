@@ -81,10 +81,9 @@ fn kernel_tube_non_positive_dimensions_return_error() {
 #[test]
 fn torus_execute_volume() {
     // OcctKernel::execute(&GeometryOp::Torus{..}) → exact analytic torus.
-    // V = 2π²·R·r² for R=20, r=5. The kernel's Volume query routes through
-    // the same analytic VolumeProperties path as the FFI test, so the
-    // result is machine-exact (measured rel_err ≈ 1.8e-16); a 1e-9 tolerance
-    // pins the radius wiring with ample margin above the f64 floor.
+    // V = 2π²·R·r² for R=20, r=5. The result is machine-exact (measured
+    // rel_err ≈ 1.8e-16); a 1e-9 tolerance pins the radius wiring with ample
+    // margin above the f64 floor.
     let mut kernel = OcctKernel::new();
     let handle = kernel
         .execute(&GeometryOp::Torus {

@@ -354,8 +354,7 @@ fn engine_build_records_topology_attributes_for_tube_realization() {
 /// (1 nm). A tube produces two such groups:
 ///
 /// - `Side` — the outer wall and the bore are both full 360° revolutions about
-///   the z axis, so `BRepGProp::SurfaceProperties` puts both area centroids at
-///   the same on-axis point. Distance 0.
+///   the z axis, so both area centroids are the same on-axis point. Distance 0.
 /// - `NewEdge` — each annulus contributes a pair of CONCENTRIC circles that
 ///   likewise share a centroid.
 ///

@@ -168,9 +168,9 @@ fn inertia_tensor_invalid_handle_returns_invalid_handle_err() {
 
 /// Query CenterOfMass on a non-solid wire (a line segment).
 ///
-/// OCCT's `BRepGProp::VolumeProperties` returns mass=0 for non-solid shapes
-/// (wires have no enclosed volume), and OCCT's `GProp_GProps::CentreOfMass()`
-/// defaults to the origin when mass=0.  The kernel therefore returns
+/// The volume integral has mass=0 for non-solid shapes (wires have no enclosed
+/// volume), and OCCT's `GProp_GProps::CentreOfMass()` defaults to the origin
+/// when mass=0.  The kernel therefore returns
 /// `Ok(Value::String("..."))` with (x, y, z) ≈ (0, 0, 0).
 ///
 /// **This pins current observable behavior.**  A future kernel change MAY tighten
@@ -220,7 +220,7 @@ fn center_of_mass_on_non_solid_wire_returns_origin() {
 
 /// Query InertiaTensor on a non-solid wire (a line segment).
 ///
-/// `BRepGProp::VolumeProperties` returns mass=0 for non-solid shapes, so
+/// The volume integral has mass=0 for non-solid shapes, so
 /// `GProp_GProps::MatrixOfInertia()` is the zero matrix.  After multiplication
 /// by `density` all 9 entries remain zero.
 ///
@@ -566,8 +566,8 @@ fn inertia_tensor_box_with_density_analytic() {
     }
 
     // ── Second case: translate the box far from the origin (dx=100) ──────────
-    // OCCT's BRepGProp::VolumeProperties computes centroidal inertia, so the
-    // diagonal moments must be identical to the origin-centred case above.  This
+    // `MatrixOfInertia` is about the centroid, so the diagonal moments must be
+    // identical to the origin-centred case above.  This
     // distinguishes an implementation that accidentally computes inertia about
     // the *world origin* (which would differ) from one that correctly computes
     // inertia about the *centroid*.
@@ -638,12 +638,8 @@ fn inertia_tensor_box_with_density_analytic() {
 /// T8 strengthens this test with an analytical diagonal assertion.
 ///
 /// For a 1000×1000×1000 cube with density 1 the moment of inertia about each
-/// centroidal axis is `I = m·L²/6 = 1e9·1e6/6 ≈ 1.66667e14`.  A relative
-/// tolerance of 1e-6 is used instead of the 1e-9 the task description suggests
-/// because OCCT's BRepGProp::VolumeProperties integrates over the meshed
-/// polyhedron (not the exact cube), so tessellation residue is O(1e-7) of the
-/// magnitude — well above 1e-9 but well below the old `> 1e6` sanity check.
-/// A test failure at 1e-6 indicates a real regression (not FP noise).
+/// centroidal axis is `I = m·L²/6 = 1e9·1e6/6 ≈ 1.66667e14`.
+/// A test failure at 1e-6 relative indicates a real regression (not FP noise).
 #[test]
 fn inertia_tensor_large_shape_returns_symmetric_tensor() {
     let mut kernel = OcctKernel::new();
@@ -705,11 +701,6 @@ fn inertia_tensor_large_shape_returns_symmetric_tensor() {
     // T8: Analytical diagonal assertion — replaces the old "> 1e6" sanity check.
     // Cube of side L=1000, density ρ=1 → m = ρ·L³ = 1e9.
     //   I_diag = m·L²/6 = 1e9·1e6/6 ≈ 1.66667e14  (all three equal by isotropy).
-    // Relative tolerance 1e-6: the ideal 1e-9 is unrealistic because OCCT integrates
-    // over the tessellated polyhedron, not the exact mathematical cube; tessellation
-    // residue is empirically O(1e-7) of the magnitude.  1e-6 is still 100× tighter
-    // than the old "> 1e6" bound and converts this test into a genuine numerical
-    // regression check.
     let i_expected = 1.0e9_f64 * 1.0e6_f64 / 6.0_f64; // ≈ 1.66667e14
     let rel_tol = 1e-6_f64;
     for i in 0..3 {
