@@ -62,6 +62,13 @@ pub(crate) struct LineBraces<'d> {
     guards: Vec<UnitId>,
 }
 
+impl<'d> LineBraces<'d> {
+    /// The steps of the instance the braces are written for.
+    pub(crate) fn steps(&self) -> Vec<PathStep> {
+        self.written.holder.steps()
+    }
+}
+
 /// Each member of `definition`'s own table in table order, into branches,
 /// then each of the braces its subs and keyed entries write, in the order
 /// the braces are written.
@@ -153,6 +160,14 @@ impl<'d> DirectReads<'d> {
 
     pub(crate) fn definition(&self, name: &DefinitionName) -> Option<&'d Definition> {
         self.definitions.get(name).copied()
+    }
+
+    /// The definition `target` declares an instance of.
+    pub(crate) fn declared(&self, target: &DeclaredType) -> Option<&'d Definition> {
+        match target {
+            DeclaredType::Definition(name) => self.definition(name),
+            _ => None,
+        }
     }
 
     /// What `line` reads directly: its expression, its arguments where it
@@ -386,27 +401,14 @@ impl<'a, 'd> Reading<'a, 'd> {
         Some(place)
     }
 
-    /// The definition `target` declares an instance of.
-    fn target(&self, target: &DeclaredType) -> Option<&'d Definition> {
-        match target {
-            DeclaredType::Definition(name) => self.program.definition(name),
-            _ => None,
-        }
-    }
-
     /// The instance the sub or keyed entry `written` of `by` declares.
     fn sub(&mut self, by: PlaceId, written: &Written<'d>) -> Option<PlaceId> {
         let holder = &written.holder;
-        let element = holder.key.clone().map(PathElement::Key);
-        let last = [PathStep::Member(holder.sub.clone())]
-            .into_iter()
-            .chain(element.map(PathStep::Element))
-            .collect();
         self.place(
             by,
             Hop::Sub(holder.sub.clone(), holder.key.clone()),
-            last,
-            self.target(written.target),
+            holder.steps(),
+            self.program.declared(written.target),
             Held::Sub {
                 by,
                 written: written.clone(),
@@ -426,7 +428,7 @@ impl<'a, 'd> Reading<'a, 'd> {
             by,
             Hop::Element(name.clone(), element.clone()),
             vec![PathStep::Member(name.clone()), PathStep::Element(element)],
-            self.target(&member.declared_type),
+            self.program.declared(&member.declared_type),
             Held::Element { by },
         )
     }
@@ -581,7 +583,7 @@ impl<'a, 'd> Reading<'a, 'd> {
                                 self.lost();
                                 return;
                             }
-                            for unit in guard.unit {
+                            if let Some(unit) = guard.unit {
                                 self.unit(Frame::Braces(*of), unit);
                             }
                             self.default_of(place, member, name, rest);

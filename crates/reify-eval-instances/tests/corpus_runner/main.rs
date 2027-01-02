@@ -41,6 +41,7 @@ mod measure_scenarios;
 mod member_table_coverage;
 mod needs;
 mod objective_forms;
+mod objective_report_scenarios;
 mod ordered_answers;
 mod parse_check;
 mod path_argument_fixtures;

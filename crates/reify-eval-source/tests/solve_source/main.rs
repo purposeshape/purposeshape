@@ -14,6 +14,7 @@ mod can_read;
 mod derived_sub;
 mod free_auto_value;
 mod instance_making;
+mod objective_reports;
 mod path_arguments;
 mod repeated_assignments;
 mod sub_placement;

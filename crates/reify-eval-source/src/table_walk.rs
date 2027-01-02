@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use reify_core::{DefinitionName, PathKey, PathName};
+use reify_core::{DefinitionName, PathElement, PathKey, PathName, PathStep};
 
 use crate::definition_list::Definition;
 use crate::member_kind::MemberKind;
@@ -23,6 +23,17 @@ use crate::unit_id::UnitId;
 pub(crate) struct Holder {
     pub(crate) sub: PathName,
     pub(crate) key: Option<PathKey>,
+}
+
+impl Holder {
+    /// The steps of the instance, below its declarer.
+    pub(crate) fn steps(&self) -> Vec<PathStep> {
+        let entry = self.key.clone().map(PathElement::Key);
+        [PathStep::Member(self.sub.clone())]
+            .into_iter()
+            .chain(entry.map(PathStep::Element))
+            .collect()
+    }
 }
 
 /// An instance a member writes: a single sub, or one keyed entry.

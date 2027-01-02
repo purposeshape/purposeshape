@@ -10,7 +10,8 @@
 //!
 //! The second output raises warnings of its own, coded, on a separate
 //! channel, `SourceOutput::warnings`: a repeated braces assignment (leaf ψ₃,
-//! docs/prds/solve-on-the-core.md). Its `diagnostics` keep every other
+//! docs/prds/solve-on-the-core.md), and an objective that reads an unknown
+//! decided below beside what it can choose (leaf ψ₅). Its `diagnostics` keep every other
 //! report, the expression compiler's warnings among them.
 
 mod affect_closures;
@@ -36,6 +37,7 @@ mod connection;
 mod constructor_auto;
 mod constructor_sites;
 mod count_constraint;
+mod decided_below;
 mod default_roots;
 mod definition_forms;
 mod definition_list;
@@ -69,6 +71,7 @@ mod member_table;
 mod module_context;
 mod names;
 mod objective;
+mod objective_reports;
 mod objective_terms;
 mod padded_defaults;
 mod path_arguments;
@@ -122,6 +125,7 @@ pub use can_read::{WrittenInstance, written_with_braces};
 pub use connection::{ConnectEnd, Connection, Connector, EndAt};
 pub use constructor_auto::ConstructorAuto;
 pub use constructor_sites::{ConstructorSite, ConstructorSites, SiteArgument};
+pub use decided_below::{Claim, DecidedBelow, Unclaimable};
 pub use default_roots::default_roots;
 pub use definition_list::{Definition, DefinitionForm, DefinitionList, Marks};
 pub use forall_range::{CollectionRoot, ForallOver};
@@ -168,7 +172,8 @@ pub struct SourceOutput {
     pub diagnostics: Vec<Diagnostic>,
     /// The second output's own coded warnings, and nothing else: a braces
     /// body that assigns one target twice, unguarded
-    /// (`RepeatedBracesAssignment`). Every other report, the expression
+    /// (`RepeatedBracesAssignment`), and an objective that reads an unknown
+    /// it does not choose (`ObjectiveReadsUnknownDecidedBelow`). Every other report, the expression
     /// compiler's warnings included, is in `diagnostics`.
     pub warnings: Vec<Diagnostic>,
 }

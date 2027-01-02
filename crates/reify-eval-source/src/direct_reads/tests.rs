@@ -6,10 +6,10 @@
 
 use std::path::Path;
 
-use reify_core::{AutoSite, DefinitionName, InstancePath, PathStep, Severity};
+use reify_core::{AutoSite, DefinitionName, DiagnosticCode, InstancePath, PathStep, Severity};
 
 use super::{DirectReads, Line, lines};
-use crate::affects_test_support::{accepted, affects, name};
+use crate::affects_test_support::{affects, name};
 use crate::definition_list::Definition;
 use crate::member_kind::MemberKind;
 use crate::table_affects::Source;
@@ -43,6 +43,26 @@ fn claimed(site: &AutoSite) -> String {
         .to_string()
 }
 
+/// `source` compiled, with no error but the reports on objectives made from
+/// what this module answers, which its lines may earn.
+fn compiled(source: &str) -> SourceOutput {
+    let output = compile_entry(Path::new("reads.ri"), source)
+        .unwrap_or_else(|refusal| panic!("the source was refused: {refusal:?}\n{source}"));
+    let reports = [
+        DiagnosticCode::ObjectiveCanChooseNothing,
+        DiagnosticCode::ObjectiveInert,
+    ];
+    let errors = output.diagnostics.iter().filter(|found| {
+        found.severity == Severity::Error && !found.code.is_some_and(|code| reports.contains(&code))
+    });
+    let errors: Vec<_> = errors.collect();
+    assert!(
+        errors.is_empty(),
+        "the source has errors: {errors:#?}\n{source}"
+    );
+    output
+}
+
 /// Every definition of `output`.
 fn definitions(output: &SourceOutput) -> Vec<Definition> {
     output.definitions.iter().cloned().collect()
@@ -51,7 +71,7 @@ fn definitions(output: &SourceOutput) -> Vec<Definition> {
 /// What each line of kind `kind` of `definition` reads, its own table's
 /// first, then its braces'.
 fn reads_of(source: &str, definition: &str, kind: MemberKind) -> Vec<Vec<String>> {
-    reads_in(&accepted(source), definition, kind)
+    reads_in(&compiled(source), definition, kind)
 }
 
 fn reads_in(output: &SourceOutput, definition: &str, kind: MemberKind) -> Vec<Vec<String>> {
@@ -293,7 +313,7 @@ fn the_definitions_own_reads_are_among_the_affect_passes() {
             .to_string(),
     ];
     for source in sources {
-        let output = accepted(&source);
+        let output = compiled(&source);
         let program = definitions(&output);
         let reads = DirectReads::new(&program, &[]);
         let top = program

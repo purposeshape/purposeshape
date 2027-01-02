@@ -22,10 +22,12 @@ use crate::can_affect;
 use crate::can_read;
 use crate::constructor_sites::ConstructorSites;
 use crate::definition_list::{Definition, DefinitionForm, LoweredDefinition};
+use crate::direct_reads::DirectReads;
 use crate::hop_declarations;
 use crate::member_kind::MemberKind;
 use crate::member_table::{DeclaredType, LoweredTable, Member, MemberTable, Visibility};
 use crate::module_context::{ModuleContext, ModuleSet};
+use crate::objective_reports::{self, Reports};
 use crate::path_arguments::PathArguments;
 use crate::reached_functions::{self, ReachedFunctions};
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
@@ -39,6 +41,7 @@ use crate::unit::{self, PendingUnit, Reader, Unit, Units};
 use crate::unit_content::{self, FunctionContents};
 use crate::uses;
 use crate::value_member_reads::{self, WalkedFunctions};
+use crate::written_subs::WrittenSubs;
 
 /// The definitions `lowered`, each with its units finished and its uses
 /// recorded. The steps of a reference may reach a definition of `stdlib`, the
@@ -48,7 +51,7 @@ use crate::value_member_reads::{self, WalkedFunctions};
 /// (`specialisation_reports`). A read of a private `let` in the body of a
 /// function some unit reaches goes there once (`value_member_reads`). The
 /// second output's own warnings go to `warnings`, each site once
-/// ([`crate::repeated_assignments`]).
+/// ([`crate::repeated_assignments`], [`crate::objective_reports`]).
 pub(crate) fn finish<'p, 'm>(
     lowered: Vec<LoweredDefinition>,
     stdlib: &[Definition],
@@ -59,6 +62,7 @@ pub(crate) fn finish<'p, 'm>(
     let mut tables = Vec::with_capacity(lowered.len());
     let mut pending = Vec::with_capacity(lowered.len());
     let mut texts = Vec::with_capacity(lowered.len());
+    let mut subs: Vec<WrittenSubs> = Vec::with_capacity(lowered.len());
     let mut used = Vec::with_capacity(lowered.len());
     let mut precisions = Vec::with_capacity(lowered.len());
     let names = StructureNames::new(
@@ -90,7 +94,7 @@ pub(crate) fn finish<'p, 'm>(
             argument_names,
             path_arguments,
             repeated_assignments,
-            written_subs: _,
+            written_subs,
         } = table;
         subject_checks.extend(checks);
         used.push(uses::uses(
@@ -105,6 +109,7 @@ pub(crate) fn finish<'p, 'm>(
         let specialised = !name.type_arguments().is_empty();
         tables.push((name, form, marks, members));
         texts.push(argument_texts);
+        subs.push(written_subs);
         pending.push((
             specialised,
             units,
@@ -200,7 +205,30 @@ pub(crate) fn finish<'p, 'm>(
     can_read::record(&mut definitions, &anchored, stdlib);
     can_affect::record(&mut definitions, stdlib);
     search_units::record(&mut definitions, stdlib);
+    report_objectives(&definitions, stdlib, &subs, diagnostics, warnings);
     definitions
+}
+
+/// Reports the objectives each of `definitions` writes that reach below
+/// ([`objective_reports`]), its subs written as `subs` holds them in the
+/// same order. An inherited objective is a line of each conforming
+/// definition, and a generic's of each specialisation: each is reported once.
+fn report_objectives(
+    definitions: &[Definition],
+    stdlib: &[Definition],
+    subs: &[WrittenSubs],
+    diagnostics: &mut Vec<Diagnostic>,
+    warnings: &mut Vec<Diagnostic>,
+) {
+    let reads = DirectReads::new(definitions, stdlib);
+    let mut found = Reports::default();
+    for (definition, subs) in definitions.iter().zip(subs) {
+        let reports = objective_reports::reports(definition, subs, &reads);
+        found.errors.extend(reports.errors);
+        found.warnings.extend(reports.warnings);
+    }
+    report_unrepeated(diagnostics, found.errors);
+    report_unrepeated(warnings, found.warnings);
 }
 
 /// The checks of one definition's table that need every table of the
