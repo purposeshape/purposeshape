@@ -115,9 +115,16 @@ impl RunDeclarers {
     }
 
     /// Whether these hold one that is neither `reader` nor among `others`.
+    ///
+    /// Both are listed from the root down, so what they share they share
+    /// from the start, and that part is passed over with no search: a call
+    /// shares all of its own with the child its run declared, at whatever
+    /// depth.
     pub fn any_beyond(&self, others: &RunDeclarers, reader: PathId) -> bool {
+        let pairs = self.0.iter().zip(others.0.iter());
+        let shared = pairs.take_while(|(mine, theirs)| mine == theirs).count();
         let beyond = |declarer: &PathId| *declarer != reader && !others.contains(*declarer);
-        self.0.iter().any(beyond)
+        self.0[shared..].iter().any(beyond)
     }
 }
 

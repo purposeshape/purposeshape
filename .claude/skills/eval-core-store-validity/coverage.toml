@@ -214,11 +214,12 @@ panicked) in place of calling the kind itself'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/declared_children.rs'
-blob = 'e385a127fe90bef394b376557dc9cb3238a0ae90'
+blob = '082dfbad4fcda10afa81addf1176d4023b383131'
 what = '''
 `ChildDeclarations::iter`, which `Content::of_children` goes over;
 `RunDeclarers::any_beyond` (since #13379), whether a run other than the given
-ones declared the way down to a path'''
+ones declared the way down to a path, with no search of what the two lists
+share from the start'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'

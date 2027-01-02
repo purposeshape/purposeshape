@@ -10,7 +10,10 @@
 
 use std::slice;
 
-use reify_eval_core::{Binding, Budget, Declaration, Input, InputKey, Kind, Path, Ref, Step, Turn};
+use reify_eval_core::{
+    Binding, Budget, Builder, Cx, Declaration, Input, InputKey, Kind, KindId, Outcome, Path,
+    Produced, Ref, Step, Turn,
+};
 
 use crate::toy::{self, Calls, Cell, Got, Scope, Shape, Watch, Work};
 
@@ -142,7 +145,7 @@ fn told_cost_and_fresh(
     edit: &Inputs,
     demand: &[Path],
 ) -> (Vec<i64>, Cost, Vec<i64>) {
-    let mut core = toy::with_every_kind().build();
+    let mut core = with_handing_on().build();
     let demanded: Vec<&Path> = demand.iter().collect();
     let before = core.snapshot(inputs.clone());
     let (first, _) = toy::evaluate_to_idle(&mut core, &before, &demanded);
@@ -158,7 +161,7 @@ fn told_cost_and_fresh(
     core.end(first);
     core.end(second);
     let edited = toy::with_changed(inputs, edit);
-    let fresh = toy::fresh_i64(toy::with_every_kind(), edited, demand);
+    let fresh = toy::fresh_i64(with_handing_on(), edited, demand);
     (told, cost, fresh)
 }
 
@@ -294,6 +297,86 @@ fn a_call_under_a_scope_a_run_declared_is_settled_as_that_run_declares_it_now() 
             [told, answers].map(|answers| answers.into_iter().map(toy::got).collect::<Vec<_>>());
         if told != answers {
             wrong.push((heights, told, answers));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of the heights, each with what was told and a fresh core's answers, differ: \
+         {wrong:#?}",
+        wrong.len()
+    );
+}
+
+/// Declares the child its binding "first" holds at `child_step`, and then the
+/// one "then" holds at `then_step`, given what the first answers as its term
+/// "0"; and answers what the second does.
+struct HandsOn;
+
+/// The step of the second child of `HandsOn`.
+fn then_step() -> Step {
+    toy::call_step(&[2], None)
+}
+
+impl Kind for HandsOn {
+    type Out = i64;
+    const ID: KindId = KindId("test.hands_on");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let first = cx.read::<Declaration>(&Ref::binding("first")).await;
+        let then = cx.read::<Declaration>(&Ref::binding("then")).await;
+        let (Outcome::Value(first), Outcome::Value(then)) = (first, then) else {
+            return Produced::Deterministic(Outcome::Absent);
+        };
+        let given = match cx.child::<i64>(child_step(), (*first).clone()).await {
+            Outcome::Value(given) => Binding::Constant(toy::input_of(*given)),
+            other => return Produced::Deterministic(other),
+        };
+        let then = (*then).clone().bind("0", given);
+        Produced::Deterministic(cx.child::<i64>(then_step(), then).await)
+    }
+
+    fn size(_out: &i64) -> u64 {
+        1
+    }
+}
+
+/// Every toy kind, and `HandsOn`.
+fn with_handing_on() -> Builder {
+    toy::with_every_kind()
+        .kind::<HandsOn>()
+        .expect("a kind of these tests' own")
+}
+
+/// Contract 4.4, 7.1: what a run declared can read what another run
+/// declared, and its own declarer's reads cover nothing of that other run.
+/// The caller is a `HandsOn`: its first child, a cell over the maker's
+/// child, is an argument in the declaration of its second, which reads v.
+/// The edit has the maker, above both, declare its child otherwise, and
+/// changes v. So the caller's first child is clean, lies below the second,
+/// and is not as it was when the walk decides on the second, though no run
+/// but the caller's own declared the way down to it.
+#[test]
+fn a_child_is_settled_as_declared_now_where_its_sibling_read_what_another_run_declared() {
+    let demand = ["caller", "maker"].map(member);
+    let mut wrong = Vec::new();
+    for heights in heights(0..1) {
+        let mut members = Members::default();
+        let tall = members.chain("t", heights.tall, toy::constant(0));
+        let low = members.chain("k", heights.low, toy::constant(0));
+        members.add("maker", toy::call([tall], toy::input("made")));
+        let over_made = toy::cell_over([Binding::Passed(Ref::binding("made"))]);
+        let held = |declaration| Binding::Constant(toy::input_of::<Declaration>(declaration));
+        let caller = Declaration::new(HandsOn::ID)
+            .bind("first", held(over_made))
+            .bind("then", held(over_k_and_v()))
+            .bind("made", Binding::Declarer(child_of("maker")))
+            .bind("k", low);
+        members.add("caller", caller);
+        let inputs = members.with([made_child(1), toy::named("v", 0_i64)]);
+        let (told, fresh) = told_and_fresh(&inputs, &both_changed(), &demand);
+        if told != fresh {
+            wrong.push((heights, told, fresh));
         }
     }
     assert!(

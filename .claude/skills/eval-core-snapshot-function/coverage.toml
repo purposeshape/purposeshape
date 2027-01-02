@@ -640,14 +640,14 @@ fingerprint")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/declared_children.rs'
-blob = 'e385a127fe90bef394b376557dc9cb3238a0ae90'
+blob = '082dfbad4fcda10afa81addf1176d4023b383131'
 what = '''
 `impl Fingerprinted for ChildDeclarations`, for `RunDeclarers` and for
 `DeclaredChildren`: what each describes of itself and what it leaves out by
 name, judged by the soundness test and `tests/eval_core/fingerprint.rs`, and by
 the walks, which merge ("The fingerprint"); `RunDeclarers::any_beyond` (since
 #13379), whether a run other than the given ones declared the way down to a
-path'''
+path, with no search of what the two lists share from the start'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/dependence.rs'
