@@ -249,9 +249,20 @@ const COST_ROBUSTNESS_TRADEOFF: &str = "module cost_robustness_tradeoff\n\
                                             (thickness / 1mm + 25mm / thickness), 0.5)\n\
                                         }\n";
 
+/// An objective, on line 7, over an unknown its sub decides: it can choose
+/// nothing. The existing compile merges the two.
+const OBJECTIVE_BELOW: &str = "structure def Rivet {\n    \
+                                   param n : Real = auto\n    \
+                                   constraint n >= 10\n\
+                               }\n\
+                               structure def Panel {\n    \
+                                   sub r : Rivet\n    \
+                                   minimize self.r.n\n\
+                               }\n";
+
 /// A value written `auto(free)` at line 2, which the second output refuses
-/// by a ruling, in a definition whose objective reads no unknown, which the
-/// existing compile refuses (`E_OBJECTIVE_INERT`): the shape of
+/// by a ruling, in a definition whose objective reads no unknown, on line 6,
+/// which both compiles refuse (`E_OBJECTIVE_INERT`): the shape of
 /// tests/prd-gate/fixtures/dic_min_unread.ri.
 const INERT_OBJECTIVE_FREE_AUTO: &str = "structure def Inert {\n    \
                                              param a : Real = auto(free)\n    \
@@ -311,6 +322,7 @@ pub fn part_one() -> Vec<Fixture> {
         ("imports/main.ri", MAIN),
         ("free_auto_on_a_value.ri", FREE_AUTO_ON_A_VALUE),
         ("cost_robustness_tradeoff.ri", COST_ROBUSTNESS_TRADEOFF),
+        ("objective_below.ri", OBJECTIVE_BELOW),
     ]
     .into_iter()
     .map(|(path, text)| Fixture::new(path, text, Category::PartOne))

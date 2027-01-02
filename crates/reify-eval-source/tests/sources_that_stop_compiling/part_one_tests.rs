@@ -56,6 +56,11 @@ fn each_file_is_listed_under_its_ruling_with_only_its_own_refusals() {
                 vec![(private_let, Some(5))]
             ),
             (
+                "objective_below.ri".to_owned(),
+                Ruling::ObjectiveChoosesNothing,
+                vec![(Some(DiagnosticCode::ObjectiveCanChooseNothing), Some(7))]
+            ),
+            (
                 "objective_in_purpose.ri".to_owned(),
                 Ruling::ObjectiveInPurpose,
                 vec![(Some(DiagnosticCode::ObjectiveInPurpose), Some(3))]
