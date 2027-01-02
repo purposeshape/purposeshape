@@ -151,29 +151,14 @@ pub(crate) fn relation_of(
                 .map(|held| names.place(held, Table::Braces)),
         )
         .collect();
-    let (own_places, braces_places) = as_listed.split_at(own.places.len());
-    let place_of: HashMap<&GapPlace, &PlaceRelation> =
-        own.places.iter().map(|held| &held.place).zip(own_places).collect();
-    // What an own link gives is listed at the unknown's own place, which the
-    // second output follows through the definition's links.
-    let own_links = names.unknowns.listed().iter().filter_map(|(source, _)| {
-        place_of.get(&match source {
-            Source::Member(name) => GapPlace::Member(name.clone()),
-            Source::Auto(site) => GapPlace::Auto(site.clone()),
-            Source::Handed(_) | Source::Writer(_) => return None,
-        })
-    });
-    let braces_terms_of = objectives[own.objectives.len()..]
-        .iter()
-        .flat_map(|objective| &objective.terms)
-        .map(|term| &term.affected_by);
-    let links = own_links
-        .copied()
-        .chain(braces_places)
-        .map(|held| &held.affected_by)
-        .chain(braces_terms_of);
+    let links = affectors_of_links(&names, own, &as_listed, &objectives);
     let solves = OwnSolves::of(&groups, &unknowns, links);
-    let given: Vec<Input> = names.inputs.listed().iter().map(|(_, input)| input.clone()).collect();
+    let given: Vec<Input> = names
+        .inputs
+        .listed()
+        .iter()
+        .map(|(_, input)| input.clone())
+        .collect();
     let inputs = names
         .inputs
         .listed()
@@ -209,6 +194,44 @@ pub(crate) fn relation_of(
         instances_below,
         given_to_solves_below: own.below_given.clone(),
     }
+}
+
+/// What can affect each link of an instance's two tables: its definition's,
+/// `own`, and its braces'. `places` and `objectives` list the definition's
+/// first, then the braces'. What a link of the definition gives an unknown is
+/// read at the unknown's own place, which the second output already follows
+/// through the definition's links; a link of the braces, at the constraint's
+/// place or the objective's term.
+fn affectors_of_links<'r>(
+    names: &Names,
+    own: &TableAffects,
+    places: &'r [PlaceRelation],
+    objectives: &'r [ObjectiveRelation],
+) -> Vec<&'r Affectors> {
+    let (own_places, braces_places) = places.split_at(own.places.len());
+    let place_of: HashMap<&GapPlace, &PlaceRelation> = own
+        .places
+        .iter()
+        .map(|held| &held.place)
+        .zip(own_places)
+        .collect();
+    let unknowns_places = names.unknowns.listed().iter().filter_map(|(source, _)| {
+        place_of.get(&match source {
+            Source::Member(name) => GapPlace::Member(name.clone()),
+            Source::Auto(site) => GapPlace::Auto(site.clone()),
+            Source::Handed(_) | Source::Writer(_) => return None,
+        })
+    });
+    let braces_terms = objectives[own.objectives.len()..]
+        .iter()
+        .flat_map(|objective| &objective.terms)
+        .map(|term| &term.affected_by);
+    unknowns_places
+        .copied()
+        .chain(braces_places)
+        .map(|held| &held.affected_by)
+        .chain(braces_terms)
+        .collect()
 }
 
 /// Each constraint of `problem`'s own listed under guards, then each of
