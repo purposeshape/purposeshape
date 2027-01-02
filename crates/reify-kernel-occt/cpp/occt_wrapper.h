@@ -1030,6 +1030,9 @@ Point3 wire_start_point(const OcctShape& wire);
 
 // --- Queries ---
 
+// Volume, area, centroid and inertia are integrals converged to 1e-6 relative
+// or better; each query throws if its integral does not converge.
+
 double query_volume(const OcctShape& shape);
 
 /// `query_volume`'s number plus which arm produced it. Both functions delegate
@@ -1040,10 +1043,10 @@ VolumeMeasurement query_volume_measurement(const OcctShape& shape);
 double query_area(const OcctShape& shape);
 Point3 query_centroid(const OcctShape& shape);
 
-/// Area centroid of a 2D sub-shape (TopoDS_Face); throws if the integral does
-/// not converge. Used by the `GeometryQuery::Centroid` dispatch when the stored
-/// `BRepKind` is `Face` (an extracted face has no enclosed volume, so
-/// volume-properties would default to the origin).
+/// Area centroid of a 2D sub-shape (TopoDS_Face). Used by the
+/// `GeometryQuery::Centroid` dispatch when the stored `BRepKind` is `Face` (an
+/// extracted face has no enclosed volume, so `query_centroid` would answer the
+/// origin).
 Point3 query_face_centroid(const OcctShape& shape);
 
 /// Tight axis-aligned box (`BRepBndLib::AddOptimal` without triangulation or
@@ -1218,7 +1221,7 @@ double query_moment_of_inertia(const OcctShape& shape, double ax, double ay, dou
 
 /// Compute the full 3×3 inertia tensor about the shape's centroid,
 /// scaled by `density` to yield mass-weighted moments (kg·m²).
-/// Uses BRepGProp::VolumeProperties + GProp_GProps::MatrixOfInertia().
+/// Throws if a volume integral does not converge.
 /// Off-diagonal pairs `(i,j)` and `(j,i)` are averaged so the returned
 /// tensor is bit-exactly symmetric (`I_ij == I_ji`).  A relative-tolerance
 /// check (1e-9 relative + 1e-12 absolute floor) guards against gross asymmetry

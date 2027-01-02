@@ -180,8 +180,7 @@ pub enum GeometryQuery {
     },
     /// Compute the full 3×3 inertia tensor (mass-weighted) about the centroid.
     ///
-    /// Uses `BRepGProp::VolumeProperties` + `GProp_GProps::MatrixOfInertia()`.
-    /// Each entry of OCCT's volume-weighted matrix is multiplied by `density`
+    /// Each entry of the volume-weighted matrix is multiplied by `density`
     /// to yield the mass-weighted tensor in kg·m².
     ///
     /// Returns `Value::List(rows)` where each row is `Value::List(Vec<Value::Real>)`

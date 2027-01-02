@@ -267,8 +267,8 @@ pub(crate) fn query(store: &ShapeStore, query: &GeometryQuery) -> Result<Value, 
         }
         GeometryQuery::Centroid(id) => {
             // Dispatch by stored BRepKind so an extracted Face handle
-            // (no enclosed volume — `query_centroid`'s VolumeProperties
-            // path would default to the origin) routes through the
+            // (no enclosed volume — `query_centroid` would default to
+            // the origin) routes through the
             // surface-area centroid. Every other repr (Solid, Compound,
             // Wire, Edge, Shell, …) keeps the legacy volume-based path,
             // preserving existing semantics validated by

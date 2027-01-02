@@ -1466,8 +1466,7 @@ pub mod ffi {
 
         /// Compute the full 3×3 inertia tensor (kg·m²) about the centroid.
         ///
-        /// Uses `BRepGProp::VolumeProperties` + `GProp_GProps::MatrixOfInertia()`.
-        /// Each entry of OCCT's volume-weighted matrix is multiplied by `density`
+        /// Each entry of the volume-weighted matrix is multiplied by `density`
         /// so the result is the mass-weighted tensor. For a uniform-density solid
         /// with mass m = density·volume, the diagonal entries are the principal
         /// moments; off-diagonals are products of inertia (zero for axis-aligned
