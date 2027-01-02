@@ -58,6 +58,7 @@ use crate::unit::{
     WrittenInstance,
 };
 use crate::unit_id::UnitId;
+use crate::unseen_instances::UnseenInstances;
 use crate::written_auto::is_auto;
 use crate::written_subs::WrittenSubs;
 
@@ -491,6 +492,8 @@ pub(crate) struct LoweredTable {
     pub(crate) repeated_assignments: RepeatedAssignments,
     /// The source text of the subs and keyed entries its own text writes.
     pub(crate) written_subs: WrittenSubs,
+    /// What its forall blocks with no unit may make an instance of.
+    pub(crate) unseen_instances: UnseenInstances,
 }
 
 /// The table of `definition`, declared in `module`, whose existing-compile
@@ -552,6 +555,7 @@ pub(crate) fn lower_definition<'p, 'm>(
         path_arguments: PathArguments::default(),
         repeated_assignments: RepeatedAssignments::default(),
         written_subs: WrittenSubs::default(),
+        unseen_instances: UnseenInstances::default(),
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
@@ -631,6 +635,7 @@ pub(crate) fn lower_purpose<'p, 'm>(
         path_arguments: PathArguments::default(),
         repeated_assignments: RepeatedAssignments::default(),
         written_subs: WrittenSubs::default(),
+        unseen_instances: UnseenInstances::default(),
         diagnostics,
     };
     let mut members: Vec<Member> = purpose
@@ -1041,6 +1046,7 @@ struct Lowering<'l> {
     path_arguments: PathArguments,
     repeated_assignments: RepeatedAssignments,
     written_subs: WrittenSubs,
+    unseen_instances: UnseenInstances,
     diagnostics: &'l mut Vec<Diagnostic>,
 }
 
@@ -1083,6 +1089,7 @@ impl<'l> Lowering<'l> {
             path_arguments: self.path_arguments,
             repeated_assignments: self.repeated_assignments,
             written_subs: self.written_subs,
+            unseen_instances: self.unseen_instances,
         }
     }
 
@@ -1171,6 +1178,10 @@ impl<'l> Lowering<'l> {
             | MemberDecl::ForallConnect(_)
             | MemberDecl::Relate(_) => self.unlowered_member(decl, &site),
         };
+        if form.unit.is_none() {
+            self.unseen_instances
+                .record(decl, written.names, self.modules);
+        }
         form.into_member(
             decl,
             written,

@@ -8,7 +8,7 @@ use std::path::Path;
 
 use reify_core::{AutoSite, DefinitionName, InstancePath, PathStep, Severity};
 
-use super::{DirectReads, Line, lines};
+use super::{DirectReads, Line, ROOT, Reading, lines};
 use crate::affects_test_support::{accepted, affects, name};
 use crate::definition_list::Definition;
 use crate::member_kind::MemberKind;
@@ -470,4 +470,28 @@ fn an_objective_with_an_error_is_not_followed() {
     assert!(errors.count() > 0, "the objective has an error");
     let read = reads_in(&output, "Top", MemberKind::Objective);
     assert_eq!(read, [["not followed"]]);
+}
+
+/// A line of an assembly may read an unknown of every part, at paths that
+/// begin alike. Each is listed once, in the order first read, and by one
+/// lookup: comparing each with those listed before it would take some
+/// thousand million comparisons here, and the test would not end.
+#[test]
+fn a_line_that_reads_very_many_unknowns_lists_each_once() {
+    const UNKNOWNS: usize = 50_000;
+    let program = definitions(&accepted(LEAF));
+    let reads = DirectReads::new(&program, &[]);
+    let mut reading = Reading::new(&reads, &program[0]);
+    let member = |text: String| PathStep::Member(name(&text));
+    let above: Vec<PathStep> = (0..12)
+        .map(|level| member(format!("part_{level}")))
+        .collect();
+    let places: Vec<Vec<PathStep>> = (0..UNKNOWNS)
+        .map(|k| [&above[..], &[member(format!("t{k}"))]].concat())
+        .collect();
+    for at in places.iter().chain(&places) {
+        reading.unknown(at.clone(), ROOT);
+    }
+    let listed = reading.reads.unknowns.iter().map(|unknown| &unknown.at);
+    assert!(listed.eq(&places), "each place once, in order");
 }

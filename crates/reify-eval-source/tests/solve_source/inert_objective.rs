@@ -92,6 +92,25 @@ fn an_objective_that_reads_no_unknown_is_an_error() {
              and no use in the module gives them one;",
             "self.p.a + self.q.b",
         ),
+        // A list's count, of the definition's own and of a sub's.
+        (
+            "structure def Peg { param d : Length = 2mm }\n\
+             structure def Row { sub xs : List<Peg>   constraint self.xs.count == 2\n\
+             minimize self.xs.count }"
+                .to_string(),
+            "`minimize self.xs.count` reads no unknown: no `auto` is written for xs.count, and no \
+             use in the module gives it one; declare a value it reads `auto`,",
+            "self.xs.count",
+        ),
+        (
+            "structure def Peg { param d : Length = 2mm }\n\
+             structure def Row { sub xs : List<Peg>   constraint self.xs.count == 2 }\n\
+             structure def Top { sub m : Row   minimize self.m.xs.count + self.m.xs[0].d / 1mm }"
+                .to_string(),
+            "`minimize self.m.xs.count + self.m.xs[0].d / 1mm` reads no unknown: no `auto` is \
+             written for m.xs.count, m.xs[0].d,",
+            "self.m.xs.count + self.m.xs[0].d / 1mm",
+        ),
     ] {
         assert_inert(&source, begins, expression);
     }
@@ -318,6 +337,107 @@ fn an_unknown_over_the_text_that_makes_an_instance_spares_it() {
         })
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A forall block makes what its constraint does for each value or element it
+/// ranges over, so what decides how many there are decides whether that is
+/// there. Each is judged over an unknown, which spares the objective, and over
+/// a constant, which does not.
+#[test]
+fn an_unknown_over_what_a_forall_block_ranges_over_spares_it() {
+    let parts = "structure def Inert { param a : Length = 3mm   param ok : Bool = true\n\
+                 minimize a }\n\
+                 structure def Peg { param d : Length = 2mm }\n\
+                 structure def Row { param k : Int = 2   sub xs : List<Peg>\n\
+                 constraint self.xs.count == k }\n\
+                 fn good() -> Bool { Inert().ok }\n";
+    let mut wrong = Vec::new();
+    for shape in [
+        "constraint self.ms.count == COUNT   forall v in self.ms: constraint Inert().ok",
+        "constraint self.ms.count == COUNT   forall v in self.ms: constraint good()",
+        "constraint self.ms.count == (if self.LENGTH > 2mm then 1 else 0)\n\
+         forall v in self.ms: constraint Inert().ok",
+        "constraint self.ms.count == 2   forall v in 0..COUNT: constraint Inert().ok",
+        // In braces, over a list of the sub's and over one of the writer's.
+        "constraint self.ms.count == 2\n\
+         sub r : Row { k = self.COUNT   forall v in xs: constraint Inert().ok }",
+        "constraint self.ms.count == COUNT\n\
+         sub r : Row { forall v in self.ms: constraint Inert().ok }",
+        // A keyed collection, by its guard.
+        "constraint self.ms.count == 2   sub ks : Keyed<Peg> where self.LENGTH > 2mm { \"k\" => {} }\n\
+         forall v in self.ks: constraint Inert().ok",
+    ] {
+        let top = |count: &str, length: &str| {
+            let shape = shape.replace("COUNT", count).replace("LENGTH", length);
+            format!(
+                "{parts}structure def Top {{ {OWN}   param n : Int = auto   constraint n >= 0\n\
+                 constraint n <= 3   param two : Int = 2   param k : Length = 3mm\n\
+                 sub ms : List<Peg>   {shape} }}"
+            )
+        };
+        let spared = errors(&top("n", "u"));
+        if !spared.is_empty() {
+            wrong.push((top("n", "u"), spared));
+        }
+        let raised = errors(&top("two", "k"));
+        if !matches!(&raised[..], [error] if error.code == Some(DiagnosticCode::ObjectiveInert)) {
+            wrong.push((top("two", "k"), raised));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A forall block of connects, and one of constraints this output builds no
+/// unit for, may make an instance the member table says nothing of, so that
+/// instance is not proved to be there by no unknown or to be given none. The
+/// last case is the control: a definition such a block does not make.
+#[test]
+fn an_instance_a_forall_block_with_no_unit_makes_is_not_judged() {
+    let parts = "occurrence def Signal {}\n\
+                 structure def Ends { port c : out Signal {}\n port d : in Signal {} }\n\
+                 structure def Inert { param a : Length = 3mm   param ok : Bool = true\n\
+                 minimize a }\n\
+                 structure def Link { param a : Length = 3mm   sub i : Inert { a = self.a } }\n\
+                 constraint def Holds { param of : Bool   of }\n\
+                 fn good() -> Bool { Inert().ok }\n";
+    let top = |count: &str, block: &str| {
+        format!(
+            "{parts}structure def Top {{ {OWN}   param n : Int = auto   constraint n >= 0\n\
+             constraint n <= 3   sub ms : List<Ends>   constraint self.ms.count == {count}\n\
+             {block} }}"
+        )
+    };
+    for (count, block) in [
+        ("n", "forall v in self.ms: connect v.c -> v.d : Inert {}"),
+        (
+            "2",
+            "forall v in self.ms: connect v.c -> v.d : Inert { a = self.u }",
+        ),
+        (
+            "2",
+            "where self.u > 2mm { forall v in self.ms: connect v.c -> v.d : Inert {} }",
+        ),
+        ("n", "forall v in self.ms: connect v.c -> v.d : Link {}"),
+        (
+            "2",
+            "forall v in self.ms: constraint Inert().ok where self.u > 2mm",
+        ),
+        (
+            "2",
+            "forall v in self.ms: constraint Holds(of: Inert(a: self.u).ok)",
+        ),
+        ("n", "forall v in self.ms: constraint Holds(of: good())"),
+    ] {
+        assert_not_inert(&top(count, block));
+    }
+    assert_inert(
+        &top(
+            "n",
+            "forall v in self.ms: connect v.c -> v.d : Ends {}   sub i : Inert",
+        ),
+        "`minimize a` reads no unknown:",
+        "a",
+    );
 }
 
 /// A constructor call written in another argument, and one a function's body

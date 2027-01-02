@@ -38,6 +38,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind};
 use crate::argument_holding::{Holding, holding, own_by_name, own_by_path};
 use crate::constructor_sites::definition_text;
 use crate::definition_list::Definition;
+use crate::forall_range::{CollectionRoot, ForallOver};
 use crate::instance_making::may_make_instances;
 use crate::made_reads::{MadeDefinition, MadeValue, made_value, read_steps, references_in};
 use crate::made_unknowns::may_make_an_unknown;
@@ -55,6 +56,7 @@ const DEEPEST: usize = 64;
 
 /// A member of a definition's own table, or of the braces one of its subs or
 /// keyed entries writes, with the guards it is under.
+#[derive(Clone)]
 pub(crate) struct Line<'d> {
     pub(crate) definition: &'d Definition,
     /// The braces the member is written in; `None` in the definition's own
@@ -249,21 +251,32 @@ impl<'d> DirectReads<'d> {
     /// the sub whose braces it is written in included.
     pub(crate) fn of_line(&self, line: &Line<'d>) -> Reads<'d> {
         let mut reading = Reading::new(self, line.definition);
-        let frame = match &line.braces {
-            None => Frame::Own(ROOT),
-            Some(braces) => match reading.sub(ROOT, &braces.written) {
-                Some(place) => Frame::Braces(place),
-                None => {
-                    reading.lost();
-                    return reading.reads;
-                }
-            },
+        let braces = line.braces.as_ref();
+        let Some(frame) = reading.frame(braces.map(|braces| &braces.written)) else {
+            return reading.reads;
         };
         reading.expression(frame, line.member);
         reading.in_guard = true;
         for guard in line.presence() {
             let frame = guard.braces.map_or(Frame::Own(ROOT), |_| frame);
             reading.unit(frame, guard.unit);
+        }
+        reading.reads
+    }
+
+    /// What decides how many elements or values the forall block `line`
+    /// ranges over: what it reads the values of, or what the collection's
+    /// being there and its count read. Not followed for a line that is no
+    /// such block, and for one over neither.
+    pub(crate) fn of_range(&self, line: &Line<'d>) -> Reads<'d> {
+        let mut reading = Reading::new(self, line.definition);
+        let braces = line.braces.as_ref();
+        let Some(frame) = reading.frame(braces.map(|braces| &braces.written)) else {
+            return reading.reads;
+        };
+        match &line.member.collection {
+            Some(CollectionMember::Forall { over: Some(over) }) => reading.ranged(frame, over),
+            _ => reading.lost(),
         }
         reading.reads
     }
@@ -297,14 +310,8 @@ impl<'d> DirectReads<'d> {
         only_gives: impl Fn(&Unit) -> bool,
     ) -> Reads<'d> {
         let mut reading = Reading::new(self, definition);
-        let braces = unit.braces.as_ref();
-        let frame = match braces.map(|written| reading.sub(ROOT, written)) {
-            None => Frame::Own(ROOT),
-            Some(Some(place)) => Frame::Braces(place),
-            Some(None) => {
-                reading.lost();
-                return reading.reads;
-            }
+        let Some(frame) = reading.frame(unit.braces.as_ref()) else {
+            return reading.reads;
         };
         let text = definition.units.get(unit.unit);
         if only_gives(text) || !may_make_an_unknown(text, &|name| self.definition(name)) {
@@ -404,6 +411,10 @@ struct Reading<'a, 'd> {
     /// The subs whose placement has been read, each by the instance that
     /// writes it.
     placements_read: HashSet<(PlaceId, Holder)>,
+    /// Where each of `reads.unknowns` is. An assembly's line may read one of
+    /// every part, at paths that begin alike, so what is listed already is
+    /// looked up here and the list is never searched.
+    unknowns_at: HashSet<Vec<PathStep>>,
     reads: Reads<'d>,
 }
 
@@ -422,6 +433,7 @@ impl<'a, 'd> Reading<'a, 'd> {
             in_guard: false,
             geometry: false,
             placements_read: HashSet::new(),
+            unknowns_at: HashSet::new(),
             reads: Reads {
                 followed: true,
                 ..Reads::default()
@@ -436,7 +448,7 @@ impl<'a, 'd> Reading<'a, 'd> {
     /// Records a read of the unknown at `at`, which the instance `owner`
     /// decides.
     fn unknown(&mut self, at: Vec<PathStep>, owner: PlaceId) {
-        if self.reads.unknowns.iter().any(|read| read.at == at) {
+        if !self.unknowns_at.insert(at.clone()) {
             return;
         }
         let owner = &self.places[owner];
@@ -446,6 +458,21 @@ impl<'a, 'd> Reading<'a, 'd> {
             decided_in: &owner.definition.name,
             in_guard: self.in_guard,
         });
+    }
+
+    /// Where the names of a text resolve that is written in the braces of
+    /// `written`, a sub or keyed entry of the line's definition; for `None`,
+    /// in that definition's own text. `None`, and not followed, where the
+    /// instance the braces are written for is not known.
+    fn frame(&mut self, written: Option<&Written<'d>>) -> Option<Frame> {
+        let Some(written) = written else {
+            return Some(Frame::Own(ROOT));
+        };
+        let place = self.sub(ROOT, written);
+        if place.is_none() {
+            self.lost();
+        }
+        place.map(Frame::Braces)
     }
 
     /// What `member`'s own text reads, standing in `frame`: its expression,
@@ -702,6 +729,37 @@ impl<'a, 'd> Reading<'a, 'd> {
             }
             for unit in unit.into_iter().chain(guards) {
                 self.unit(Frame::Own(place), unit);
+            }
+        }
+    }
+
+    /// What decides how many elements or values there are in `over`, which a
+    /// forall block standing in `frame` ranges over.
+    fn ranged(&mut self, frame: Frame, over: &ForallOver) {
+        let (root, steps) = match over {
+            ForallOver::Values(unit) => return self.unit(frame, *unit),
+            ForallOver::Collection { root, steps } => (root, steps),
+        };
+        let place = match (root, frame) {
+            (CollectionRoot::Instance, Frame::Own(place) | Frame::Braces(place)) => place,
+            (CollectionRoot::Writer, _) => self.text_of(frame),
+        };
+        let [PathStep::Member(name)] = &steps[..] else {
+            return self.lost();
+        };
+        let declared = declarations(&self.places[place].definition.members, name);
+        if declared.is_empty() {
+            self.lost();
+        }
+        for (member, guards) in declared {
+            match member.collection {
+                // A keyed collection's entries are as many as it writes.
+                Some(CollectionMember::Keyed(_)) => {}
+                Some(CollectionMember::List) => self.count(place, name),
+                _ => self.lost(),
+            }
+            for guard in guards {
+                self.unit(Frame::Own(place), guard);
             }
         }
     }

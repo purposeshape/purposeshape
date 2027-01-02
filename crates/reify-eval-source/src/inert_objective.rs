@@ -27,9 +27,12 @@
 //!   under its own guard. That is one rule for a sub, a collection's element,
 //!   a connector and an instance a constructor call makes, in a `let`, an
 //!   argument, a default or a function: an instance is there by the guards
-//!   over the text that makes it, a list's count among them, and where the
-//!   instance writing that text is there; made in an argument, where the
-//!   instance given the argument is there too.
+//!   over the text that makes it, a list's count and what a forall block
+//!   ranges over among them, and where the instance writing that text is
+//!   there; made in an argument, where the instance given the argument is
+//!   there too. An instance a forall block may make that no table lists
+//!   ([`crate::unseen_instances`]) may be there by anything, and be given
+//!   anything.
 
 use std::collections::HashSet;
 
@@ -53,10 +56,16 @@ use crate::table_walk::{
     Written, named as members_named, own_units, placement_unit, written_instances,
 };
 use crate::unit::{Argument, ArgumentScope, PathArgument, Unit};
+use crate::unseen_instances::UnseenInstances;
 
-/// An error for each objective of `program` that reads no unknown anywhere.
-pub(crate) fn reports<'d>(program: &'d [Definition], reads: &DirectReads<'d>) -> Vec<Diagnostic> {
-    let uses = Uses::new(program, reads);
+/// An error for each objective of `program` that reads no unknown anywhere;
+/// `unseen` are the instances its forall blocks may make that no table lists.
+pub(crate) fn reports<'d>(
+    program: &'d [Definition],
+    unseen: &UnseenInstances,
+    reads: &DirectReads<'d>,
+) -> Vec<Diagnostic> {
+    let uses = Uses::new(program, unseen, reads);
     let private = program
         .iter()
         .filter(|definition| !definition.marks.public)
@@ -139,7 +148,10 @@ fn named(unit: &Unit) -> Vec<String> {
                 ReferenceRoot::Writer => "self.",
                 _ => "",
             };
-            if matches!(steps.first(), Some(PathStep::Member(_))) {
+            if matches!(
+                steps.first(),
+                Some(PathStep::Member(_) | PathStep::Count(_))
+            ) {
                 let text = format!("{of}{}", place_text(&steps));
                 if !named.contains(&text) {
                     named.push(text);
@@ -187,9 +199,10 @@ fn bare(name: &DefinitionName) -> Bare<'_> {
 /// what each is given.
 struct Uses<'r, 'd> {
     reads: &'r DirectReads<'d>,
+    unseen: &'r UnseenInstances,
     given: Vec<Given<'d>>,
-    /// The guards over the text that makes an instance, and for a list what
-    /// its count reads, by the definition it is of.
+    /// What the text that makes an instance is there by ([`there_by`]), and
+    /// for a list what its count reads, by the definition it is of.
     present: Vec<Use<'d>>,
     /// Each definition some text makes an instance of, with each definition
     /// such an instance is there only with an instance of: the one whose text
@@ -220,10 +233,13 @@ enum Text<'d> {
     /// A unit of the writer's that makes an instance the question is about,
     /// so it counts by what it gives that instance and chooses it by.
     Call(PlacedUnit<'d>),
+    /// What the forall block this line of the writer's is ranges over, which
+    /// decides how often what it writes is there.
+    Range(Line<'d>),
 }
 
 /// What `writer` writes that decides whether an instance of `receiver` is
-/// there: a guard over the text that makes it or a list's count, or the unit
+/// there: what the text that makes it is there by, a list's count, or the unit
 /// that may make it by a constructor call, its own or one in a function it
 /// reaches, which may choose whether it does.
 struct Use<'d> {
@@ -236,16 +252,22 @@ struct Use<'d> {
 /// knows its place.
 struct PlacedText<'d> {
     unit: PlacedUnit<'d>,
-    /// The guards it is under: its line's, and for an argument its own.
-    guards: Vec<Text<'d>>,
+    /// What it is there by: what its line is, and for an argument its own
+    /// guard.
+    there_by: Vec<Text<'d>>,
     /// The definitions of the instances it is an argument for.
     given_to: Vec<&'d Definition>,
 }
 
 impl<'r, 'd> Uses<'r, 'd> {
-    fn new(program: &'d [Definition], reads: &'r DirectReads<'d>) -> Self {
+    fn new(
+        program: &'d [Definition],
+        unseen: &'r UnseenInstances,
+        reads: &'r DirectReads<'d>,
+    ) -> Self {
         let mut uses = Self {
             reads,
+            unseen,
             given: Vec::new(),
             present: Vec::new(),
             declared_in: Vec::new(),
@@ -405,7 +427,7 @@ impl<'r, 'd> Uses<'r, 'd> {
         for line in &lines {
             let member = line.member;
             if let Some(connector) = member.connector() {
-                self.record_there_by(bare(&connector.definition), writer, guards_over(line));
+                self.record_there_by(bare(&connector.definition), writer, there_by(line));
             }
             let declares = matches!(member.kind, MemberKind::Sub | MemberKind::Collection);
             let target = self.reads.declared(&member.declared_type);
@@ -422,21 +444,21 @@ impl<'r, 'd> Uses<'r, 'd> {
             let counts = counts.flat_map(|count| {
                 let unit = count.member.unit.into_iter();
                 let unit = unit.map(|unit| PlacedUnit { unit, braces: None });
-                unit.map(Text::Unit).chain(guards_over(count))
+                unit.map(Text::Unit).chain(there_by(count))
             });
-            self.record_there_by(bare(&target.name), writer, guards_over(line).chain(counts));
+            self.record_there_by(bare(&target.name), writer, there_by(line).chain(counts));
         }
     }
 
     /// Records that an instance of `receiver` that text of `writer` makes is
-    /// there by `guards`, where an instance of `writer` is.
+    /// there by `there_by`, where an instance of `writer` is.
     fn record_there_by(
         &mut self,
         receiver: Bare<'d>,
         writer: &'d Definition,
-        guards: impl Iterator<Item = Text<'d>>,
+        there_by: impl Iterator<Item = Text<'d>>,
     ) {
-        self.present.extend(guards.map(|text| Use {
+        self.present.extend(there_by.map(|text| Use {
             receiver,
             writer,
             text,
@@ -468,7 +490,7 @@ impl<'r, 'd> Uses<'r, 'd> {
                     text,
                 });
                 if let Some(held) = held {
-                    self.record_there_by(receiver, writer, held.guards.iter().cloned());
+                    self.record_there_by(receiver, writer, held.there_by.iter().cloned());
                     let given_to = held.given_to.iter();
                     self.declared_in
                         .extend(given_to.map(|given_to| (receiver, *given_to)));
@@ -492,7 +514,7 @@ impl<'r, 'd> Uses<'r, 'd> {
                     unit,
                     braces: braces.cloned(),
                 },
-                guards: guards_over(&line).collect(),
+                there_by: there_by(&line).collect(),
                 given_to: Vec::new(),
             }));
             if braces.is_some() {
@@ -513,7 +535,7 @@ impl<'r, 'd> Uses<'r, 'd> {
                         if let Some(Text::Unit(unit)) = text {
                             found.push(PlacedText {
                                 unit,
-                                guards: guards_over(&line).chain(guard).collect(),
+                                there_by: there_by(&line).chain(guard).collect(),
                                 given_to: given_to.clone(),
                             });
                         }
@@ -556,8 +578,8 @@ impl<'r, 'd> Uses<'r, 'd> {
     }
 
     /// Whether an instance of `definition` may be there by an unknown, in a
-    /// use the program writes; `asked` holds the definitions already asked
-    /// of.
+    /// use the program writes, one no table lists among them; `asked` holds
+    /// the definitions already asked of.
     fn are_there_by_an_unknown(
         &self,
         definition: &'d Definition,
@@ -566,6 +588,9 @@ impl<'r, 'd> Uses<'r, 'd> {
         let receiver = bare(&definition.name);
         if !asked.insert(receiver) {
             return false;
+        }
+        if self.unseen.may_be_of(&definition.name) {
+            return true;
         }
         let of_it = |call: &&Use<'d>| call.receiver == receiver;
         let decided = self.present.iter().chain(&self.calls).filter(of_it);
@@ -590,6 +615,7 @@ impl<'r, 'd> Uses<'r, 'd> {
             Text::Unknown => return true,
             Text::Unit(unit) => self.reads.of_unit(writer, unit),
             Text::Call(unit) => self.reads.given_to_what_it_makes(writer, unit),
+            Text::Range(line) => self.reads.of_range(line),
         };
         !read.followed
             || !read.unknowns.is_empty()
@@ -597,9 +623,12 @@ impl<'r, 'd> Uses<'r, 'd> {
     }
 }
 
-/// The guards that decide whether what `line` writes is there.
-fn guards_over<'d>(line: &Line<'d>) -> impl Iterator<Item = Text<'d>> + use<'d> {
-    line.presence().into_iter().map(Text::Unit)
+/// What decides whether what `line` writes is there, and for a forall block
+/// how often: the guards it is under, and what the block ranges over.
+fn there_by<'d>(line: &Line<'d>) -> impl Iterator<Item = Text<'d>> + use<'d> {
+    let ranges = line.member.kind == MemberKind::ForallConstraint;
+    let range = ranges.then(|| Text::Range(line.clone()));
+    line.presence().into_iter().map(Text::Unit).chain(range)
 }
 
 /// The value of `argument`, written for the instance `written`.

@@ -111,6 +111,7 @@ mod type_arguments;
 mod unit;
 mod unit_content;
 mod unit_id;
+mod unseen_instances;
 mod uses;
 mod value_member_reads;
 mod written_auto;
