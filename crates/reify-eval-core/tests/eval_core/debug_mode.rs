@@ -11,8 +11,8 @@ use std::num::NonZeroU64;
 
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, ClaimFailure, Core, Cx, Declaration, Event, Failure, Hash128,
-    Input, InputKey, Kind, KindId, Limit, Outcome, OutsideEngine, Path, Produced, Ref, Request,
-    Snapshot, Space, Step, StepKey, Substitution, Wanted,
+    Input, InputKey, Kind, KindId, Limit, Outcome, OutsideEngine, Path, Produced, Rederived, Ref,
+    Request, Snapshot, Space, Step, StepKey, Substitution, Wanted,
 };
 
 use crate::toy::{self, Contented, Part, Solution, Watch};
@@ -440,6 +440,8 @@ thread_local! {
     static WAVERING: Counted<i64> = const { Counted::new(0) };
     /// How many runs of `WaveringTrials` have started on this thread.
     static WAVERING_TRIALS: Counted<i64> = const { Counted::new(0) };
+    /// How many runs of `DeclaresOtherwise` have started on this thread.
+    static DECLARING: Counted<i64> = const { Counted::new(0) };
 }
 
 /// The next number of `runs`, counted from 1.
@@ -939,4 +941,104 @@ fn a_rerun_of_a_view_opener_whose_trial_asks_otherwise_is_reported() {
         "the re-run's second trial supposes u = 3 where its first run's supposed u = 2"
     );
     core.end(request);
+}
+
+/// Declares its child at the step "c" as a cell over the number of its run
+/// on this thread, and answers what the child does. Where `CLAIMS` it
+/// claims determinism, falsely: what it declares depends on how often it
+/// ran. Each of the two is a kind of its own, with one body.
+struct DeclaresOtherwise<const CLAIMS: bool>;
+
+impl<const CLAIMS: bool> Kind for DeclaresOtherwise<CLAIMS> {
+    type Out = i64;
+    const ID: KindId = if CLAIMS {
+        KindId("test.declares_otherwise")
+    } else {
+        KindId("test.declares_otherwise.unclaimed")
+    };
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let run = next_run(&DECLARING);
+        let child = toy::cell_over([toy::constant(run)]);
+        let answered = cx.child::<i64>(Step::named("c"), child).await;
+        if CLAIMS {
+            Produced::Deterministic(answered)
+        } else {
+            Produced::NotDeterministic(answered)
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// On one snapshot of a root of `DeclaresOtherwise<CLAIMS>`, the child asked
+/// for alone, which drops the root's run once it has declared it (contract
+/// 10), and then the root, whose body runs a second time, declares the
+/// child otherwise and is given the answer the child already has. What the
+/// debug mode then tells of the root's answer, and where.
+fn told_of_a_child_declared_otherwise<const CLAIMS: bool>() -> Vec<(Path, Rederived)> {
+    DECLARING.with(|runs| runs.set(0));
+    let mut core = toy::with_cell()
+        .kind::<DeclaresOtherwise<CLAIMS>>()
+        .expect("a kind of the test's own")
+        .debug_mode()
+        .build();
+    let declared = Declaration::new(DeclaresOtherwise::<CLAIMS>::ID);
+    let snapshot = core.snapshot([toy::root("root", declared)]);
+    let root = toy::at("root");
+    let child = root.child(Step::named("c"));
+    let (alone, events) = toy::evaluate_to_idle(&mut core, &snapshot, &[&child]);
+    assert_eq!(toy::disagreements(&events).len(), 0, "{events:?}");
+    let settled = toy::told_i64(&events, &alone, &[child]);
+    assert_eq!(settled, [1], "the child the first run declared");
+
+    let (whole, events) = toy::evaluate_to_idle(&mut core, &snapshot, &[&root]);
+    let told = toy::told_i64(&events, &whole, &[root]);
+    assert_eq!(
+        told,
+        [1],
+        "the child keeps its answer, and the root gives it"
+    );
+    assert_eq!(DECLARING.with(Counted::get), 2, "the root's body ran twice");
+    for request in [alone, whole] {
+        core.end(request);
+    }
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Disagreed {
+                path, rederived, ..
+            } => Some((path, rederived)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Contract 4.4, 7.1: within a snapshot a child keeps the answer worked out
+/// as it was first declared. An answer claimed deterministic whose run
+/// declared the child otherwise rests on another child's answer than its
+/// own, and the debug mode tells so; the answer told stands.
+#[test]
+fn a_child_settled_as_another_run_of_its_declarer_declared_it_is_told_as_a_disagreement() {
+    let told = told_of_a_child_declared_otherwise::<true>();
+    let [(path, _)] = &told[..] else {
+        panic!("one disagreement, not {told:?}");
+    };
+    assert_eq!(*path, toy::at("root"));
+}
+
+/// Contract 7.1: a run that claims no determinism may declare its child
+/// otherwise than one before it, and the child keeps its answer, so the
+/// debug mode has nothing to tell.
+#[test]
+fn a_child_declared_otherwise_by_a_run_that_claims_nothing_is_no_disagreement() {
+    let told = told_of_a_child_declared_otherwise::<false>();
+    assert!(told.is_empty(), "{told:?}");
 }
