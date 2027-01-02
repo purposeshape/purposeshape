@@ -1300,9 +1300,8 @@ std::unique_ptr<OcctShapeVec> split_shape(
     const BooleanProgressPort& port);
 
 /// Compute the total arc length of an edge (or any 1-dimensional sub-shape)
-/// in the same length units as the shape's coordinates. Backed by
-/// `BRepGProp::LinearProperties` followed by `props.Mass()` — for edges,
-/// "mass" under the linear density is the arc length.
+/// in the same length units as the shape's coordinates, converged to 1e-6
+/// relative or better. Throws if the integral does not converge.
 double query_edge_length(const OcctShape& shape);
 
 /// Compute the unit tangent of an edge sampled at the midpoint of its

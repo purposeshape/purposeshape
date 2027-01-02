@@ -197,9 +197,9 @@ pub enum GeometryQuery {
         handle: GeometryHandleId,
         density: f64,
     },
-    /// Compute the length of an edge in meters.
+    /// Compute the arc length of an edge in meters, to 1e-6 relative or better;
+    /// an error if the length integral does not converge.
     ///
-    /// Backed by `BRepGProp::LinearProperties` + `GProp_GProps::Mass()`.
     /// Returns `Value::Real(length_m)`. Intended for handles that name a
     /// single edge (e.g. those produced by `extract_edges`); on other
     /// shape types the result is the sum of all edge lengths in the shape.

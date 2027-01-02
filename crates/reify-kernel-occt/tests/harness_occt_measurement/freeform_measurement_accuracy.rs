@@ -214,6 +214,32 @@ fn spline_curve_length_is_exact() {
     }
 }
 
+/// A spline of 500 U bends, every one of which needs its own refinement.
+#[test]
+fn length_converges_on_a_curve_of_many_tight_bends() {
+    const BENDS: usize = 500;
+    const DEGREE: usize = 3;
+    let bend = [[0.0, 0.0], [0.0, 0.050], [0.001, 0.050], [0.001, 0.0]].map(|[x, y]| [x, y, 0.0]);
+    let pole = |i: usize| {
+        let (nth, [x, y, z]) = (i / DEGREE, bend[i % DEGREE]);
+        [x + 0.001 * nth as f64, y, z]
+    };
+    let knot_multiplicity = |i: usize| DEGREE + usize::from(i == 0 || i == BENDS);
+    let op = GeometryOp::NurbsCurve {
+        control_points: (0..=DEGREE * BENDS).map(pole).collect(),
+        weights: vec![1.0; DEGREE * BENDS + 1],
+        knots: (0..=BENDS)
+            .flat_map(|i| vec![i as f64; knot_multiplicity(i)])
+            .collect(),
+        degree: DEGREE,
+    };
+    let mut kernel = OcctKernel::new();
+    let curve = build(&mut kernel, op);
+    let length = real(&kernel, GeometryQuery::EdgeLength(curve));
+    let expected = BENDS as f64 * bezier_length(&bend);
+    assert_relative("500 bends", length, expected, LENGTH_REL_TOL);
+}
+
 /// Regression guard: `offset_curve` finds the outward side by comparing lengths,
 /// and here the offset changes the length by less than a fixed-order
 /// quadrature's error.

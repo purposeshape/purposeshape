@@ -1,5 +1,6 @@
 // Answers read-only geometric questions about existing shapes.
 #include "occt_wrapper_internal.h"
+#include "converged_gprops.h"
 
 // stdlib
 #include <algorithm>
@@ -306,9 +307,7 @@ double query_area(const OcctShape& shape) {
 double query_edge_length(const OcctShape& shape) {
     return wrap_occt_call("query_edge_length", [&]() {
         const TopoDS_Shape& s = live_topology(shape);
-        GProp_GProps props;
-        BRepGProp::LinearProperties(s, props);
-        return props.Mass();
+        return converged_linear_properties(s).Mass();
     });
 }
 
