@@ -384,6 +384,27 @@ mod tests {
                 "t",
                 "sub b : Bearing<GasketSeal> { t = auto }",
             ),
+            // A pose in parentheses, whose span leaves them out.
+            (
+                "sub m : Mid at (pose)",
+                "leaf.t",
+                "sub m : Mid { leaf.t = auto } at (pose)",
+            ),
+            (
+                "sub m : Mid at ((pose))",
+                "leaf.t",
+                "sub m : Mid { leaf.t = auto } at ((pose))",
+            ),
+            (
+                "sub m : Mid where (on) at /* ( */ (pose)",
+                "leaf.t",
+                "sub m : Mid where (on) { leaf.t = auto } at /* ( */ (pose)",
+            ),
+            (
+                "sub m : Mid { x = 1mm } at (pose)",
+                "leaf.t",
+                "sub m : Mid { x = 1mm   leaf.t = auto } at (pose)",
+            ),
         ] {
             assert_claims(line, &[claim], expected);
         }
@@ -416,6 +437,10 @@ mod tests {
             (
                 "sub leaf = Leaf(w: max(1mm, 2mm)) at pose",
                 "sub leaf = Leaf(w: max(1mm, 2mm), t: auto) at pose",
+            ),
+            (
+                "sub leaf = Leaf(w: 2mm) where (on) at ((pose))",
+                "sub leaf = Leaf(w: 2mm, t: auto) where (on) at ((pose))",
             ),
         ] {
             assert_claims(line, &["t"], expected);
