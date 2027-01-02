@@ -26,20 +26,25 @@ use reify_core::PathStep;
 
 use crate::affect_closures::{AffectClosures, BelowInstance};
 use crate::affect_sources::Sources;
-use crate::below_contents::Contents;
+use crate::below_contents::{Contents, own_lines_make_unlisted};
 use crate::definition_forms::{Form, FormKey};
+use crate::member_table::{MemberTable, PortBody};
 use crate::table_frame::Frame;
 use crate::table_walk::{Absorb, Settling, settle, walk};
 
 /// What lies inside an instance, its own lines included.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Held {
-    /// Whether it may hold a constraint: a member that gives a verdict.
+    /// Whether it may hold a constraint: a member that gives a verdict, or one
+    /// of an instance no list of the pass names.
     pub(crate) constraint: bool,
     /// Whether it may hold an objective.
     objective: bool,
     /// The sources an objective inside reads directly: the instance's own,
-    /// or, for an instance below a table, that table's.
+    /// or, for an instance below a table, that table's. Complete only where
+    /// there is no constraint: an instance a line of the definition makes
+    /// unlisted sets that alone. Nothing asks for these where there is one,
+    /// since a solve then turns the candidate down and takes no term of it.
     pub(crate) read: Sources,
 }
 
@@ -163,19 +168,27 @@ impl<'d> Settling for Inside<'d> {
     }
 }
 
-/// What the lines of `form`'s own table are.
+/// What the lines of `form`'s own table are, those of a port's body included.
 fn own_lines<'d>(direct: &AffectClosures<'_, 'd>, form: Form<'d>) -> Held {
     let table = &form.definition.members;
-    let mut constraint = false;
-    walk(table, &mut Vec::new(), &mut |member, _| {
-        constraint |= member.kind.gives_verdict();
-    });
     let objectives = direct.table_objectives(Frame::own(form), table, None);
     Held {
-        constraint,
+        constraint: gives_verdict(table) || own_lines_make_unlisted(form.definition),
         objective: !objectives.is_empty(),
         read: objectives.into_iter().flatten().collect(),
     }
+}
+
+/// Whether a member of `table`, into branches, gives a verdict, or one of a
+/// port's body does, which is the instance's though no kind evaluates it yet
+/// (#11763).
+fn gives_verdict(table: &MemberTable) -> bool {
+    let mut verdict = false;
+    walk(table, &mut Vec::new(), &mut |member, _| {
+        let in_port = |port: &PortBody| gives_verdict(&port.cells);
+        verdict |= member.kind.gives_verdict() || member.port.as_ref().is_some_and(in_port);
+    });
+    verdict
 }
 
 #[cfg(test)]

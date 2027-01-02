@@ -128,6 +128,10 @@ fn an_instance_given_an_argument_that_makes_one_may_hold_a_constraint() {
         ("sub o : Takes { d = Goal(t: self.a)   e = self.b }", true),
         ("sub o = Takes(d: Goal(t: a))", true),
         ("sub o : Takes { d = mk(self.a) }", true),
+        (
+            "sub o : Goal { t = self.a where Held(t: self.b).t > 1mm }",
+            true,
+        ),
         ("sub o : Gives { t = self.a }", true),
         ("let w = Goal(t: a)   sub o : Takes { d = self.w }", false),
         ("sub o : Goal { t = twice(self.a) }", false),
@@ -259,6 +263,7 @@ fn every_line_of_a_definition_may_bring_a_constraint() {
                 .to_owned(),
             true,
         ),
+        ("maximize t where Held(t: t).t > 1mm".to_owned(), true),
         (format!("{PORT} }}"), false),
         (format!("{PORT}   let h = twice(self.t) }}"), false),
         (

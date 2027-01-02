@@ -152,7 +152,9 @@ pub struct InstanceBelow {
     /// directly (specification 1, "Reads directly"), its braces' included,
     /// and what decides whether the instance is there, which each objective
     /// inside is under; everything that reaches it where the pass does not
-    /// see into it.
+    /// see into it. Complete only where no constraint may be inside: an
+    /// instance a line of a definition makes on the way, which is listed
+    /// nowhere, is said to hold a constraint alone.
     pub objectives_read_directly_by: Vec<Source>,
     /// Each term of an objective the table writes in its braces, in table
     /// order, with what can affect it in the table's own terms, what decides
