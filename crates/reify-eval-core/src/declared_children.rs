@@ -113,6 +113,12 @@ impl RunDeclarers {
     pub fn contains(&self, path: PathId) -> bool {
         self.0.contains(&path)
     }
+
+    /// Whether these hold one that is neither `reader` nor among `others`.
+    pub fn any_beyond(&self, others: &RunDeclarers, reader: PathId) -> bool {
+        let beyond = |declarer: &PathId| *declarer != reader && !others.contains(*declarer);
+        self.0.iter().any(beyond)
+    }
 }
 
 /// The children a run declared, each step with its declaration's content.
