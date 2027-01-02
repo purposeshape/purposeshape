@@ -17,6 +17,12 @@ const DEFINITIONS: &str = "structure def LeafD { param t : Length = 1mm }\n\
      structure def Both { param t : Length = 1mm  maximize t  sub h : Within { t = self.t } }\n\
      structure def Held { param t : Length = 1mm  constraint t <= 6mm }\n\
      structure def HolderReq { param d : Held }\n\
+     structure def WHolder { sub o : HolderReq }\n\
+     structure def WWHolder { sub w : WHolder }\n\
+     structure def WHeld { sub o : HolderReq { d = Held(t: 1mm) } }\n\
+     structure def TakesList { param ds : List<Held> }\n\
+     structure def TakesGoal { param d : Goal }\n\
+     structure def Wrap { sub g : Goal }\n\
      structure def LetTwice { param t : Length = 1mm  let l = twice(t)  maximize l }\n\
      fn mkh(v : Length) -> Held { Held(t: v) }\n\
      fn mkholder(h : Held) -> HolderReq { HolderReq(d: h) }\n\
@@ -111,5 +117,34 @@ fn a_call_of_a_function_that_makes_no_other_instance_turns_no_value_down() {
         "sub o : LetTwice { t = self.p }",
     ] {
         assert_decided(&guarded(line), "p = self.u", "");
+    }
+}
+
+// Reproduces review:13325:b14937c30b38 (spec 1 "Counts", 2.1).
+/// An instance handed in by path, from further out than the line that writes the
+/// sub it ends at, is inside that sub, and its constraint turns the value down:
+/// however many subs the path passes through, and where it replaces an argument.
+#[test]
+fn a_constraint_of_an_instance_handed_in_by_path_turns_the_value_down() {
+    for (line, given) in [
+        ("sub o : HolderReq", "o.d = Held(t: self.u)"),
+        ("sub o : HolderReq", "o.d = mkh(self.u)"),
+        ("sub w : WHolder", "w.o.d = Held(t: self.u)"),
+        ("sub w : WWHolder", "w.w.o.d = Held(t: self.u)"),
+        ("sub w : WHeld", "w.o.d = Held(t: self.u)"),
+        ("sub o : TakesList", "o.ds = [Held(t: self.u)]"),
+    ] {
+        assert_turned_down(&guarded(line), &format!("p = self.u  {given}"), "");
+    }
+}
+
+/// A path that hands in a length, or an instance another member is, brings none.
+#[test]
+fn a_path_that_brings_no_instance_turns_no_value_down() {
+    for (line, given, top) in [
+        ("sub o : Wrap", "o.g.t = self.u", ""),
+        ("sub o : TakesGoal", "o.d = self.g", "let g = Goal(t: 2mm)"),
+    ] {
+        assert_decided(&guarded(line), &format!("p = self.u  {given}"), top);
     }
 }

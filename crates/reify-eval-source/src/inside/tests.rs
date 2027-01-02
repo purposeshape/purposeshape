@@ -47,11 +47,19 @@ fn recorded(rest: &str) -> Vec<InstanceBelow> {
 
 /// What is recorded of the instance at `steps` of [`recorded`]'s, listed once.
 fn at(rest: &str, steps: &[PathStep]) -> InstanceBelow {
-    let recorded = recorded(rest);
+    listed_once(&recorded(rest), steps, rest).clone()
+}
+
+/// The one entry of `recorded`, of the source `written`, at `steps`.
+fn listed_once<'r>(
+    recorded: &'r [InstanceBelow],
+    steps: &[PathStep],
+    written: &str,
+) -> &'r InstanceBelow {
     let mut found = recorded.iter().filter(|below| below.steps == steps);
     match (found.next(), found.next()) {
-        (Some(below), None) => below.clone(),
-        _ => panic!("`Top` lists {steps:?} once in\n{rest}\nnot in {recorded:#?}"),
+        (Some(below), None) => below,
+        _ => panic!("{steps:?} is listed once in\n{written}\nnot in {recorded:#?}"),
     }
 }
 
@@ -156,6 +164,71 @@ fn an_instance_made_beside_the_one_a_value_is_may_hold_a_constraint() {
     ] {
         let below = at(rest, &steps);
         assert_eq!(below.may_hold_constraint, expected, "{steps:?} in\n{rest}");
+    }
+}
+
+/// An instance an argument written by path makes is inside the one the path
+/// ends at, however far out the line stands, and so inside each on the way, but
+/// in none beside it. One the path reads of another member is listed there.
+#[test]
+fn a_path_that_brings_an_instance_brings_its_constraint_to_the_one_it_ends_at() {
+    const PATHS: &str = "structure def TakesHeld { param d : Held   param e : Length = 1mm }\n\
+         structure def W { sub p : TakesHeld }\n\
+         structure def Mid { sub o : TakesHeld   sub w : W   sub q : TakesHeld { d = self.h }   \
+         let h = Held(t: 1mm) }\n\
+         fn mkh(v : Length) -> Held { Held(t: v) }\n";
+    let sub = |name| vec![step(name)];
+    for (top, expected) in [
+        (
+            "sub m : Mid { o.d = Held(t: self.a) }",
+            vec![
+                ("Mid", sub("o"), true),
+                ("Mid", sub("w"), false),
+                ("Mid", sub("q"), false),
+            ],
+        ),
+        (
+            "sub m : Mid { o.e = lenof(self.a) }",
+            vec![("Mid", sub("o"), true)],
+        ),
+        (
+            "sub m : Mid { w.p.d = mkh(self.a) }",
+            vec![
+                ("Mid", sub("w"), true),
+                ("W", sub("p"), true),
+                ("Mid", sub("o"), false),
+            ],
+        ),
+        (
+            "sub v : W { p.d = mkh(self.a) }",
+            vec![("W", sub("p"), true), ("Top", sub("v"), true)],
+        ),
+        (
+            "sub o : Keyed<W> { \"k\" => { p.d = mkh(self.a) } }",
+            vec![("W", sub("p"), true), ("Top", entry("k"), true)],
+        ),
+        (
+            "sub m : Mid { o.d = self.g   o.e = self.a }",
+            vec![("Mid", sub("o"), false)],
+        ),
+        (
+            "sub o : Keyed<W> { \"k\" => { p.d = self.g } }",
+            vec![("Top", entry("k"), false)],
+        ),
+    ] {
+        let written = format!(
+            "{DEFINITIONS}{PATHS}structure def Top {{ param a : Length = 1mm   let g = Held(t: \
+             1mm)   {top} }}\n"
+        );
+        let output = accepted(&written);
+        for (definition, steps, expected) in expected {
+            let recorded = &affects(&output, definition).instances_below;
+            assert_eq!(
+                listed_once(recorded, &steps, top).may_hold_constraint,
+                expected,
+                "{steps:?} of `{definition}` in\n{top}"
+            );
+        }
     }
 }
 
