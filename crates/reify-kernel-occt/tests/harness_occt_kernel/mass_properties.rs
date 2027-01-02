@@ -218,6 +218,39 @@ fn center_of_mass_on_non_solid_wire_returns_origin() {
     );
 }
 
+/// The volume integral of a tilted planar sheet is rounding noise, not exactly
+/// zero. The sheet still has no centre of mass.
+#[test]
+fn center_of_mass_of_a_tilted_sheet_returns_origin() {
+    let mut kernel = OcctKernel::new();
+    let mut build = |op: GeometryOp| kernel.execute(&op).expect("the sheet should build").id;
+    let side = metres(1.0);
+    let flat = build(GeometryOp::RectangleProfile {
+        width: side,
+        height: side,
+    });
+    let tilted = build(GeometryOp::Rotate {
+        target: flat,
+        axis: [1.0, 2.0, 3.0],
+        angle_rad: 0.7,
+    });
+    let handle = build(GeometryOp::Translate {
+        target: tilted,
+        dx: 1.0,
+        dy: 2.0,
+        dz: 3.0,
+    });
+    let query = GeometryQuery::CenterOfMass {
+        handle,
+        density: 1.0,
+    };
+    let centre = match kernel.query(&query) {
+        Ok(Value::String(json)) => parse_centroid_json(&json),
+        other => panic!("expected Value::String JSON centroid, got {other:?}"),
+    };
+    assert_eq!(centre, (0.0, 0.0, 0.0));
+}
+
 /// Query InertiaTensor on a non-solid wire (a line segment).
 ///
 /// The volume integral has mass=0 for non-solid shapes, so

@@ -376,19 +376,33 @@ fn volume_and_inertia_are_exact_on_a_scaled_sphere() {
     }
 }
 
+/// A box centred on the origin.
+fn cuboid(kernel: &mut OcctKernel, size: [f64; 3]) -> GeometryHandleId {
+    let [size_x, size_y, size_z] = size.map(metres);
+    let op = GeometryOp::Box {
+        size_x,
+        size_y,
+        size_z,
+    };
+    build(kernel, op)
+}
+
+fn assert_centroid(kernel: &OcctKernel, id: GeometryHandleId, expected: [f64; 3], tol: f64) {
+    let Xyz { x, y, z } = xyz_of(kernel.query(&GeometryQuery::Centroid(id)), "Centroid");
+    let distance = norm([x - expected[0], y - expected[1], z - expected[2]]);
+    assert!(
+        distance < tol,
+        "centroid ({x}, {y}, {z}) is {distance} m off"
+    );
+}
+
 /// The ellipsoid without its part beyond x = 20 mm = 2/3 of the semi-axis `a`:
 /// its centroid is at -a/16.
 #[test]
 fn centroid_is_exact_on_a_cut_scaled_sphere() {
     let mut kernel = OcctKernel::new();
     let left = scaled_sphere(&mut kernel);
-    let size = metres(0.040);
-    let cube = GeometryOp::Box {
-        size_x: size,
-        size_y: size,
-        size_z: size,
-    };
-    let target = build(&mut kernel, cube);
+    let target = cuboid(&mut kernel, [0.040; 3]);
     let beyond = GeometryOp::Translate {
         target,
         dx: 0.040,
@@ -397,23 +411,12 @@ fn centroid_is_exact_on_a_cut_scaled_sphere() {
     };
     let right = build(&mut kernel, beyond);
     let cut = build(&mut kernel, GeometryOp::Difference { left, right });
-    let Xyz { x, y, z } = xyz_of(kernel.query(&GeometryQuery::Centroid(cut)), "Centroid");
-    let distance = norm([x + 0.030 / 16.0, y, z]);
-    assert!(
-        distance < 1e-8,
-        "centroid ({x}, {y}, {z}) is {distance} m off"
-    );
+    assert_centroid(&kernel, cut, [-0.030 / 16.0, 0.0, 0.0], 1e-8);
 }
 
 /// The half of `left` where `x cos(angle) + y sin(angle) < 0`.
 fn halved(kernel: &mut OcctKernel, left: GeometryHandleId, angle_rad: f64) -> GeometryHandleId {
-    let size = metres(0.200);
-    let cube = GeometryOp::Box {
-        size_x: size,
-        size_y: size,
-        size_z: size,
-    };
-    let target = build(kernel, cube);
+    let target = cuboid(kernel, [0.200; 3]);
     let beside = GeometryOp::Translate {
         target,
         dx: 0.100,
@@ -462,6 +465,42 @@ fn volume_and_area_are_exact_on_halved_freeform_bodies() {
     let measured = real(&kernel, GeometryQuery::Volume(half));
     assert_relative("volume of half a scaled sphere", measured, volume, 1e-6);
     assert_area(&kernel, "half a scaled sphere", half, area);
+}
+
+/// Two boxes, each cut into two bars by a slot. The faces' cones from the vertex
+/// mean, which lies in or near the slot, cancel part of the way through the sum.
+///
+/// Reproduces defect `review:13367:9e33f5d8ac82`.
+#[test]
+fn centroid_and_inertia_are_exact_when_face_contributions_cancel() {
+    let mut kernel = OcctKernel::new();
+
+    // Bars of 6 x 1 x 2 mm at y = -2 and 2 mm.
+    let left = cuboid(&mut kernel, [0.006, 0.005, 0.002]);
+    let right = cuboid(&mut kernel, [0.008, 0.003, 0.004]);
+    let handle = build(&mut kernel, GeometryOp::Difference { left, right });
+    assert_centroid(&kernel, handle, [0.0; 3], 1e-12);
+    for (what, axis, expected) in [
+        ("Ixx", [1.0, 0.0, 0.0], 1.06e-13),
+        ("Iyy", [0.0, 1.0, 0.0], 8.0e-14),
+        ("Izz", [0.0, 0.0, 1.0], 1.7e-13),
+    ] {
+        let moment = real(&kernel, GeometryQuery::MomentOfInertia { handle, axis });
+        assert_relative(what, moment, expected, 1e-9);
+    }
+
+    // Bars of 1 and 3 mm along y, centred at y = -2.5 and 1.5 mm.
+    let left = cuboid(&mut kernel, [0.002, 0.006, 0.003]);
+    let target = cuboid(&mut kernel, [0.004, 0.002, 0.005]);
+    let off_centre = GeometryOp::Translate {
+        target,
+        dx: 0.0,
+        dy: -0.001,
+        dz: 0.0,
+    };
+    let right = build(&mut kernel, off_centre);
+    let uneven = build(&mut kernel, GeometryOp::Difference { left, right });
+    assert_centroid(&kernel, uneven, [0.0, 0.0005, 0.0], 1e-12);
 }
 
 // ---- Bounding box -----------------------------------------------------------
