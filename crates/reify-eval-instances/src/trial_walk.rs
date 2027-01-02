@@ -84,7 +84,6 @@ use std::sync::Arc;
 use reify_core::PathStep;
 use reify_eval_core::{Cx, Failure, Kind, Ref, Step};
 
-use crate::affect::Place as RelationPlace;
 use crate::before_trial::{self, OwnProblem, OwnUnknown};
 use crate::cause::{Cause, Class};
 use crate::cause_follow::{
@@ -102,6 +101,7 @@ use crate::forall_block::{BlockElements, ForallBlockKind};
 use crate::forall_values::{BlockValues, ForallValuesKind};
 use crate::measured::{MeasureTree, Measured};
 use crate::objective_line::{ObjectiveLine, Writer};
+use crate::affect::Place as RelationPlace;
 use crate::part_reach::{self, Affects, DirectBelow, DirectReach, PartReach};
 use crate::presence::PresenceUndetermined;
 use crate::problem::{ChildInstances, ConstraintShape, Problem, ProblemObjective, UnknownAt};
@@ -1019,8 +1019,7 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                     whole
                 }
             };
-            part.direct_below
-                .insert(at.clone(), direct.below(index.relation()));
+            part.direct_below.insert(at.clone(), direct.below(index.relation()));
             reach
         });
         self.entered.push(Entered {
