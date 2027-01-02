@@ -13,8 +13,9 @@
 //! `harness_geometry/direction_pattern_primitive_forms_e2e.rs`.
 
 use crate::common;
+use std::f64::consts::FRAC_PI_2;
 
-/// Each line is the one the retired scalar form printed:
+/// Each value is the one the retired scalar form printed, and is the closed form:
 /// - `half_space(0mm, 0mm, 0mm, 0, 0, 1)` clipped by `box(20mm, 20mm, 20mm)`;
 /// - the `length` of `arc(0mm, 0mm, 0mm, 5mm, 0deg, 90deg, 0, 0, 1)`;
 /// - the `volume` of `linear_pattern(box(2mm, 2mm, 2mm), 1, 0, 0, 3, 5mm)`;
@@ -32,17 +33,14 @@ fn eval_prints_the_values_the_retired_scalar_forms_printed() {
         status.success(),
         "the Direction forms must evaluate cleanly\nstdout: {stdout}\nstderr: {stderr}"
     );
-    for expected in [
-        "HalfSpaceClip.v = 0.000004 m^3",
-        "QuarterArc.len = 0.007853981633974483 m",
-        "LinearRow.v = 0.000000023999999999999993 m^3",
-        "LinearGrid.v = 0.00000003199999999999999 m^3",
-        "CircularRing.v = 0.00000003199999999999999 m^3",
+    for (cell, value, unit) in [
+        ("HalfSpaceClip.v", 4e-6, "m^3"),
+        ("QuarterArc.len", FRAC_PI_2 * 5e-3, "m"),
+        ("LinearRow.v", 2.4e-8, "m^3"),
+        ("LinearGrid.v", 3.2e-8, "m^3"),
+        ("CircularRing.v", 3.2e-8, "m^3"),
     ] {
-        assert!(
-            stdout.lines().any(|line| line == expected),
-            "stdout must carry the exact line {expected:?}\nstdout: {stdout}\nstderr: {stderr}"
-        );
+        common::assert_prints_number(&stdout, cell, value, unit);
     }
 }
 

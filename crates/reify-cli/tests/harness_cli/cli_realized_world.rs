@@ -177,7 +177,7 @@ fn eval_of_a_datum_projected_in_a_user_fn_let_displays_an_axis() {
 fn eval_of_a_let_derived_from_a_geometry_query_builds_the_extrude() {
     let stdout = eval_builds("tests/prd-gate/fixtures/realized_world_derived_let.ri");
 
-    assert_eq!(displayed(&stdout, "P.h"), Some("P.h = 0.005 m"));
+    common::assert_prints_number(&stdout, "P.h", 0.005, "m");
 }
 
 /// B7, the floor: `let e = single(shared_edges(top, side))` then

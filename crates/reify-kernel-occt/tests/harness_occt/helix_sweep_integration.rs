@@ -154,10 +154,10 @@ fn helix_wire_sweeps_to_positive_volume_solid() {
 ///   tight, but positive).
 ///
 /// So the only error left is OCCT's BSpline approximation of the swept surface.
-/// `L` is accordingly measured by OCCT ITSELF via `GeometryQuery::EdgeLength`
-/// (which sums over every edge of a shape, so it returns this multi-edge Wire's total length) rather than taken from the
-/// analytic closed form — that removes analytic-vs-BSpline arc-length error
-/// from the comparison, leaving the same single error class as the 1% planar
+/// `L` is accordingly measured on the built wire via `GeometryQuery::EdgeLength`
+/// (which sums over every edge of a shape, so it returns this multi-edge Wire's
+/// total length) rather than taken from the analytic closed form — that removes
+/// analytic-vs-BSpline arc-length error from the comparison, leaving the same single error class as the 1% planar
 /// bound in `kernel_pipe_xy_arc_quarter_torus_volume`. 2% carries margin over
 /// that precedent for a non-planar 9-turn spine, and is both tighter and better
 /// founded than the 5% Pappus bound the Sweep test above must use.
