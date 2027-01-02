@@ -599,20 +599,6 @@ pub(crate) fn unknown_sources(definition: &Definition, own: &SourceOrder) -> Sou
         .collect()
 }
 
-/// The named sources of `definition`: its named unknowns and parameters, in
-/// walk order, which its braces read bare.
-pub(crate) fn named_sources(definition: &Definition) -> SourceOrder {
-    let mut sources = SourceOrder::new();
-    walk(&definition.members, &mut Vec::new(), &mut |member, _| {
-        if let Some(name) = &member.name
-            && (member.parameter || member.unknown)
-        {
-            sources.insert(Source::Member(name.clone()));
-        }
-    });
-    sources
-}
-
 /// Those of `verdicts` that `source` can affect, in their order.
 pub(crate) fn verdicts_holding(verdicts: &[VerdictSources], source: &Source) -> Vec<VerdictAt> {
     verdicts
