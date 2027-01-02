@@ -4,11 +4,13 @@
 
 use std::collections::BTreeMap;
 
-use reify_core::{PathElement, PathName, PathStep};
+use reify_core::{PathElement, PathKey, PathName, PathStep};
+use reify_eval_core::Step;
 
-use super::{Affects, DirectReach, PartReach, reach_at};
+use super::{Affects, DirectReach, PartReach, held, reach_at};
 use crate::affect::{
-    Affectors, Input, ObjectiveRelation, Place, PlaceRelation, ProblemRelation, TermRelation,
+    Affectors, Input, ObjectiveRelation, Place, PlaceRelation, ProblemRelation, Reach,
+    TermRelation, UnknownAffects,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::relation_index::RelationIndex;
@@ -142,6 +144,90 @@ fn a_count_reaches_every_element_whole() {
         reach_at(&PartReach::Whole, &[], &[PathStep::Member(name("b"))]),
         Some(PartReach::Whole)
     );
+}
+
+/// The steps of the verdict of `block` on the entry `key`.
+fn on(block: &Step, key: &str) -> Vec<Step> {
+    let entry = step_map::element(&PathElement::Key(PathKey::new(key)));
+    vec![block.clone(), entry]
+}
+
+/// A relation in which the unknown `u` reaches the verdict of `block`, over a
+/// keyed collection, on the entry "a", and nothing reaches the one on "b".
+fn reaching_one_entry(block: &Step) -> ProblemRelation {
+    let place = |steps: Vec<Step>, by: &[&str]| PlaceRelation {
+        place: Place::Constraint(ConstraintName::below_owner(steps)),
+        affected_by: Affectors {
+            unknowns: by.iter().map(|text| unknown(text)).collect(),
+            inputs: Vec::new(),
+        },
+    };
+    ProblemRelation {
+        unknowns: vec![UnknownAffects {
+            unknown: unknown("u"),
+            reach: Reach {
+                constraints: vec![ConstraintName::below_owner(on(block, "a"))],
+                below: Vec::new(),
+            },
+            directly: Vec::new(),
+        }],
+        places: vec![
+            place(vec![block.clone()], &[]),
+            place(on(block, "a"), &["u"]),
+            place(on(block, "b"), &[]),
+        ],
+        ..ProblemRelation::default()
+    }
+}
+
+/// A block's verdict on one entry counts for the unknown that reaches that
+/// entry, and its verdict on another does not; something of the block counts,
+/// so a reader that goes by constraint takes the block. Reached whole, every
+/// verdict of it counts. A block listed by its own name counts at every
+/// element.
+#[test]
+fn one_entry_s_verdict_counts_without_the_others() {
+    for block in [step_map::constraint(0), step_map::braces_constraint(0)] {
+        let relation = reaching_one_entry(&block);
+        let [whole, on_a, on_b] = [vec![block.clone()], on(&block, "a"), on(&block, "b")]
+            .map(ConstraintName::below_owner);
+        let part = PartReach::of_part(&[unknown("u")]);
+        assert_eq!(part.counting(&relation), [on_a.clone()]);
+        let counted = part.counted(&relation);
+        assert!(counted.any_of(&whole), "something of {block:?} counts");
+        assert!(counted.verdict(&on_a) && !counted.verdict(&on_b));
+        assert!(!counted.any_of(&constraint(1)));
+        let counted = PartReach::Whole.counted(&relation);
+        assert!(counted.any_of(&whole) && counted.verdict(&on_a) && counted.verdict(&on_b));
+
+        let mut listed_whole = relation;
+        listed_whole.unknowns[0].reach.constraints = vec![whole.clone()];
+        let counted = part.counted(&listed_whole);
+        assert!(counted.any_of(&whole) && counted.verdict(&on_a) && counted.verdict(&on_b));
+    }
+}
+
+/// A gap that starts at a block's verdict on an entry is at that entry's
+/// place, which the part may not affect where it affects another's; one at a
+/// list's element or a set's member is at the block's, which names them all.
+#[test]
+fn a_place_at_a_block_s_entry_is_the_entry_s_and_at_any_other_element_the_block_s() {
+    for block in [step_map::constraint(0), step_map::braces_constraint(0)] {
+        let relation = reaching_one_entry(&block);
+        let part = PartReach::of_part(&[unknown("u")]);
+        for (key, affects) in [("a", Affects::Yes), ("b", Affects::No)] {
+            let (holder, place) = held(&on(&block, key)).expect("a verdict is held");
+            assert!(holder.is_empty(), "{holder:?}");
+            assert_eq!(
+                place,
+                Place::Constraint(ConstraintName::below_owner(on(&block, key)))
+            );
+            assert_eq!(part.affects(&relation, &place), affects, "{key}");
+        }
+        let second = step_map::element(&PathElement::Index(1));
+        let of_block = Place::Constraint(ConstraintName::below_owner(vec![block.clone()]));
+        assert_eq!(held(&[block.clone(), second]), Some((Vec::new(), of_block)));
+    }
 }
 
 /// A place the relation does not list answers `Unlisted`, never "no":

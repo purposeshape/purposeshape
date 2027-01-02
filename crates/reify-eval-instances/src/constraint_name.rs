@@ -209,3 +209,30 @@ pub struct TermCause(pub(crate) Cause);
 pub(crate) fn typed(steps: &[Step]) -> Vec<PathStep> {
     steps.iter().flat_map(step_map::typed).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{PathElement, PathKey, PathName};
+    use reify_eval_core::Step;
+
+    use super::ConstraintName;
+    use crate::step_map;
+
+    /// The constraint a verdict is of: a constraint's one verdict names it,
+    /// and a block's verdict on an entry names the block, whether the
+    /// constraint is an instance's own or in its braces, and at any depth.
+    #[test]
+    fn a_verdict_is_of_its_constraint_or_of_the_block_it_is_an_element_s_of() {
+        let named = |steps: &[Step]| ConstraintName::below_owner(steps.to_vec());
+        let on_a = step_map::element(&PathElement::Key(PathKey::new("a")));
+        let sub = step_map::member(&PathName::new("xs").expect("an identifier"));
+        for constraint in [step_map::constraint(1), step_map::braces_constraint(1)] {
+            for instance in [vec![], vec![sub.clone()], vec![sub.clone(), on_a.clone()]] {
+                let block = [instance, vec![constraint.clone()]].concat();
+                assert_eq!(*named(&block).constraint(), named(&block));
+                let verdict = named(&[block.clone(), vec![on_a.clone()]].concat());
+                assert_eq!(*verdict.constraint(), named(&block), "{verdict:?}");
+            }
+        }
+    }
+}
