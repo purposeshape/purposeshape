@@ -1049,13 +1049,13 @@ Point3 query_centroid(const OcctShape& shape);
 /// origin).
 Point3 query_face_centroid(const OcctShape& shape);
 
-/// Tight axis-aligned box (`BRepBndLib::AddOptimal` without triangulation or
-/// shape tolerance): exact on analytic faces, a ≈1e-7 m residual on torus and
-/// B-spline faces, and independent of tessellation history. The user-visible
-/// `GeometryQuery::BoundingBox`. A shape with a face that has no surface (a
-/// triangulation-only face, as OCCT's STEP reader builds from AP242 tessellated
-/// geometry), or one `AddOptimal` leaves void, gets `query_bbox_conservative`'s
-/// box instead, read from the triangulation.
+/// Tight axis-aligned box, the user-visible `GeometryQuery::BoundingBox`. It
+/// contains the body to 1e-9 m and each side touches it, on every surface type
+/// and whatever the tessellation history; next to an edge whose curve leaves its
+/// faces, it contains the body to 1e-7 m. A shape that is not finitely trimmed
+/// (a half-space) gets `BRepBndLib::AddOptimal`'s box, or
+/// `query_bbox_conservative`'s, read from the triangulation, when a face has no
+/// surface (as OCCT's STEP reader builds from AP242 tessellated geometry).
 BBox query_bbox(const OcctShape& shape);
 
 /// Axis-aligned box guaranteed to enclose `shape`, enlarged by every

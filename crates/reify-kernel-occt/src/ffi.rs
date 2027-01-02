@@ -1342,11 +1342,10 @@ pub mod ffi {
         /// `BRepKind::Face`, since `query_centroid` (volume-based) returns
         /// the origin for isolated faces with zero enclosed volume.
         fn query_face_centroid(shape: &OcctShape) -> Result<Point3>;
-        /// Tight box (`BRepBndLib::AddOptimal`, no triangulation, no shape
-        /// tolerance): exact on analytic faces, a ≈1e-7 m residual on torus and
-        /// B-spline faces, independent of tessellation history. A shape with a
-        /// surfaceless (triangulation-only) face gets the
-        /// `query_bbox_conservative` box instead.
+        /// Tight box: contains the body and touches it on each side, on every
+        /// surface type and whatever the tessellation history. The bounds and the
+        /// shapes that get another box are on the C++ declaration in
+        /// `occt_wrapper.h`.
         fn query_bbox(shape: &OcctShape) -> Result<BBox>;
         /// Tolerance-enlarged enclosing box (`BRepBndLib::Add`): the
         /// topology selectors' `GeometryQuery::ConservativeBoundingBox`.

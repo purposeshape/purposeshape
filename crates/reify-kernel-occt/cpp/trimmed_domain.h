@@ -24,4 +24,9 @@ std::vector<double> smooth_breaks(const Adaptor2d_Curve2d& curve);
 std::vector<double> smooth_u_breaks(const Adaptor3d_Surface& surface);
 std::vector<double> smooth_v_breaks(const Adaptor3d_Surface& surface);
 
+/// The parameters strictly inside the domain at which the surface is continuous
+/// but has no continuous derivative.
+std::vector<double> u_creases(const Adaptor3d_Surface& surface);
+std::vector<double> v_creases(const Adaptor3d_Surface& surface);
+
 } // namespace occt

@@ -1,6 +1,7 @@
 // Answers read-only geometric questions about existing shapes.
 #include "occt_wrapper_internal.h"
 #include "converged_gprops.h"
+#include "tight_bounds.h"
 
 // stdlib
 #include <algorithm>
@@ -895,30 +896,9 @@ static BBox bbox_corners(const Bnd_Box& box) {
     return BBox{xmin, ymin, zmin, xmax, ymax, zmax};
 }
 
-// `AddOptimal` without triangulation skips a face that has no `Geom_Surface`,
-// which would leave such a face out of the box.
-static bool every_face_has_a_surface(const TopoDS_Shape& s) {
-    for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
-        TopLoc_Location loc;
-        if (BRep_Tool::Surface(TopoDS::Face(ex.Current()), loc).IsNull()) {
-            return false;
-        }
-    }
-    return true;
-}
-
 BBox query_bbox(const OcctShape& shape) {
     return wrap_occt_call("query_bbox", [&]() {
-        const TopoDS_Shape& s = live_topology(shape);
-        Bnd_Box box;
-        if (every_face_has_a_surface(s)) {
-            BRepBndLib::AddOptimal(s, box, /*useTriangulation=*/Standard_False,
-                                   /*useShapeTolerance=*/Standard_False);
-        }
-        if (box.IsVoid()) {
-            BRepBndLib::Add(s, box);
-        }
-        return bbox_corners(box);
+        return bbox_corners(tight_box(live_topology(shape)));
     });
 }
 

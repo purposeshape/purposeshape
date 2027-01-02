@@ -56,6 +56,22 @@ std::vector<double> curve_breaks(const Curve& curve) {
     return to_vector(breaks);
 }
 
+std::vector<double> u_intervals(const Adaptor3d_Surface& surface, GeomAbs_Shape continuity) {
+    NCollection_Array1<double> breaks(1, surface.NbUIntervals(continuity) + 1);
+    surface.UIntervals(breaks, continuity);
+    return to_vector(breaks);
+}
+
+std::vector<double> v_intervals(const Adaptor3d_Surface& surface, GeomAbs_Shape continuity) {
+    NCollection_Array1<double> breaks(1, surface.NbVIntervals(continuity) + 1);
+    surface.VIntervals(breaks, continuity);
+    return to_vector(breaks);
+}
+
+std::vector<double> without_ends(const std::vector<double>& breaks) {
+    return std::vector<double>(breaks.begin() + 1, breaks.end() - 1);
+}
+
 } // namespace
 
 bool is_finitely_trimmed(const TopoDS_Shape& shape) {
@@ -81,15 +97,19 @@ std::vector<double> smooth_breaks(const Adaptor2d_Curve2d& curve) {
 }
 
 std::vector<double> smooth_u_breaks(const Adaptor3d_Surface& surface) {
-    NCollection_Array1<double> breaks(1, surface.NbUIntervals(GeomAbs_CN) + 1);
-    surface.UIntervals(breaks, GeomAbs_CN);
-    return to_vector(breaks);
+    return u_intervals(surface, GeomAbs_CN);
 }
 
 std::vector<double> smooth_v_breaks(const Adaptor3d_Surface& surface) {
-    NCollection_Array1<double> breaks(1, surface.NbVIntervals(GeomAbs_CN) + 1);
-    surface.VIntervals(breaks, GeomAbs_CN);
-    return to_vector(breaks);
+    return v_intervals(surface, GeomAbs_CN);
+}
+
+std::vector<double> u_creases(const Adaptor3d_Surface& surface) {
+    return without_ends(u_intervals(surface, GeomAbs_C1));
+}
+
+std::vector<double> v_creases(const Adaptor3d_Surface& surface) {
+    return without_ends(v_intervals(surface, GeomAbs_C1));
 }
 
 } // namespace occt

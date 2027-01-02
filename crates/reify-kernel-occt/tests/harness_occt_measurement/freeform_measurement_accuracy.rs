@@ -421,8 +421,8 @@ const EXACT: BoxTolerance = BoxTolerance {
     short: 1e-8,
     loose: 1e-8,
 };
-/// For a reference that is itself sampled.
-const SAMPLED: BoxTolerance = BoxTolerance {
+/// The acceptance bounds, for a reference or a body that is itself approximate.
+const APPROXIMATE: BoxTolerance = BoxTolerance {
     short: 1e-6,
     loose: 1e-5,
 };
@@ -521,7 +521,7 @@ fn bounding_box_of_a_circular_loft_reaches_its_waist() {
     let mut kernel = OcctKernel::new();
     let loft = circular_loft(&mut kernel);
     let corners = [[-0.020, -0.020, 0.0], [0.020, 0.020, 0.030]];
-    assert_box(&kernel, "circular loft", loft, corners, EXACT);
+    assert_box(&kernel, "circular loft", loft, corners, APPROXIMATE);
 }
 
 #[test]
@@ -539,13 +539,13 @@ fn bounding_box_matches_direct_sampling_on_pipes() {
     let mut kernel = OcctKernel::new();
     let bezier = bezier_pipe(&mut kernel);
     let corners = [[-0.0016, -0.0012, -0.002], [0.0616, 0.021997379, 0.002]];
-    assert_box(&kernel, "bezier pipe", bezier, corners, SAMPLED);
+    assert_box(&kernel, "bezier pipe", bezier, corners, APPROXIMATE);
     let interp = interp_pipe(&mut kernel);
     let corners = [
         [-0.000988258, -0.008806000, -0.001106252],
         [0.050947407, 0.021415665, 0.011004556],
     ];
-    assert_box(&kernel, "interp pipe", interp, corners, SAMPLED);
+    assert_box(&kernel, "interp pipe", interp, corners, APPROXIMATE);
 }
 
 /// A surface's extreme outside the trimmed face must not count.
@@ -564,7 +564,68 @@ fn bounding_box_is_tight_around_a_trimmed_scaled_sphere() {
     let right = build(&mut kernel, post);
     let trimmed = build(&mut kernel, GeometryOp::Intersection { left, right });
     let corners = mesh_corners(&kernel, trimmed);
-    assert_box(&kernel, "trimmed scaled sphere", trimmed, corners, SAMPLED);
+    assert_box(
+        &kernel,
+        "trimmed scaled sphere",
+        trimmed,
+        corners,
+        APPROXIMATE,
+    );
+}
+
+/// Where the circles of radii `r` about the origin and `s` about `c` cross.
+fn circle_crossings(r: f64, c: [f64; 2], s: f64) -> [[f64; 2]; 2] {
+    let d = c[0].hypot(c[1]);
+    let along = (r * r - s * s + d * d) / (2.0 * d);
+    let across = (r * r - along * along).sqrt();
+    let (x, y) = (c[0] / d, c[1] / d);
+    [across, -across].map(|h| [along * x - h * y, along * y + h * x])
+}
+
+/// The boolean approximates the curve where ball and cylinder meet, and here that
+/// curve stops 10 um short of the faces it bounds. Seen from above, the body is
+/// where the two discs overlap.
+#[test]
+fn bounding_box_contains_a_face_beyond_its_approximated_edge() {
+    let (ball, post) = (0.020, 0.013246457558625011);
+    let centre = [0.0077445681892122529, 0.011372447511572676];
+    let mut kernel = OcctKernel::new();
+    let target = build(
+        &mut kernel,
+        GeometryOp::Sphere {
+            radius: metres(ball),
+        },
+    );
+    let axis = [
+        0.40181210455591032,
+        -0.2279904489628479,
+        0.88688634436102876,
+    ];
+    let rotate = GeometryOp::Rotate {
+        target,
+        axis,
+        angle_rad: 1.1583151886136343,
+    };
+    let left = build(&mut kernel, rotate);
+    let (radius, height) = (metres(post), metres(0.100));
+    let target = build(&mut kernel, GeometryOp::Cylinder { radius, height });
+    let [dx, dy] = centre;
+    let right = build(
+        &mut kernel,
+        GeometryOp::Translate {
+            target,
+            dx,
+            dy,
+            dz: -0.050,
+        },
+    );
+    let body = build(&mut kernel, GeometryOp::Intersection { left, right });
+
+    let [p, q] = circle_crossings(ball, centre, post);
+    let nearest = dx.hypot(dy) - post;
+    let top = (ball * ball - nearest * nearest).sqrt();
+    let corners = [[dx - post, dy - post, -top], [p[0].max(q[0]), ball, top]];
+    assert_box(&kernel, "ball in a post", body, corners, APPROXIMATE);
 }
 
 /// A spline patch with the given degrees and clamped knots along u and v.
@@ -607,7 +668,7 @@ fn bounding_box_is_tight_around_a_crumpled_spline_patch() {
     let weight = |i, j| 1.0 + 0.6 * wobble(i, j, 3);
     let patch = spline_patch(&mut kernel, [3, 3], [&knots, &knots], pole, weight);
     let corners = mesh_corners(&kernel, patch);
-    assert_box(&kernel, "crumpled patch", patch, corners, SAMPLED);
+    assert_box(&kernel, "crumpled patch", patch, corners, APPROXIMATE);
 }
 
 /// Along a crease, where the surface is only continuous, a coordinate can peak

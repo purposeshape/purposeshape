@@ -58,6 +58,8 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/trimmed_domain.cpp");
     println!("cargo:rerun-if-changed=cpp/converged_gprops.h");
     println!("cargo:rerun-if-changed=cpp/converged_gprops.cpp");
+    println!("cargo:rerun-if-changed=cpp/tight_bounds.h");
+    println!("cargo:rerun-if-changed=cpp/tight_bounds.cpp");
     println!("cargo:rerun-if-changed=cpp/occt_common.h");
     println!("cargo:rerun-if-changed=cpp/occt_wrapper_internal.h");
     println!("cargo:rerun-if-changed=cpp/step_io.cpp");
@@ -111,6 +113,7 @@ fn main() {
         .file("cpp/shape_queries.cpp")
         .file("cpp/trimmed_domain.cpp")
         .file("cpp/converged_gprops.cpp")
+        .file("cpp/tight_bounds.cpp")
         .file("cpp/step_io.cpp")
         .file("cpp/boolean_safe_frame.cpp")
         .file("cpp/boolean_progress_indicator.cpp")
@@ -135,11 +138,11 @@ fn main() {
         //
         // This pins contraction off for every TU of this build, but that's
         // currently cheap: the heavy numeric work lives in the linked OCCT
-        // libraries, which this flag doesn't touch, and converged_gprops.cpp
-        // spends most of its time in their curve and surface evaluators. If
-        // FMA loss in a TU ever matters, prefer narrowing the pin to just
-        // that block with `#pragma STDC FP_CONTRACT OFF` instead of relying
-        // on this build-wide flag.
+        // libraries, which this flag doesn't touch, and converged_gprops.cpp and
+        // tight_bounds.cpp spend much of their time in its curve and surface
+        // evaluators. If FMA loss in a TU ever matters, prefer narrowing the
+        // pin to just that block with `#pragma STDC FP_CONTRACT OFF` instead
+        // of relying on this build-wide flag.
         .flag("-ffp-contract=off");
 
     if test_fixtures {
