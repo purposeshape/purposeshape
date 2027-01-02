@@ -119,7 +119,7 @@ echo "--- (d): timeout --kill-after=60 wraps the invocation in the lint plan ---
 # Exact-shape pattern: it cannot span &&-separated clauses because every segment
 # between 'timeout --kill-after=60' and the script name is a short anchored class
 # with no greedy '.*'.
-TIMEOUT_PATTERN='timeout --kill-after=60 [0-9]+m bash scripts/check-compute-trampoline-registration\.sh'
+TIMEOUT_PATTERN='timeout --kill-after=60 [0-9]+m bash scripts/run-test-unit\.sh --class infra --unit scripts/check-compute-trampoline-registration\.sh --attempt 1 --limit [0-9]+ -- bash scripts/check-compute-trampoline-registration\.sh'
 assert "lint plan wraps check-compute-trampoline-registration.sh with 'timeout --kill-after=60'" \
     bash -c "printf '%s\n' \"\$LINT_PLAN_SEGS\" | grep -qE '$TIMEOUT_PATTERN'"
 
@@ -128,7 +128,7 @@ assert "lint plan wraps check-compute-trampoline-registration.sh with 'timeout -
 # at all. A greedy '.*' regex would silently pass the first; a bare
 # grep -q '<script name>' would silently pass the second.
 assert "TIMEOUT_PATTERN rejects: timeout on a different clause than the script" \
-    bash -c "! echo 'lint_command: timeout --kill-after=60 30m cargo clippy && bash scripts/check-compute-trampoline-registration.sh' | grep -qE '$TIMEOUT_PATTERN'"
+    bash -c "! echo 'lint_command: timeout --kill-after=60 30m cargo clippy && bash scripts/run-test-unit.sh --class infra --unit scripts/check-compute-trampoline-registration.sh --attempt 1 --limit 300 -- bash scripts/check-compute-trampoline-registration.sh' | grep -qE '$TIMEOUT_PATTERN'"
 assert "TIMEOUT_PATTERN rejects: a path-only reference carrying no timeout" \
     bash -c "! echo 'lint_command: cat scripts/check-compute-trampoline-registration.sh' | grep -qE '$TIMEOUT_PATTERN'"
 

@@ -97,6 +97,8 @@ ADMISSION_OFF = {"REIFY_PSI_GATE_DISABLE": "1", "REIFY_COMPILE_GATE_DISABLE": "1
 STUB_PROGRAMS = ("cargo", "npm", "npx", "sccache")
 NODE_RUNNER = "scripts/gui-vitest-run.sh"
 FRESHNESS_SCRIPT = "scripts/tree-sitter-freshness.sh"
+# Run for real, never stubbed: all it does is start the infra script after its `--`, which is a stub itself.
+UNIT_RUNNER = "scripts/run-test-unit.sh"
 PLANNING_INPUTS = frozenset(
     {
         "scripts/verify.sh",
@@ -795,13 +797,15 @@ def _planning_input(path: str) -> bool:
 
 
 def overlay_paths(records: list[dict]) -> dict[str, str]:
-    """Every repo script an executed step runs, and NODE_RUNNER, less the planning inputs, by launcher."""
+    """Every repo script an executed step runs, and NODE_RUNNER, less UNIT_RUNNER and the planning inputs, by
+    launcher."""
     named = {
         path: launcher
         for step in executed_steps(records)
         for path, launcher in _script_paths(step["command"])
     }
     named.setdefault(NODE_RUNNER, "exec")
+    named.pop(UNIT_RUNNER, None)
     return {path: launcher for path, launcher in named.items() if not _planning_input(path)}
 
 
