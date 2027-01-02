@@ -36,6 +36,7 @@ use crate::constraint_name::{ConstraintName, GuardName, Located, PlaceName, Unkn
 use crate::core_seam::{self, Answered, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
+use crate::part_reach::CountedVerdicts;
 use crate::problem::{GuardAt, GuardedLink, PlacementAuto, Problem, ProblemUnknown, UnknownSort};
 use crate::relation_index::RelationIndex;
 use crate::relation_steps::{holds as listed_in, step};
@@ -62,7 +63,7 @@ pub struct ReadFailed {
     at: Ref,
     /// What failed, as the solve's own failure names it; none for a problem.
     named: Option<BlockedAt>,
-    /// The constraints of the braces that read what failed of their writer
+    /// The verdicts of the braces that read what failed of their writer
     /// ([`OwnProblem::lines_reading`]); none for every other read.
     constraints: Vec<ConstraintName>,
 }
@@ -168,9 +169,9 @@ impl OwnProblem {
     ///   cannot tell, it counts (specification 1, "Counts").
     ///
     /// What the first and the last say of a constraint is
-    /// [`GroupLines::give`], which [`OwnProblem::lines_reading`] asks too. The
-    /// reasons, with the programs that need each rule, are in PRD 5.3: "As
-    /// built (#13156)", and leaf ψ₄'s for a value handed on by path.
+    /// [`GroupLines::give`]. The reasons, with the programs that need each
+    /// rule, are in PRD 5.3: "As built (#13156)", "As built (#13237)", and
+    /// leaf ψ₄'s for a value handed on by path.
     pub(crate) fn inputs_given_to(&self, unknowns: &[UnknownName]) -> Vec<Input> {
         let relation = &self.0.relation;
         let index = RelationIndex::of(relation);
@@ -185,10 +186,10 @@ impl OwnProblem {
                 }
                 Input::Writer(_) => true,
             };
-            let mut constraints = given.reach.constraints.iter().inspect(|_| step());
+            let mut verdicts = given.reach.constraints.iter().inspect(|_| step());
             let mut below = given.reach.below.iter().inspect(|_| step());
             sharing_a_term.contains(&given.input)
-                || constraints.any(|constraint| lines.give(&given.input, constraint))
+                || verdicts.any(|verdict| lines.give(&given.input, verdict))
                 || below.any(|below| group.shares(below, &index) && read_there(below))
         };
         relation
@@ -199,13 +200,13 @@ impl OwnProblem {
             .collect()
     }
 
-    /// The constraints for which the group of `unknowns` is given `input`,
-    /// what the braces read of their writer, in the relation's order: those
-    /// it reaches that give the group it ([`GroupLines::give`]), as
-    /// [`OwnProblem::inputs_given_to`] asks. So a line that counts only for
-    /// another group is not one, nor is an objective. None for any other
-    /// input, whose failed cell is the instance's own and named alone
-    /// (PRD 5.8).
+    /// The verdicts for which the group of `unknowns` is given `input`, what
+    /// the braces read of their writer, in the relation's order: of those it
+    /// reaches whose constraint gives the group it ([`GroupLines::give`]),
+    /// each that is the group's to name ([`GroupLines::name`]). So a verdict
+    /// that counts only for another group is not one, nor is an objective.
+    /// None for any other input, whose failed cell is the instance's own and
+    /// named alone (PRD 5.8).
     fn lines_reading(&self, input: &Input, unknowns: &[UnknownName]) -> Vec<ConstraintName> {
         let reach = match input {
             Input::Writer(_) => self.0.relation.of_input(input),
@@ -219,7 +220,8 @@ impl OwnProblem {
         reach
             .constraints
             .iter()
-            .filter(|constraint| lines.give(input, constraint))
+            .inspect(|_| step())
+            .filter(|verdict| lines.give(input, verdict) && lines.name(verdict))
             .cloned()
             .collect()
     }
@@ -260,15 +262,15 @@ impl OwnProblem {
 
     /// The constraint links of the group of `unknowns` read before its
     /// first trial (specification 1, "Link"): each of the problem's own
-    /// constraints listed under guards that counts for an unknown of the
-    /// group and whose guards no unknown of the group can affect, as far as
-    /// the second output records. A link whose guards an unknown of the
-    /// group can affect, or whose guards' sources are not recorded, ties,
-    /// and is not read. An objective listed under guards is not among
+    /// constraints listed under guards, a verdict of which counts for an
+    /// unknown of the group, and whose guards no unknown of the group can
+    /// affect, as far as the second output records. A link whose guards an
+    /// unknown of the group can affect, or whose guards' sources are not
+    /// recorded, ties, and is not read. An objective listed under guards is not among
     /// them: `group_links` reads its guards, for the terms it ties.
     pub(crate) fn links_read_before_trial(&self, unknowns: &[UnknownName]) -> Vec<LinkRead> {
         let in_group: HashSet<&UnknownName> = unknowns.iter().collect();
-        let counting = counted(self.reaches_of(&in_group));
+        let counted = counted_by(self.reaches_of(&in_group));
         self.0
             .links
             .iter()
@@ -285,7 +287,7 @@ impl OwnProblem {
                 constraint: ConstraintName::below_owner(vec![at.clone()]),
                 guards: link.guards.clone(),
             })
-            .filter(|link| counting.contains(&link.constraint))
+            .filter(|link| counted.any_of(&link.constraint))
             .collect()
     }
 
@@ -300,41 +302,55 @@ impl OwnProblem {
     }
 }
 
-/// The constraints by which a group of unknowns is given what they read.
+/// The verdicts by which a group of unknowns is given what they read.
 struct GroupLines<'p> {
     relation: &'p ProblemRelation,
     /// Those that count for an unknown of the group.
-    counting: HashSet<&'p ConstraintName>,
+    for_group: CountedVerdicts<'p>,
     /// Those that count for an unknown of the problem, found where one is
     /// first asked for: only for what is read of the writer.
-    counting_for_one: OnceCell<HashSet<&'p ConstraintName>>,
+    for_one: OnceCell<CountedVerdicts<'p>>,
 }
 
 impl<'p> GroupLines<'p> {
     fn of(problem: &'p OwnProblem, group: &'p HashSet<&UnknownName>) -> Self {
         GroupLines {
             relation: &problem.0.relation,
-            counting: counted(problem.reaches_of(group)),
-            counting_for_one: OnceCell::new(),
+            for_group: counted_by(problem.reaches_of(group)),
+            for_one: OnceCell::new(),
         }
     }
 
-    /// Whether `constraint`, which `input` reaches, gives the group `input`:
+    /// Whether `verdict`, which `input` reaches, gives the group `input`:
     /// where it counts for an unknown of the group and, for what the braces
-    /// read of their writer, also where it counts for no unknown of the
-    /// problem. The one home of the rule, for what a group is given and for
-    /// what a solve blocked by it names.
-    fn give(&self, input: &Input, constraint: &ConstraintName) -> bool {
-        self.counting.contains(constraint)
-            || match input {
-                Input::Writer(_) => !self.counting_for_one().contains(constraint),
-                Input::Parameter(_) | Input::Handed(_) => false,
+    /// read of their writer, where any verdict of its constraint does, or
+    /// where none of them counts for any unknown of the problem. A block's
+    /// reads of the writer are taken together because the problem cannot tell
+    /// whether an unknown reaches one of them through the writer's own cells
+    /// (PRD 5.3, "As built (#13237)"). The one home of what a group is given
+    /// for a constraint.
+    fn give(&self, input: &Input, verdict: &ConstraintName) -> bool {
+        match input {
+            Input::Parameter(_) | Input::Handed(_) => self.for_group.verdict(verdict),
+            Input::Writer(_) => {
+                let constraint = verdict.constraint();
+                self.for_group.any_of(&constraint) || !self.for_one().any_of(&constraint)
             }
+        }
     }
 
-    fn counting_for_one(&self) -> &HashSet<&'p ConstraintName> {
-        self.counting_for_one
-            .get_or_init(|| counted(self.relation.unknowns.iter().map(|listed| &listed.reach)))
+    /// Whether a solve of the group names `verdict`, where something that
+    /// [`GroupLines::give`] gives it blocks it: where the verdict itself
+    /// counts for an unknown of the group, or for no unknown of the problem.
+    /// This decides no read, so it goes by the verdict where `give` goes by
+    /// the constraint.
+    fn name(&self, verdict: &ConstraintName) -> bool {
+        self.for_group.verdict(verdict) || !self.for_one().verdict(verdict)
+    }
+
+    fn for_one(&self) -> &CountedVerdicts<'p> {
+        self.for_one
+            .get_or_init(|| counted_by(self.relation.unknowns.iter().map(|listed| &listed.reach)))
     }
 }
 
@@ -383,12 +399,10 @@ impl<'p> GroupBelow<'p> {
     }
 }
 
-/// The constraints `reaches` names: those that count for one of them.
-fn counted<'r>(reaches: impl Iterator<Item = &'r Reach>) -> HashSet<&'r ConstraintName> {
-    reaches
-        .flat_map(|reach| &reach.constraints)
-        .inspect(|_| step())
-        .collect()
+/// The verdicts `reaches` names: those that count for one of them.
+fn counted_by<'r>(reaches: impl Iterator<Item = &'r Reach>) -> CountedVerdicts<'r> {
+    let listed = reaches.flat_map(|reach| &reach.constraints);
+    CountedVerdicts::of(listed.inspect(|_| step()))
 }
 
 /// A link of a group read before its first trial: a constraint of the

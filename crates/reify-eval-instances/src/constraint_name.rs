@@ -16,6 +16,8 @@
 //! A module of its own so that the decision, the reasons and the walk under
 //! a trial each name what they read by importing downward.
 
+use std::borrow::Cow;
+
 use reify_core::PathStep;
 use reify_eval_core::{Hash128, Step};
 use reify_ir::Value;
@@ -25,7 +27,9 @@ use crate::content::content_of;
 use crate::step_map;
 
 /// A constraint's verdict below the owner: a constraint, a block's
-/// element, or one of either inside an instance below.
+/// element, or one of either inside an instance below. Of a block whose
+/// elements the source does not name, the block's own name is every one of
+/// its verdicts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ConstraintName {
     steps: Vec<Step>,
@@ -97,6 +101,20 @@ impl ConstraintName {
     /// The verdict at `steps` below the owner.
     pub(crate) fn below_owner(steps: Vec<Step>) -> Self {
         Self { steps }
+    }
+
+    /// The constraint this is a verdict of: itself, or, for a block's
+    /// element, the block. The one home of that rule.
+    pub(crate) fn constraint(&self) -> Cow<'_, Self> {
+        match self.steps.split_last() {
+            Some((element, block))
+                if step_map::element_of(element).is_some()
+                    && block.last().is_some_and(step_map::is_constraint) =>
+            {
+                Cow::Owned(Self::below_owner(block.to_vec()))
+            }
+            _ => Cow::Borrowed(self),
+        }
     }
 
     /// Its steps below the owner, typed.

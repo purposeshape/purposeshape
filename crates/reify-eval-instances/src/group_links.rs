@@ -7,9 +7,9 @@
 //! The links are composed by the relation's one composition for a part
 //! ([`PartReach`]), one unknown of the group at a time, so they agree by
 //! construction with what the walk under a trial reads and judges. At the
-//! owner, an unknown is tied to a link for each constraint that counts for
-//! it ([`PartReach::counting`]), and for each term of the owner's
-//! objectives it uses ([`PartReach::uses`]).
+//! owner, an unknown is tied to a link for each verdict that counts for it,
+//! a constraint's or a block's element's ([`PartReach::counting`]), and for
+//! each term of the owner's objectives it uses ([`PartReach::uses`]).
 //!
 //! An instance one level below that unknowns of the group reach
 //! ([`PartReach::below`]) is EXPANDED into the links inside it where all of
@@ -75,7 +75,8 @@ pub struct GroupLink {
 /// instance holding it, the owner or an expanded instance below it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum LevelKey {
-    /// A constraint of the instance, its own or its braces'.
+    /// A verdict of the instance, of a constraint of its own or of its
+    /// braces'.
     Constraint(ConstraintName),
     /// A term of an objective of the instance, by the objective's position
     /// and its own.
@@ -373,18 +374,18 @@ async fn objective_read(
     before_trial::guards_presence(cx, &guards).await.map(Some)
 }
 
-/// The presence of the link `key`: a constraint of the owner's as
-/// `constraints` read it, a term, the owner's or an expanded instance's,
-/// as its objective's in `objectives`; present where neither lists it.
-/// An expanded instance's constraint and an instance below, one link
-/// whole, are never read for presence, so are present.
+/// The presence of the link `key`: a verdict of the owner's as `constraints`
+/// read the constraint it is of, a term, the owner's or an expanded
+/// instance's, as its objective's in `objectives`; present where neither
+/// lists it. An expanded instance's constraint and an instance below, one
+/// link whole, are never read for presence, so are present.
 fn presence_of(
     key: &Key,
     constraints: &[(ConstraintName, LinkPresence)],
     objectives: &[(ObjectiveAt, LinkPresence)],
 ) -> LinkPresence {
     match key {
-        Key::Owner(LevelKey::Constraint(name)) => found(constraints, name),
+        Key::Owner(LevelKey::Constraint(name)) => found(constraints, &*name.constraint()),
         Key::Owner(LevelKey::Term { objective, .. }) => {
             found(objectives, &(Vec::new(), *objective))
         }

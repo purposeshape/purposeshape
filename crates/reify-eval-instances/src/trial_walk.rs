@@ -34,10 +34,11 @@
 //! what it visits is its one difference: by the relation (PRD 5.3), as
 //! `part_reach` composes it. At the owner and at each instance below that
 //! the part reaches, it reads only the constraints that count for the part
-//! there, and visits only the instances one level below that it reaches,
-//! including an instance a `let` makes that no constraint reads; below an
-//! instance it reaches whole, it visits every instance one level below,
-//! a `let`-made one included, whether or not a source reaches it. It follows
+//! there, and of a forall block only the verdicts that do, and visits only
+//! the instances one level below that it reaches, including an instance a
+//! `let` makes that no constraint reads; below an instance it reaches whole,
+//! it visits every instance one level below, a `let`-made one included,
+//! whether or not a source reaches it. It follows
 //! each undetermined verdict's cause through the trial to where its gap
 //! starts (`cause_follow`) before `stop_at` is shown the verdict, and keeps
 //! what the part reaches at each instance it visits. So whether the part
@@ -83,6 +84,7 @@ use std::sync::Arc;
 use reify_core::PathStep;
 use reify_eval_core::{Cx, Failure, Kind, Ref, Step};
 
+use crate::affect::Place as RelationPlace;
 use crate::before_trial::{self, OwnProblem, OwnUnknown};
 use crate::cause::{Cause, Class};
 use crate::cause_follow::{
@@ -100,7 +102,6 @@ use crate::forall_block::{BlockElements, ForallBlockKind};
 use crate::forall_values::{BlockValues, ForallValuesKind};
 use crate::measured::{MeasureTree, Measured};
 use crate::objective_line::{ObjectiveLine, Writer};
-use crate::affect::Place as RelationPlace;
 use crate::part_reach::{self, Affects, DirectBelow, DirectReach, PartReach};
 use crate::presence::PresenceUndetermined;
 use crate::problem::{ChildInstances, ConstraintShape, Problem, ProblemObjective, UnknownAt};
@@ -1018,7 +1019,8 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                     whole
                 }
             };
-            part.direct_below.insert(at.clone(), direct.below(index.relation()));
+            part.direct_below
+                .insert(at.clone(), direct.below(index.relation()));
             reach
         });
         self.entered.push(Entered {
@@ -1050,21 +1052,23 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
         Ok(())
     }
 
-    /// The constraints of the instance at `at`, whose problem is
-    /// `problem`, those of them that count for the part where it reaches
-    /// the instance as `reach`, all of them for a walk of everything; the
-    /// instances below it, and those its constraints and the cells they
-    /// read made, are left to visit.
+    /// The verdicts of the instance at `at`, whose problem is `problem`,
+    /// those of them that count for the part where it reaches the instance
+    /// as `reach`, all of them for a walk of everything; a block none of
+    /// whose verdicts counts is not read. The instances below it, and those
+    /// its constraints and the cells they read made, are left to visit.
     async fn instance(
         &mut self,
         at: &[Step],
         problem: &Problem,
         reach: Option<&PartReach>,
     ) -> Result<(), Stopped> {
-        let counting = reach.map(|reach| reach.counting(&problem.relation));
+        let counted = reach.map(|reach| reach.counted(&problem.relation));
         for constraint in &problem.constraints {
-            if let Some(counting) = &counting
-                && !counting.contains(&ConstraintName::below_owner(vec![constraint.at.clone()]))
+            let name = ConstraintName::below_owner(vec![constraint.at.clone()]);
+            if counted
+                .as_ref()
+                .is_some_and(|counted| !counted.any_of(&name))
             {
                 continue;
             }
@@ -1095,7 +1099,13 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
                 }
             };
             for verdict in verdicts {
-                self.verdict(at, problem, verdict).await?;
+                let name = ConstraintName::below_owner(verdict[at.len()..].to_vec());
+                if counted
+                    .as_ref()
+                    .is_none_or(|counted| counted.verdict(&name))
+                {
+                    self.verdict(at, problem, verdict).await?;
+                }
             }
         }
         if self.asks.terms
