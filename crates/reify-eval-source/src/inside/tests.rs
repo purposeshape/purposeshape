@@ -27,7 +27,10 @@ const DEFINITIONS: &str = "trait Signal {}\n\
      constraint k <= len   minimize k }\n\
      structure def Takes { param d : Goal   param e : Length = 1mm }\n\
      structure def Gives { param t : Length = 1mm   sub o : Takes { d = Goal(t: self.t) } }\n\
+     structure def LetTwice { param t : Length = 1mm   let l = twice(t)   maximize l }\n\
+     structure def GoalOfHeld { param t : Length = 1mm   maximize Held(t: t).t }\n\
      fn mk(v : Length) -> Goal { Goal(t: v) }\n\
+     fn lenof(v : Length) -> Length { let h = Held(t: v); h.t }\n\
      fn twice(v : Length) -> Length { v * 2 }\n\
      structure def Rec { param n : Int = 0   param t : Length = 1mm   maximize t   \
      where n > 0 { sub r : Rec { n = self.n - 1   t = self.t } } }\n";
@@ -63,8 +66,14 @@ fn entry(key: &str) -> Vec<PathStep> {
     ]
 }
 
+/// The instance the constructor call that is the value of `member` makes.
 fn made(member: &str) -> Vec<PathStep> {
-    let chain = CallChain::new(vec![0]).expect("a chain");
+    made_at(member, &[0])
+}
+
+/// The instance made at `chain` by the calls in the unit of `member`.
+fn made_at(member: &str, chain: &[u64]) -> Vec<PathStep> {
+    let chain = CallChain::new(chain.to_vec()).expect("a chain");
     vec![step(member), PathStep::Made(chain)]
 }
 
@@ -123,6 +132,31 @@ fn an_instance_given_an_argument_that_makes_one_may_hold_a_constraint() {
         &[step("o")],
     );
     assert_eq!(given.objectives_read_directly_by, members(&["a", "b"]));
+}
+
+/// An instance a unit makes beside the one its value is, in an argument of the
+/// call or in a function an argument calls, is inside that one, and so is one a
+/// `let` of a sub's braces makes. A function of lengths makes none, wherever it
+/// is called, and no summary counts one an objective's expression makes.
+#[test]
+fn an_instance_made_beside_the_one_a_value_is_may_hold_a_constraint() {
+    let o = || vec![step("o")];
+    for (rest, steps, expected) in [
+        ("let d = Takes(d: mk(a))", made("d"), true),
+        ("let d = Goal(t: lenof(a))", made("d"), true),
+        ("let d = lenof(a)", vec![step("d")], true),
+        ("sub o : Plain { let h = Held(t: t) }", o(), true),
+        ("let d = mk(a)", made_at("d", &[0, 0]), false),
+        ("let d = Goal(t: twice(a))", made("d"), false),
+        ("let d = twice(a)", vec![step("d")], false),
+        ("sub o : LetTwice { t = self.a }", o(), false),
+        ("sub o : Plain { let h = twice(t) }", o(), false),
+        ("sub o : GoalOfHeld { t = self.a }", o(), false),
+        ("sub o : Plain { maximize Held(t: t).t }", o(), false),
+    ] {
+        let below = at(rest, &steps);
+        assert_eq!(below.may_hold_constraint, expected, "{steps:?} in\n{rest}");
+    }
 }
 
 /// The braces of one keyed entry are that entry's alone.

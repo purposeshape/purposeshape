@@ -9,8 +9,9 @@ use reify_eval_instances::{AnswerFailure, DecisionAnswer, HostAnswer, ReasonAnsw
 use reify_ir::Value;
 
 use crate::ordered_answers::{
-    answers, assert_in_both_orders, candidates, mm, satisfied, violated,
+    answers, assert_in_both_orders, candidates, decision_in_either_order, mm, satisfied, violated,
 };
+use crate::scenario_builders::with_an_undecided_inner;
 use crate::solving::solve_kinds;
 
 const DEFINITIONS: &str = "structure def LeafD { param t : Length = 1mm }\n\
@@ -1330,30 +1331,12 @@ fn an_argument_no_line_reads_is_not_given_to_the_solve_that_decides_whether_its_
     }
 }
 
-/// A `Mid` with an unknown `x` of its own and `mid`, and a `Top` with `top`
-/// that gives it `given`, which reads `Top`'s unknown `u`.
-fn with_an_undecided_inner(definitions: &str, mid: &str, given: &str, top: &str) -> String {
-    format!(
-        "structure def Goal {{ param t : Length = 1mm  maximize t }}\n{definitions}\n\
-         structure def Mid {{ param p : Length = 1mm  param x : Length = auto  {mid} }}\n\
-         structure def Top {{ param u : Length = auto  sub m : Mid {{ {given} }}  {top} }}"
-    )
-}
-
-/// What `Top/solves.u` answers of `written`, `Top`'s `u` and `m`'s `x` tried
-/// at [`TRIED`], asked before and after `Top.u` on fresh hosts.
+/// What the solve of `Top`'s `u` answers of `written`, `u` and `m`'s `x` tried
+/// at [`TRIED`].
 fn decision_of_u(written: &str) -> DecisionAnswer {
     let tried: Vec<Value> = TRIED.iter().copied().map(mm).collect();
-    let listed = candidates(&[("Top.u", &tried), ("Top.m.x", &tried)]);
-    let source = format!("{DEFINITIONS}{written}\n");
-    let asked = |paths: &[&str]| answers(&source, "Top", &solve_kinds(), Some(&listed), paths);
-    let first = asked(&["Top/solves.u", "Top.u"]).swap_remove(0);
-    let last = asked(&["Top.u", "Top/solves.u"]).swap_remove(1);
-    assert_eq!(first, last, "asked in either order of\n{written}");
-    match first {
-        HostAnswer::Decision(decision) => decision,
-        other => panic!("`Top/solves.u` is a decision, not {other:?}, in\n{written}"),
-    }
+    let lists: [(&str, &[Value]); 2] = [("Top.u", &tried), ("Top.m.x", &tried)];
+    decision_in_either_order(&format!("{DEFINITIONS}{written}\n"), &lists, "Top.u")
 }
 
 /// `line`, with the value it reads for its `#`, at each place under the guard
@@ -1413,36 +1396,6 @@ fn a_sub_that_can_hold_no_constraint_turns_no_value_down_where_its_presence_is_u
             &[("Top.u", TRIED), ("Top.m.x", TRIED)],
             &[("Top.u", millimetres(8.0)), ("Top.m.x", HostAnswer::Value(Value::Undef))],
         );
-    }
-}
-
-/// A sub that may hold a constraint still turns the value down, as the
-/// constraint does in the instance's own body: wherever it is written, and
-/// where it reads nothing (it counts through whether it exists).
-#[test]
-fn a_sub_that_may_hold_a_constraint_turns_the_value_down_where_its_presence_is_undecided() {
-    const HELD: &str = "structure def Held { param t : Length = 1mm  constraint t <= 9mm }\n\
-                        structure def Both { param t : Length = 1mm  maximize t  sub h : Held { t \
-                        = self.t } }";
-    let guarded = [
-        "maximize self.p  constraint self.p <= 9mm",
-        "sub o : LeafD { t = self.p  maximize t  constraint t <= 9mm }",
-        "sub o : LeafD { maximize self.p  constraint 1mm <= 2mm }",
-        "sub o : Both { t = self.p }",
-        "sub o : Keyed<LeafD> { \"a\" => { maximize self.p }  \"b\" => { constraint t <= 9mm } }",
-    ]
-    .map(|line| (format!("where self.x > 6mm {{ {line} }}"), ""));
-    let listed = [(
-        "maximize self.p where self.x > 3mm".to_owned(),
-        "sub o : List<Held>  constraint o.count == (if self.m.x > 6mm then 1 else 2)",
-    )];
-    for (mid, top) in guarded.iter().chain(&listed) {
-        let top = format!("constraint u <= 8mm  maximize u  {top}");
-        let written = with_an_undecided_inner(HELD, mid, "p = self.u", &top);
-        match decision_of_u(&written) {
-            DecisionAnswer::NotDecided(ReasonAnswer::NoValueFits { .. }) => {}
-            other => panic!("no value fits, not {other:?}, in\n{written}"),
-        }
     }
 }
 
