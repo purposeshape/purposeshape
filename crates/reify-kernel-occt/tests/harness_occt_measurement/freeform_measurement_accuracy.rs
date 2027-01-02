@@ -587,8 +587,8 @@ fn circle_crossings(r: f64, c: [f64; 2], s: f64) -> [[f64; 2]; 2] {
 /// where the two discs overlap.
 #[test]
 fn bounding_box_contains_a_face_beyond_its_approximated_edge() {
-    let (ball, post) = (0.020, 0.013246457558625011);
-    let centre = [0.0077445681892122529, 0.011372447511572676];
+    let (ball, post) = (0.020, 0.01324645755862501);
+    let centre = [0.007744568189212253, 0.011372447511572676];
     let mut kernel = OcctKernel::new();
     let target = build(
         &mut kernel,
@@ -597,9 +597,9 @@ fn bounding_box_contains_a_face_beyond_its_approximated_edge() {
         },
     );
     let axis = [
-        0.40181210455591032,
+        0.4018121045559103,
         -0.2279904489628479,
-        0.88688634436102876,
+        0.8868863443610288,
     ];
     let rotate = GeometryOp::Rotate {
         target,
