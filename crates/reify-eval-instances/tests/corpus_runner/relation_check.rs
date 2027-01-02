@@ -583,9 +583,8 @@ mod tests {
     #[test]
     fn one_answer_never_meets_a_counts_row() {
         let row = counts(&["AsmS/constraint[0]"], &[]);
-        assert!(
-            answer_check::mismatch(&path("AsmS.u"), &row, &HostAnswer::Present, None).is_some()
-        );
+        let at = path("AsmS.u");
+        assert!(answer_check::mismatch(&at, &at, &row, &HostAnswer::Present, None).is_some());
     }
 
     /// The runner takes a counts or a ties row to this comparison: asked

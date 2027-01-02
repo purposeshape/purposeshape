@@ -65,6 +65,7 @@ use reify_ir::Value;
 
 use crate::carried_check;
 use crate::decision_form::{Bound, Decision, DecisionWord, Near, ValuePart};
+use crate::decision_nodes::owner_of;
 use crate::display_forms;
 use crate::expectation::{Failure, FailureCode, Form, Presence, UndeterminedClass, Verdict};
 use crate::expected_value::ExpectedValue;
@@ -78,28 +79,37 @@ use crate::value_match::{Closeness, in_si, value_mismatch_by};
 pub type Blocked = Result<Option<Vec<Vec<PathStep>>>, DemandError>;
 
 /// How `answer` misses `form`, the row's at `at`, as text; none where it
-/// meets it. `blocked` is where the failure of the answer starts, asked
+/// meets it. `asked` is the node the row was asked at
+/// (decision_nodes::asked_in), `blocked` is where the failure of the answer starts, asked
 /// beside it for a failure row pinning `blocked_by`. An `open` row is never
 /// missed: its answer is not pinned.
 pub fn mismatch(
     at: &InstancePath,
+    asked: &InstancePath,
     form: &Form,
     answer: &HostAnswer,
     blocked: Option<&Blocked>,
 ) -> Option<String> {
-    mismatch_by(at, form, answer, blocked, Closeness::Exact)
+    mismatch_by(at, asked, form, answer, blocked, Closeness::Exact)
 }
 
 /// As [`mismatch`], each number a value or a decided value's row pins met
 /// within the tolerance the reference's stretch finder halves to as well
 /// (leaf ζ, #11842): how the reference run compares a row about a root
 /// whose candidate list is marked `by_halving`.
-pub fn halved_mismatch(at: &InstancePath, form: &Form, answer: &HostAnswer) -> Option<String> {
-    mismatch_by(at, form, answer, None, Closeness::WithinStatedTolerance)
+pub fn halved_mismatch(
+    at: &InstancePath,
+    asked: &InstancePath,
+    form: &Form,
+    answer: &HostAnswer,
+) -> Option<String> {
+    let closeness = Closeness::WithinStatedTolerance;
+    mismatch_by(at, asked, form, answer, None, closeness)
 }
 
 fn mismatch_by(
     at: &InstancePath,
+    asked: &InstancePath,
     form: &Form,
     answer: &HostAnswer,
     blocked: Option<&Blocked>,
@@ -180,7 +190,7 @@ fn mismatch_by(
         }
         Form::Decision(decision) => match answer {
             HostAnswer::Decision(answered) => {
-                return decision_mismatch(at, decision, answered, closeness);
+                return decision_mismatch(asked, decision, answered, closeness);
             }
             _ => false,
         },
@@ -298,13 +308,13 @@ fn description_mismatch(expected: &str, answer: &HostAnswer) -> Option<String> {
     }
 }
 
-/// How the decision `answered` misses the row `row` at `at`, as text;
-/// none where its word is one of the row's, decided, its value meets the
-/// row's value part where it pins one, and what it carries meets what the
-/// row pins of it (carried_check.rs), its owner the instance holding the
-/// unknown at `at`.
+/// How the decision `answered` at the decision node `asked` misses the row
+/// `row`, as text; none where its word is one of the row's, decided, its
+/// value meets the row's value part where it pins one, and what it carries
+/// meets what the row pins of it (carried_check.rs), typed below the
+/// instance that node decides for.
 fn decision_mismatch(
-    at: &InstancePath,
+    asked: &InstancePath,
     row: &Decision,
     answered: &DecisionAnswer,
     closeness: Closeness,
@@ -325,13 +335,11 @@ fn decision_mismatch(
     if row.carried_keys().is_empty() {
         return None;
     }
-    let Some((_, owner)) = at.steps().split_last() else {
+    let Some(owner) = owner_of(asked) else {
         return Some(format!(
-            "a decision row at `{at}`, which names no unknown below an instance"
+            "a decision row asked at `{asked}`, which is no decision node"
         ));
     };
-    let owner = InstancePath::from_steps(at.root().clone(), owner.to_vec())
-        .unwrap_or_else(|error| unreachable!("a prefix of {at} is a path: {error:?}"));
     carried_check::carried_mismatch(&owner, &row.carried, answered, closeness)
 }
 

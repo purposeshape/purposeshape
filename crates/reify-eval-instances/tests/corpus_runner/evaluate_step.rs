@@ -661,7 +661,8 @@ fn row_mismatch(
     if let Some(missed) = relation {
         return missed.map(|what| format!("`{path}`: {what}"));
     }
-    let Ok(answer) = &answers[&asked_in(path, form, nodes)] else {
+    let asked = asked_in(path, form, nodes);
+    let Ok(answer) = &answers[&asked] else {
         return None;
     };
     match form {
@@ -678,7 +679,7 @@ fn row_mismatch(
         }
         Form::Groups(groups) => answer_check::groups_mismatch(path, groups, answer)
             .map(|what| format!("`{path}`: {what}")),
-        form => answer_check::mismatch(path, form, answer, beside.blocked.get(path))
+        form => answer_check::mismatch(path, &asked, form, answer, beside.blocked.get(path))
             .map(|what| format!("`{path}`: {what}")),
     }
 }
@@ -693,10 +694,11 @@ fn halved_row_mismatch(
     answers: &Answers,
     nodes: &DecisionNodes,
 ) -> Option<String> {
-    let Ok(answer) = &answers[&asked_in(path, form, nodes)] else {
+    let asked = asked_in(path, form, nodes);
+    let Ok(answer) = &answers[&asked] else {
         return None;
     };
-    answer_check::halved_mismatch(path, form, answer).map(|what| format!("`{path}`: {what}"))
+    answer_check::halved_mismatch(path, &asked, form, answer).map(|what| format!("`{path}`: {what}"))
 }
 
 #[test]
