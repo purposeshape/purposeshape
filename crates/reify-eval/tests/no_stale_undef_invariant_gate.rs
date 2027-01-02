@@ -1260,6 +1260,13 @@ const BUILD_SURFACE_DROPPED_DUPLICATES: &[(&str, &str)] = &[
          flexures/printer_z_compliant_mount (17.1ms)",
     ),
     (
+        "fea/gantry_head_force",
+        "1.17s (the best of three under host load ~80; two 17,787-DOF solves) — \
+         solver::elastic_static, covered by fea_shell_too_thick_annotated (15ms). \
+         The same scene's deflections are pinned on the eval surface by \
+         crates/reify-eval-fea-tests/tests/point_force_e2e.rs.",
+    ),
+    (
         "fea_bracket_minimize_mass",
         "5.19ms — solver::elastic_static, covered by fea_shell_too_thick_annotated \
          (15ms). The ONE entry here that is NOT a cost drop, and the one place the \

@@ -1,16 +1,17 @@
-//! The placement read shared by every coordinate-addressed kind
-//! (coordinate-target-fea C2/C9): its `at` and `radius`, decoded to a
-//! [`PointTarget`], with a placement field that cannot place the item
-//! labelled by the kind, the item's list index and the field
+//! The reads shared by every coordinate-addressed kind
+//! (coordinate-target-fea C2/C9): its placement, `at` and `radius`, decoded
+//! to a [`PointTarget`], and a kind's own vector field. A field that cannot
+//! be read is labelled by the kind, the item's list index and the field
 //! ([`DecodeFailure::PointTargetFieldInvalid`]).
 
 use reify_core::SourceSpan;
 use reify_ir::StructureInstanceData;
 
 use super::{
-    DecodeFailure, InputDecodeError, PlacementFault, read_point3, required_field, required_value,
+    DecodeFailure, InputDecodeError, PlacementFault, read_point3, read_vec3, required_field,
+    required_value,
 };
-use crate::arg_acceptance::length_spec;
+use crate::arg_acceptance::{ArgSpec, length_spec};
 use crate::compute_targets::node_patch::PointTarget;
 
 /// The placement field naming the point a coordinate kind acts at.
@@ -39,6 +40,30 @@ pub(crate) fn decode_point_target(
         .map_err(|err| into_point_target_field_invalid(err, index, span))
 }
 
+/// The vector field `field` of the coordinate kind `kind`, the item `index`
+/// (0-based) of its list: three finite components, each read through `spec`.
+/// Its faults are labelled as [`decode_point_target`]'s are.
+pub(crate) fn decode_point_vector(
+    data: &StructureInstanceData,
+    kind: &'static str,
+    index: usize,
+    field: &'static str,
+    spec: &ArgSpec,
+) -> Result<[f64; 3], InputDecodeError> {
+    required_value(data, kind, field)
+        .and_then(|value| read_vec3(value, kind, Some(field), spec))
+        .and_then(|vector| match vector.iter().find(|c| !c.is_finite()) {
+            None => Ok(vector),
+            Some(component) => Err(InputDecodeError::wrong_shape(
+                kind,
+                Some(field),
+                "a finite number",
+                component.to_string(),
+            )),
+        })
+        .map_err(|err| into_point_target_field_invalid(err, index, data.source_span()))
+}
+
 /// `at` and `radius`, each failure at `<kind>.<field>`.
 fn placement(
     data: &StructureInstanceData,
@@ -62,7 +87,7 @@ fn placement(
     Ok((at, radius))
 }
 
-/// `err`, raised reading the placement of the item `index` (0-based) of a
+/// `err`, raised reading a field of the item `index` (0-based) of a
 /// coordinate kind's list, built at `span`: a `Missing` or `WrongShape`
 /// field becomes [`DecodeFailure::PointTargetFieldInvalid`]. Every other
 /// failure is returned unchanged: `Unresolved` stays quiet, and a refused

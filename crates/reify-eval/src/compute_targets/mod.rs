@@ -51,10 +51,15 @@ pub mod multi_case;
 /// Task 8251 (coordinate-target-fea α): the kind-agnostic resolution of a
 /// coordinate to the mesh nodes every coordinate-addressed target acts on.
 pub(crate) mod node_patch;
+/// The diagnostics every coordinate-addressed kind shares (task 8253).
+pub(crate) mod point_diagnostics;
 /// Task 7189: coordinate-addressed `PointSupport` targets and their
 /// resolution to FE nodes on the mesh a static or modal solve runs on.
 pub(crate) mod point_support;
 pub mod shell_solve;
+// Everything that acts on the body an elastic static solve assembles
+// (coordinate-target-fea C4).
+pub(crate) mod solve_boundary;
 /// Solvers shared between the cases of one load-case sweep.
 mod solver_reuse;
 /// The warm state an elastic-static solve leaves for the next evaluation.
