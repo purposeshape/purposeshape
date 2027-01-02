@@ -116,6 +116,11 @@ pub struct ConstraintReads {
     /// or one of those it writes in the braces of a sub or a keyed entry,
     /// `m/braces/constraint[k]`.
     pub at: Vec<PathStep>,
+    /// For one in braces, which declaration of that sub or entry writes it,
+    /// of those that write the same instance, in two branches or from two
+    /// traits: its position among them in table order. 0 for one of the
+    /// definition's own.
+    pub declaration: usize,
     /// Each unknown it reads directly that is decided below it, in the order
     /// first read; never none. Each has a line of its own.
     pub unknowns: Vec<DecidedBelow>,

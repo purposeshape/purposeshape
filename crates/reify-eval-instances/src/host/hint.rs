@@ -11,6 +11,8 @@
 //! text: an unknown a path handed in from further out gives a value, or
 //! claims, is not decided below, so it is left out.
 
+use std::sync::Arc;
+
 use reify_core::{DefinitionName, DiagnosticCode, InstancePath, PathElement, PathStep};
 use reify_eval_source::{Claim, ConstraintReads, HandedPath};
 
@@ -68,18 +70,31 @@ impl Host {
         if verdict.state == VerdictState::Satisfied {
             return Ok(None);
         }
-        let Some((writer, below)) = written_by(path) else {
+        let Some(WrittenAt {
+            writer,
+            braces_of,
+            below,
+        }) = written_at(path)
+        else {
             return Ok(None);
         };
-        let at = demand::core_path(&writer)?;
-        let Read::Value(instance) = self.on_core.read_at::<PresentInstance>(snapshot, at) else {
+        let Some(instance) = self.present(loaded, &writer)? else {
             return Ok(None);
+        };
+        // Two declarations of the sub write braces of one path, and only the
+        // present one's hold the constraint that was asked of.
+        let declaration = match &braces_of {
+            None => 0,
+            Some(braces_of) => match self.present(loaded, braces_of)? {
+                Some(instance) => instance.declaration(),
+                None => return Ok(None),
+            },
         };
         let recorded = loaded.constraint_reads.get(instance.definition());
         let Some(reads) = recorded
             .into_iter()
             .flatten()
-            .find(|reads: &&ConstraintReads| reads.at == below)
+            .find(|reads: &&ConstraintReads| reads.at == below && reads.declaration == declaration)
         else {
             return Ok(None);
         };
@@ -106,13 +121,39 @@ impl Host {
             .collect();
         Ok((!unknowns.is_empty()).then_some(HintAnswer { unknowns }))
     }
+
+    /// The instance at `path` of `loaded`, where there is one.
+    fn present(
+        &mut self,
+        loaded: &Loaded,
+        path: &InstancePath,
+    ) -> Result<Option<Arc<PresentInstance>>, DemandError> {
+        let at = demand::core_path(path)?;
+        let read = self
+            .on_core
+            .read_at::<PresentInstance>(&loaded.snapshot, at);
+        Ok(match read {
+            Read::Value(instance) => Some(instance),
+            _ => None,
+        })
+    }
 }
 
-/// The instance whose text writes the constraint at `path`, and the
-/// constraint's steps below it: the constraint's own instance, or for one in
-/// braces the instance that declares the sub or keyed entry they are of.
-/// None where `path` ends at no constraint.
-fn written_by(path: &InstancePath) -> Option<(InstancePath, Vec<PathStep>)> {
+/// Where the text that writes a constraint stands.
+struct WrittenAt {
+    /// The instance whose text it is: the constraint's own, or for one in
+    /// braces the instance that declares the sub or keyed entry they are of.
+    writer: InstancePath,
+    /// The instance the braces it is in are written for; `None` for one in
+    /// no braces.
+    braces_of: Option<InstancePath>,
+    /// The constraint's steps below `writer`.
+    below: Vec<PathStep>,
+}
+
+/// Where the text that writes the constraint at `path` stands. None where
+/// `path` ends at no constraint.
+fn written_at(path: &InstancePath) -> Option<WrittenAt> {
     let steps = path.steps();
     let (PathStep::Constraint(_), holder) = steps.split_last()? else {
         return None;
@@ -127,9 +168,17 @@ fn written_by(path: &InstancePath) -> Option<(InstancePath, Vec<PathStep>)> {
         | [writer @ .., PathStep::Member(_), PathStep::Braces] => writer,
         _ => holder,
     };
-    let below = steps[writer.len()..].to_vec();
-    let writer = InstancePath::from_steps(path.root().clone(), writer.to_vec()).ok()?;
-    Some((writer, below))
+    let instance =
+        |steps: &[PathStep]| InstancePath::from_steps(path.root().clone(), steps.to_vec()).ok();
+    let braces_of = match holder.split_last() {
+        Some((PathStep::Braces, sub)) => Some(instance(sub)?),
+        _ => None,
+    };
+    Some(WrittenAt {
+        writer: instance(writer)?,
+        braces_of,
+        below: steps[writer.len()..].to_vec(),
+    })
 }
 
 /// The path of `instance` followed by `steps`.

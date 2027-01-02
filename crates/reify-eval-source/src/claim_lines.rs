@@ -281,6 +281,7 @@ pub(crate) fn of_constraints<'d>(
             let own = braces.into_iter().chain([PathStep::Constraint(number)]);
             (!unknowns.is_empty()).then(|| ConstraintReads {
                 at: reader.into_iter().chain(own).collect(),
+                declaration: line.braces.as_ref().map_or(0, |braces| braces.declaration),
                 unknowns,
             })
         })

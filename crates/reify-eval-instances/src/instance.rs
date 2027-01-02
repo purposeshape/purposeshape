@@ -325,6 +325,15 @@ impl PresentInstance {
         &self.definition
     }
 
+    /// Which of the declarations of its name it is, by position in table
+    /// order.
+    pub(crate) fn declaration(&self) -> usize {
+        match self.position {
+            Position::Only => 0,
+            Position::Of(index) => index,
+        }
+    }
+
     /// What the instance has a `constrained` node for (D3): each name of its
     /// definition's own table, never its braces', then each path something
     /// is handed on by through it (#13150). Each node answers from that
