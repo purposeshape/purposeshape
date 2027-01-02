@@ -152,8 +152,10 @@ scripts/seed-warm-lane.sh            tests/infra/test_seed_warm_lane*.sh
 # Task 8719: the harness every bash seed suite sources, and its own suite.
 tests/infra/seed_warm_lane_harness_lib.sh  tests/infra/test_seed_warm_lane*.sh
 tests/infra/test_seed_warm_lane_harness_lib.py  tests/infra/test_seed_warm_lane_harness_lib.sh
-# Task 8723: the pool gate's harness has its own suite, whose .py body drives
-# the lib through run_all_lib_probe.py.
+# Task 8723: the harness the pool gate sources, and its own suite, whose .py body
+# drives the lib through run_all_lib_probe.py.
+tests/infra/warm_lane_pool_harness_lib.sh  tests/infra/test_warm_lane_pool_harness_lib.sh
+tests/infra/warm_lane_pool_harness_lib.sh  tests/infra/test_warm_lane_pool.sh
 tests/infra/test_warm_lane_pool_harness_lib.py  tests/infra/test_warm_lane_pool_harness_lib.sh
 tests/infra/run_all_lib_probe.py  tests/infra/test_warm_lane_pool_harness_lib.sh
 # ...and test_git_rerere_guard.sh, because that suite's (wiring-lane) block
