@@ -36,8 +36,7 @@
 #                                     pragma names bucket <b>, in discovered
 #                                     order.
 #   classification_member_bucket <f>  the one valid bucket of file <f>, or
-#                                     nothing (rc 0) when its pragma is
-#                                     missing, unknown or repeated.
+#                                     nothing when it has no pragma.
 #   classification_stamp_bucket <b> <f>  inserts `# run-all-bucket: <b>` as
 #                                     line 2 after a `#!` line, else line 1.
 #   classification_pragma_remedy     one line telling an author how to
@@ -53,7 +52,9 @@
 # outside the enum, is rc 64 with nothing on stdout; an unclassified
 # member is in no bucket, and classification_bucket names it on stderr and
 # returns rc 1 after printing the classified members, so no caller can read a
-# partial partition as a complete one.
+# partial partition as a complete one. classification_member_bucket names a
+# file whose pragma is unknown or repeated on stderr and returns rc 1, so no
+# caller takes it for a file that declares none.
 
 # Source guard — prevent double-sourcing.
 if [ "${_REIFY_RUN_ALL_CLASSIFICATION_LIB_SOURCED:-}" = "1" ]; then
@@ -241,11 +242,12 @@ classification_bucket() {
 }
 
 # classification_member_bucket <file> — print the bucket <file>'s one valid
-# pragma names, and nothing, still rc 0, when its pragma is missing, unknown or
-# repeated. Any regular file will do, not only a discovered member. rc 64,
-# printing nothing, for a path that is no regular file.
+# pragma names, and nothing, still rc 0, when it has no pragma. Any regular file
+# will do, not only a discovered member. rc 1, naming the file on stderr, when
+# its pragma is unknown or repeated; rc 64 for a path that is no regular file.
+# Both print nothing on stdout.
 classification_member_bucket() {
-    local _operand="${1:-}" _scan
+    local _operand="${1:-}" _scan _name _status _value
     if [ ! -f "$_operand" ]; then
         echo "classification_member_bucket: '$_operand' is not a regular file" >&2
         return 64
@@ -255,7 +257,15 @@ classification_member_bucket() {
         *) _operand="./$_operand" ;;
     esac
     _scan="$(_classification_scan_files "$_operand")" || return 1
-    awk -F '\t' '$2 == "ok" { print $3 }' <<< "$_scan"
+    IFS=$'\t' read -r _name _status _value <<< "$_scan"
+    case "$_status" in
+        ok) printf '%s\n' "$_value" ;;
+        missing) ;;
+        *)
+            echo "classification_member_bucket: $_name has no valid bucket pragma ($_status)" >&2
+            return 1
+            ;;
+    esac
 }
 
 # classification_stamp_bucket <bucket> <file> — the pragma line's one writer.

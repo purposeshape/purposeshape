@@ -307,16 +307,21 @@ class PragmaContract(unittest.TestCase):
                 proc = self.member_bucket(path)
                 self.assertEqual((proc.returncode, proc.stdout), (0, b + "\n"), proc.stderr)
 
-    def test_member_bucket_prints_nothing_for_a_file_in_no_bucket(self):
+    def test_member_bucket_prints_nothing_for_a_file_without_a_pragma(self):
+        proc = self.member_bucket(self.member("test_none.sh", SHEBANG + BODY))
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, "", ""))
+
+    def test_member_bucket_refuses_an_unknown_or_a_repeated_pragma(self):
         texts = {
-            "none": SHEBANG + BODY,
             "unknown": SHEBANG + pragma("poool") + BODY,
             "duplicate": SHEBANG + pragma("pool") + pragma("pool") + BODY,
         }
         for label, text in texts.items():
             with self.subTest(pragma=label):
-                proc = self.member_bucket(self.member(f"test_{label}.sh", text))
-                self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, "", ""))
+                name = f"test_{label}.sh"
+                proc = self.member_bucket(self.member(name, text))
+                self.assertEqual((proc.returncode, proc.stdout), (1, ""), proc.stderr)
+                self.assertIn(name, proc.stderr)
 
     def test_member_bucket_refuses_a_path_that_is_no_regular_file(self):
         for args in ((), (self.base / "absent",), (self.infra,)):

@@ -27,7 +27,8 @@ fi
 shift
 
 # _units_is_infra_for_the_client <id> — whether the client may start infra script <id>. A host-exclusive script
-# never goes through it (the PRD's decision 5), and neither does one whose bucket cannot be read.
+# never goes through it (the PRD's decision 5), and neither does one whose bucket cannot be read: no file, or a
+# pragma that is unknown or repeated. One without a pragma does, because a static check declares no bucket.
 _units_is_infra_for_the_client() {
     local root file bucket
     root="$(dirname "${BASH_SOURCE[0]}")/.."

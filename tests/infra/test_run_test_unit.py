@@ -181,6 +181,14 @@ class TestHostExclusive(PrefixCase):
     def test_a_host_exclusive_script_makes_no_call(self):
         self.assert_no_call(self.env(), unit=self.member("host-exclusive"))
 
+    def test_a_script_whose_pragma_is_repeated_or_unknown_makes_no_call(self):
+        for label, buckets in (("repeated", ("host-exclusive",) * 2), ("unknown", ("host-exclusiv",))):
+            with self.subTest(pragma=label):
+                path = self.scratch / f"test_{label}.sh"
+                pragmas = "".join(f"# run-all-bucket: {bucket}\n" for bucket in buckets)
+                write_executable(path, f"#!/bin/sh\n{pragmas}exit 0\n")
+                self.assert_no_call(self.env(), unit=path)
+
     def test_a_relative_unit_is_read_in_this_checkout_whatever_the_cwd(self):
         self.assert_no_call(self.env(), unit=HOST_EXCLUSIVE_MEMBER)
 
