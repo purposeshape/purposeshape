@@ -20,7 +20,7 @@ use crate::hop_declarations::declared;
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, MemberTable};
 use crate::path_arguments::Declaration;
-use crate::table_walk::{Holder, named};
+use crate::table_walk::named;
 use crate::written_subs::{Form, WrittenSub, WrittenSubs};
 
 /// The unknowns among `unknowns` that are decided below the instance at
@@ -60,11 +60,15 @@ impl<'s> Way<'s> {
         subs: &'s WrittenSubs,
         reads: &DirectReads<'_>,
     ) -> Self {
-        let hop = match &line.braces {
+        let FirstHop {
+            under,
+            declaration,
+            target,
+        } = match &line.braces {
             // What is decided below a line in braces is below the instance
             // they are written for.
             Some(braces) => FirstHop {
-                holder: braces.written.holder.clone(),
+                under: braces.steps(),
                 declaration: braces.declaration,
                 target: braces.written.target,
             },
@@ -73,11 +77,10 @@ impl<'s> Way<'s> {
                 Err(why) => return Self::No(why),
             },
         };
-        let under = hop.holder.steps();
-        if let Some(why) = blocked(at, under.len(), hop.target, reads) {
+        if let Some(why) = blocked(at, under.len(), target, reads) {
             return Self::No(why);
         }
-        let sub = subs.get(&hop.holder, hop.declaration).unwrap_or_else(|| {
+        let sub = subs.get(&under, declaration).unwrap_or_else(|| {
             panic!(
                 "a single sub of a definition, or a keyed entry, has a text with a body to \
                  split, recorded as its table lists it: {}",
@@ -106,7 +109,8 @@ impl<'s> Way<'s> {
 
 /// The sub or keyed entry an unknown is under, in the text that claims it.
 struct FirstHop<'d> {
-    holder: Holder,
+    /// The steps of the instance it writes.
+    under: Vec<PathStep>,
     /// Which declaration of that instance, as [`LineBraces::declaration`]
     /// counts them.
     declaration: usize,
@@ -130,13 +134,11 @@ impl<'d> FirstHop<'d> {
                 .find(|member| is_value(member.kind))
                 .unwrap_or_else(|| panic!("`{}` was read through a value", first.as_str())),
         };
-        let key = match (member.kind, &member.collection, inside) {
-            (MemberKind::Sub, ..) => None,
-            (
-                _,
-                Some(CollectionMember::Keyed(_)),
-                [PathStep::Element(PathElement::Key(key)), ..],
-            ) => Some(key.clone()),
+        let hops = match (member.kind, &member.collection, inside) {
+            (MemberKind::Sub, ..) => 1,
+            (_, Some(CollectionMember::Keyed(_)), [PathStep::Element(PathElement::Key(_)), ..]) => {
+                2
+            }
             (MemberKind::Collection, ..) => {
                 return Err(Unclaimable::Collection {
                     collection: place_text(&at[..1]),
@@ -154,10 +156,7 @@ impl<'d> FirstHop<'d> {
             }
         };
         Ok(Self {
-            holder: Holder {
-                sub: first.clone(),
-                key,
-            },
+            under: at[..hops].to_vec(),
             declaration: 0,
             target: &member.declared_type,
         })

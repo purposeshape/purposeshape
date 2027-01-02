@@ -18,10 +18,9 @@
 use std::collections::{HashMap, HashSet};
 
 use reify_ast::{ColonBody, SubDecl, SubForm};
-use reify_core::{PathKey, SourceSpan};
+use reify_core::{PathElement, PathKey, PathStep, SourceSpan};
 
 use crate::module_context::{ModuleContext, identifier};
-use crate::table_walk::Holder;
 
 /// What stands between two items of a body written on one line.
 const BETWEEN: &str = "   ";
@@ -30,12 +29,13 @@ const BETWEEN: &str = "   ";
 /// braces or in a port's body is not among them.
 #[derive(Debug, Default)]
 pub(crate) struct WrittenSubs {
-    /// For each instance the text writes, its declarations in table order,
-    /// into branches, one in each of two branches or a trait's beside the
-    /// definition's own: the order [`crate::table_walk::written_instances`]
-    /// gives them over a walk of the table, one the table rejects counted.
-    /// `None` for a form with no body to split.
-    by_holder: HashMap<Holder, Vec<Option<WrittenSub>>>,
+    /// For each instance the text writes, by its steps below the definition's
+    /// own, its declarations in table order, into branches, one in each of
+    /// two branches or a trait's beside the definition's own: the order
+    /// [`crate::table_walk::written_instances`] gives them over a walk of the
+    /// table, one the table rejects counted. `None` for a form with no body
+    /// to split.
+    by_instance: HashMap<Vec<PathStep>, Vec<Option<WrittenSub>>>,
 }
 
 impl WrittenSubs {
@@ -51,7 +51,7 @@ impl WrittenSubs {
             } => {
                 let mut keys = HashSet::new();
                 for entry in entries.iter().filter(|entry| keys.insert(&entry.key)) {
-                    let key = PathKey::new(entry.key.as_str());
+                    let key = PathElement::Key(PathKey::new(entry.key.as_str()));
                     let written = WrittenSub::of_entry(text.source(entry.span));
                     self.insert(sub, Some(key), Some(written));
                 }
@@ -62,16 +62,17 @@ impl WrittenSubs {
         }
     }
 
-    fn insert(&mut self, sub: &SubDecl, key: Option<PathKey>, written: Option<WrittenSub>) {
-        let sub = identifier(&sub.name);
-        let declarations = self.by_holder.entry(Holder { sub, key }).or_default();
+    fn insert(&mut self, sub: &SubDecl, entry: Option<PathElement>, written: Option<WrittenSub>) {
+        let steps = [PathStep::Member(identifier(&sub.name))];
+        let steps = steps.into_iter().chain(entry.map(PathStep::Element));
+        let declarations = self.by_instance.entry(steps.collect()).or_default();
         declarations.push(written);
     }
 
     /// The declaration numbered `declaration` of those that write the
-    /// instance `holder` names.
-    pub(crate) fn get(&self, holder: &Holder, declaration: usize) -> Option<&WrittenSub> {
-        self.by_holder.get(holder)?.get(declaration)?.as_ref()
+    /// instance at `steps`.
+    pub(crate) fn get(&self, steps: &[PathStep], declaration: usize) -> Option<&WrittenSub> {
+        self.by_instance.get(steps)?.get(declaration)?.as_ref()
     }
 }
 
