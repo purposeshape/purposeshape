@@ -24,7 +24,7 @@ const DEFINITIONS: &str = "trait Flow { param d : Length }\n\
      structure def WWHolder { sub w : WHolder }\n\
      structure def WHeld { sub o : HolderReq { d = Held(t: 1mm) } }\n\
      structure def TakesList { param ds : List<Held> }\n\
-     structure def TakesGoal { param d : Goal }\n\
+     structure def TakesGoal { param e : Length = 1mm  param d : Goal }\n\
      structure def Wrap { sub g : Goal }\n\
      structure def XConstrained { param e : Length = 1mm  port inlet : in Flow { param d : \
      Length = 2mm  constraint self.e <= 6mm } }\n\
@@ -155,11 +155,16 @@ fn a_constraint_of_an_instance_handed_in_by_path_turns_the_value_down() {
 }
 
 /// A path that hands in a length, or an instance another member is, brings none.
+/// Each `o` is given a length `u` bears on, so a trial asks what is inside it.
 #[test]
 fn a_path_that_brings_no_instance_turns_no_value_down() {
     for (line, given, top) in [
         ("sub o : Wrap", "o.g.t = self.u", ""),
-        ("sub o : TakesGoal", "o.d = self.g", "let g = Goal(t: 2mm)"),
+        (
+            "sub o : TakesGoal { e = self.p }",
+            "o.d = self.g",
+            "let g = Goal(t: 2mm)",
+        ),
     ] {
         assert_decided(&guarded(line), &format!("p = self.u  {given}"), top);
     }
