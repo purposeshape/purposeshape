@@ -6,8 +6,11 @@
 //!
 //! The split follows the spans the tree has. The header ends where its
 //! guard does, else after its type arguments; the tail begins at the `at`
-//! before the pose. A brace, a parenthesis or an `at` is looked for only
-//! outside comments and string literals.
+//! before the pose. The span of a pose in parentheses leaves them out, and
+//! the grammar puts nothing else between the `at` and a pose, so the `at` is
+//! what stands before the span once spaces and opening parentheses are
+//! dropped. A brace, a parenthesis or an `at` is looked for only outside
+//! comments and string literals.
 //!
 //! It is kept beside the lowered table, not on [`crate::Member`]: a sub's
 //! text is no part of the content results are keyed by.
@@ -106,7 +109,12 @@ impl WrittenSub {
         let guard = sub.where_clause.as_ref().map(|guard| at(guard.span));
         let header = guard.clone().map_or(typed, |guard| guard.end);
         let tail = sub.pose_expr.as_ref().map_or(text.len(), |pose| {
-            code[..at(pose.span).start].trim_end().len() - "at".len()
+            let before = &code[..at(pose.span).start];
+            let before = before.trim_end_matches(|c: char| c.is_whitespace() || c == '(');
+            before
+                .strip_suffix("at")
+                .unwrap_or_else(|| panic!("a pose is written after `at`: `{text}`"))
+                .len()
         });
         match &sub.form {
             SubForm::Colon {
