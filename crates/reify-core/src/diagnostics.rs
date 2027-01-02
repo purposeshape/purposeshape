@@ -908,6 +908,15 @@ pub enum DiagnosticCode {
     /// Warning: one braces body assigns one target twice, unguarded; the
     /// first holds.
     RepeatedBracesAssignment,
+    /// Error: an objective reads directly only unknowns decided below it, and
+    /// has nothing it can choose.
+    ObjectiveCanChooseNothing,
+    /// Warning: an objective that has something to choose also reads directly
+    /// an unknown decided below it.
+    ObjectiveReadsUnknownDecidedBelow,
+    /// Info: a violated or undetermined constraint reads directly an unknown
+    /// decided below it.
+    ConstraintReadsUnknownDecidedBelow,
     /// Error: a parse error with no more specific kind.
     ParseSyntaxError,
     /// Error: the grammar joined a member-list line onto the previous member.

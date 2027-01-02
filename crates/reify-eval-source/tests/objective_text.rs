@@ -14,7 +14,7 @@ mod members;
 use members::{error_codes, member, table};
 
 const LINES: &str = "structure def P { param h : Length = auto   maximize h }\n\
-                     structure def A { sub p : P { minimize h  *  2 }   \
+                     structure def A { sub p : P { h = auto   minimize h  *  2 }   \
                      minimize 2 * (self.p.h + 1mm) }\n\
                      structure def G { param t : Length = auto   \
                      param flag : Bool = true   minimize t where flag }\n";

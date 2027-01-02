@@ -6,14 +6,16 @@
 
 use std::path::Path;
 
-use reify_core::{DefinitionName, PathKey, PathName, Severity};
+use reify_core::{DefinitionName, DiagnosticCode, PathKey, PathName, Severity};
 
 use crate::handed_in::HandedIn;
 use crate::member_table::MemberTable;
 use crate::table_affects::{GapPlace, HandedPath, Source, TableAffects, WriterRead};
 use crate::{SourceOutput, compile_entry};
 
-/// `source` compiled, with no error.
+/// `source` compiled, with no error but the reports on an objective by what
+/// it can choose (`ObjectiveCanChooseNothing`, `ObjectiveInert`): what the
+/// passes record of a line, and what it reads, is the same whatever that is.
 pub(crate) fn accepted(source: &str) -> SourceOutput {
     let output = compile_entry(Path::new("affects.ri"), source)
         .unwrap_or_else(|refusal| panic!("the source was refused: {refusal:?}\n{source}"));
@@ -21,6 +23,12 @@ pub(crate) fn accepted(source: &str) -> SourceOutput {
         .diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
+        .filter(|d| {
+            !matches!(
+                d.code,
+                Some(DiagnosticCode::ObjectiveCanChooseNothing | DiagnosticCode::ObjectiveInert)
+            )
+        })
         .collect();
     assert!(
         errors.is_empty(),

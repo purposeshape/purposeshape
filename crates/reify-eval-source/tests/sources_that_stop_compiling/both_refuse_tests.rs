@@ -38,12 +38,19 @@ fn a_ruling_refusal_in_a_file_both_compiles_refuse_is_listed_under_its_ruling() 
     let rows = rows(&sweep.refused_by_both);
     assert_eq!(
         rows,
-        vec![(
-            "inert_objective_free_auto.ri".to_owned(),
-            Ruling::FreeAutoOnValue,
-            vec![(Some(DiagnosticCode::FreeAutoOnValue), Some(2))]
-        )],
-        "the `auto(free)` on a value is listed under its ruling, and the accepted file has no row"
+        vec![
+            (
+                "inert_objective_free_auto.ri".to_owned(),
+                Ruling::FreeAutoOnValue,
+                vec![(Some(DiagnosticCode::FreeAutoOnValue), Some(2))]
+            ),
+            (
+                "inert_objective_free_auto.ri".to_owned(),
+                Ruling::ObjectiveReadsNoUnknown,
+                vec![(Some(DiagnosticCode::ObjectiveInert), Some(6))]
+            ),
+        ],
+        "each refusal is listed under its ruling, and the accepted file has no row"
     );
     assert!(
         sweep.part_one.is_empty(),
@@ -52,7 +59,7 @@ fn a_ruling_refusal_in_a_file_both_compiles_refuse_is_listed_under_its_ruling() 
     );
     assert!(
         sweep.unexplained.is_empty(),
-        "the fixture's only second-output refusal is the ruling's, so nothing is unexplained: {:?}",
+        "each of the fixture's second-output refusals is a ruling's, so nothing is unexplained: {:?}",
         sweep.unexplained
     );
 }

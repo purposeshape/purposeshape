@@ -243,6 +243,17 @@ pub fn decision_node(path: &InstancePath) -> Option<InstancePath> {
     InstancePath::from_steps(path.root().clone(), steps).ok()
 }
 
+/// The instance whose solve decides the unknown of the decision node
+/// `node`: the one above its `solves`. None where `node` is no decision
+/// node.
+pub fn owner_of(node: &InstancePath) -> Option<InstancePath> {
+    let solves = node
+        .steps()
+        .iter()
+        .rposition(|step| *step == PathStep::Solves)?;
+    InstancePath::from_steps(node.root().clone(), node.steps()[..solves].to_vec()).ok()
+}
+
 /// The summary of the instance at `root`.
 pub fn summary_of(root: &DefinitionName) -> InstancePath {
     InstancePath::from_steps(root.clone(), vec![PathStep::Summary])

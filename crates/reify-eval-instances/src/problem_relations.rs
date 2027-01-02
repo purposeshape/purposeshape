@@ -283,8 +283,9 @@ impl Names {
             may_hold_constraint: below.may_hold_constraint,
             objectives_read_directly_by: self.affectors(&below.objectives_read_directly_by),
             braces_terms: below
-                .braces_terms
+                .braces_objectives
                 .iter()
+                .flat_map(|objective| &objective.terms)
                 .map(|sources| self.affectors(sources))
                 .collect(),
         }

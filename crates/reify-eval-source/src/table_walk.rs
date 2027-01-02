@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use reify_core::{DefinitionName, PathKey, PathName};
+use reify_core::{DefinitionName, PathElement, PathKey, PathName, PathStep};
 
 use crate::definition_list::Definition;
 use crate::member_kind::MemberKind;
@@ -25,7 +25,19 @@ pub(crate) struct Holder {
     pub(crate) key: Option<PathKey>,
 }
 
+impl Holder {
+    /// The steps of the instance, below its declarer.
+    pub(crate) fn steps(&self) -> Vec<PathStep> {
+        let entry = self.key.clone().map(PathElement::Key);
+        [PathStep::Member(self.sub.clone())]
+            .into_iter()
+            .chain(entry.map(PathStep::Element))
+            .collect()
+    }
+}
+
 /// An instance a member writes: a single sub, or one keyed entry.
+#[derive(Clone)]
 pub(crate) struct Written<'d> {
     pub(crate) holder: Holder,
     pub(crate) target: &'d DeclaredType,
@@ -33,6 +45,9 @@ pub(crate) struct Written<'d> {
     /// The arguments it is written by path, for an instance below it.
     pub(crate) path_arguments: &'d [PathArgument],
     pub(crate) braces: Option<&'d MemberTable>,
+    /// Where it is placed below its declarer; none for one written with no
+    /// `at`.
+    pub(crate) at: Option<&'d At>,
 }
 
 /// The instances `member` writes.
@@ -50,6 +65,7 @@ pub(crate) fn written_instances(member: &Member) -> Vec<Written<'_>> {
             arguments: &member.arguments,
             path_arguments: &member.path_arguments,
             braces: member.braces.as_ref(),
+            at: member.at.as_ref(),
         }],
         (_, Some(CollectionMember::Keyed(entries))) => entries
             .iter()
@@ -62,6 +78,7 @@ pub(crate) fn written_instances(member: &Member) -> Vec<Written<'_>> {
                 arguments: &entry.arguments,
                 path_arguments: &entry.path_arguments,
                 braces: entry.braces.as_ref(),
+                at: member.at.as_ref(),
             })
             .collect(),
         _ => Vec::new(),

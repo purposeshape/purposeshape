@@ -6,6 +6,7 @@ built = [
     "connect",
     "constraint",
     "counts",
+    "decided-below",
     "display",
     "edits",
     "eval-reads",

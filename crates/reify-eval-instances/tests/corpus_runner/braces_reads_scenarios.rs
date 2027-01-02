@@ -1292,7 +1292,7 @@ fn an_objective_that_is_absent_at_one_outer_value_leaves_both_unknowns_decided()
     ] {
         assert_answers(
             &format!(
-                "structure def Goal {{ param t : Length = 1mm  maximize t }}\n\
+                "pub structure def Goal {{ param t : Length = 1mm  maximize t }}\n\
                  structure def Mid {{ param p : Length = 1mm  param y : Length = auto  \
                  constraint y <= 7mm  maximize y  {sub} }}\n\
                  structure def Top {{ param u : Length = auto  constraint u <= 8mm  maximize u  \
@@ -1345,8 +1345,8 @@ fn decision_of_u(written: &str) -> DecisionAnswer {
 fn at_each_place(line: &str) -> (String, [String; 6]) {
     let (of_p, of_t) = (line.replace('#', "self.p"), line.replace('#', "t"));
     let definitions = format!(
-        "structure def Least {{ param t : Length = 1mm  minimize t }}\n\
-         structure def Down {{ param t : Length = 1mm  {of_t} }}\n\
+        "pub structure def Least {{ param t : Length = 1mm  minimize t }}\n\
+         pub structure def Down {{ param t : Length = 1mm  {of_t} }}\n\
          structure def Holds {{ param t : Length = 1mm  sub g : Down {{ t = self.t }} }}"
     );
     let lines = [

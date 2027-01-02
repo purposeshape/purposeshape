@@ -82,6 +82,45 @@ pub(crate) fn may_make_another_looking_into(
     })
 }
 
+/// How many nodes of `tree` may make an instance, by rule B's test.
+pub(crate) fn makers_in(tree: &CompiledExpr) -> usize {
+    let mut count = 0;
+    tree.walk(&mut |node| count += usize::from(makes_here(node)));
+    count
+}
+
+/// Whether evaluating `tree` may make more than one instance, looking into
+/// the bodies of `functions`, which must hold every function written in
+/// source that `tree` reaches: more than one node, of it or of a body, may
+/// make one by the finer test's per-node rule, or a function is called, or
+/// named, other than by one call.
+pub(crate) fn may_make_several_looking_into(
+    tree: &CompiledExpr,
+    functions: &[CompiledFunction],
+) -> bool {
+    let defaults = functions.iter().flat_map(|function| {
+        let defaults = function.param_defaults.iter();
+        defaults.flatten()
+    });
+    let trees = || {
+        [tree]
+            .into_iter()
+            .chain(functions.iter().flat_map(body_trees))
+    };
+    let makers: usize = trees()
+        .chain(defaults)
+        .map(|tree| makers(tree, functions))
+        .sum();
+    let mut calls = 0;
+    for tree in trees() {
+        tree.walk(&mut |node| {
+            let call = matches!(node.kind, CompiledExprKind::UserFunctionCall { .. });
+            calls += usize::from(call);
+        });
+    }
+    makers > 1 || calls != functions.len()
+}
+
 /// Whether any node of `tree` may make an instance, by the finer test's
 /// per-node rule.
 fn makes_anywhere(tree: &CompiledExpr, functions: &[CompiledFunction]) -> bool {

@@ -65,9 +65,9 @@ use crate::member_table::MemberTable;
 use crate::names::Names;
 use crate::reached_directly::DirectRoutes;
 use crate::table_affects::{
-    BelowGiven, BelowGuards, BelowReach, BelowTies, ClaimHops, GuardAffects, HandedPath,
-    InputsReached, InstanceBelow, ObjectiveAffects, Reach, Reached, Source, SourceAffects,
-    TableAffects, TermAffects, TieClass, WriterRead,
+    BelowGiven, BelowGuards, BelowReach, BelowTies, BracesObjective, ClaimHops, GuardAffects,
+    HandedPath, InputsReached, InstanceBelow, ObjectiveAffects, Reach, Reached, Source,
+    SourceAffects, TableAffects, TermAffects, TieClass, WriterRead,
 };
 use crate::table_frame::Frame;
 use crate::table_walk::{Absorb, Written, braces_tables, each_braces_mut, walk};
@@ -243,11 +243,18 @@ fn instances_below_record<'d>(
             steps: steps.to_vec(),
             may_hold_constraint: held.constraint,
             objectives_read_directly_by: ordered(&held.read, order),
-            braces_terms: below
+            braces_objectives: below
                 .iter()
                 .filter(|instance| instance.steps == steps)
-                .flat_map(|instance| &instance.braces_terms)
-                .map(|sources| ordered(sources, order))
+                .filter_map(|instance| Some((instance.declaration?, &instance.braces_terms)))
+                .flat_map(|(declaration, objectives)| {
+                    let objectives = objectives.iter().enumerate();
+                    objectives.map(move |(number, terms)| BracesObjective {
+                        declaration,
+                        number,
+                        terms: terms.iter().map(|term| ordered(term, order)).collect(),
+                    })
+                })
                 .collect(),
         })
         .collect()
@@ -279,7 +286,7 @@ fn braces_record<'d>(
             .map(Source::Handed),
     );
     // By the writer's member each starts at, in its table's order.
-    let mut read = writer_reads(constraints.iter().chain(&terms));
+    let mut read = writer_reads(constraints.iter().chain(terms.iter().flatten()));
     let mut members: Vec<&PathName> = Vec::new();
     walk(&writer.members, &mut Vec::new(), &mut |member, _| {
         members.extend(&member.name);

@@ -58,7 +58,9 @@ use crate::unit::{
     WrittenInstance,
 };
 use crate::unit_id::UnitId;
+use crate::unseen_instances::UnseenInstances;
 use crate::written_auto::is_auto;
+use crate::written_subs::WrittenSubs;
 
 /// One member of a definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -488,6 +490,10 @@ pub(crate) struct LoweredTable {
     /// The assignments its subs' and keyed entries' braces repeat, warned of
     /// once every table is lowered.
     pub(crate) repeated_assignments: RepeatedAssignments,
+    /// The source text of the subs and keyed entries its own text writes.
+    pub(crate) written_subs: WrittenSubs,
+    /// What its forall blocks with no unit may make an instance of.
+    pub(crate) unseen_instances: UnseenInstances,
 }
 
 /// The table of `definition`, declared in `module`, whose existing-compile
@@ -548,6 +554,8 @@ pub(crate) fn lower_definition<'p, 'm>(
         argument_names: ArgumentNames::default(),
         path_arguments: PathArguments::default(),
         repeated_assignments: RepeatedAssignments::default(),
+        written_subs: WrittenSubs::default(),
+        unseen_instances: UnseenInstances::default(),
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
@@ -626,6 +634,8 @@ pub(crate) fn lower_purpose<'p, 'm>(
         argument_names: ArgumentNames::default(),
         path_arguments: PathArguments::default(),
         repeated_assignments: RepeatedAssignments::default(),
+        written_subs: WrittenSubs::default(),
+        unseen_instances: UnseenInstances::default(),
         diagnostics,
     };
     let mut members: Vec<Member> = purpose
@@ -737,6 +747,12 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
     /// holds.
     fn under_guard(&self) -> bool {
         !self.guards.is_empty()
+    }
+
+    /// Whether the members are written in the definition's own text, in no
+    /// braces and no port's body.
+    fn in_own_text(&self) -> bool {
+        self.braces.is_none() && self.port.is_none()
     }
 
     /// The guards a member written here with `guard` of its own is under:
@@ -1029,6 +1045,8 @@ struct Lowering<'l> {
     argument_names: ArgumentNames,
     path_arguments: PathArguments,
     repeated_assignments: RepeatedAssignments,
+    written_subs: WrittenSubs,
+    unseen_instances: UnseenInstances,
     diagnostics: &'l mut Vec<Diagnostic>,
 }
 
@@ -1070,6 +1088,8 @@ impl<'l> Lowering<'l> {
             argument_names: self.argument_names,
             path_arguments: self.path_arguments,
             repeated_assignments: self.repeated_assignments,
+            written_subs: self.written_subs,
+            unseen_instances: self.unseen_instances,
         }
     }
 
@@ -1106,6 +1126,11 @@ impl<'l> Lowering<'l> {
         written: &WrittenIn<'_, '_>,
         numbering: &mut Numbering,
     ) -> Member {
+        if let MemberDecl::Sub(sub) = decl
+            && written.in_own_text()
+        {
+            self.written_subs.record(sub, written.names);
+        }
         let rejected = self.rejects(decl, written);
         let definition_scope = UnitScope {
             local: own_scope(self.scope, self.own_names, written),
@@ -1153,6 +1178,10 @@ impl<'l> Lowering<'l> {
             | MemberDecl::ForallConnect(_)
             | MemberDecl::Relate(_) => self.unlowered_member(decl, &site),
         };
+        if form.unit.is_none() {
+            self.unseen_instances
+                .record(decl, written.names, self.modules);
+        }
         form.into_member(
             decl,
             written,
@@ -1449,8 +1478,7 @@ impl<'l> Lowering<'l> {
             (Vec::new(), Vec::new(), None)
         };
         if instance.is_some()
-            && written.braces.is_none()
-            && written.port.is_none()
+            && written.in_own_text()
             && let Some(target) = recursion_target(&declared.declared_type)
         {
             self.sub_edges.push(SubEdge {

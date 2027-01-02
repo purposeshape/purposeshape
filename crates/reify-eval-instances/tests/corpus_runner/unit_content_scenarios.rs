@@ -8,9 +8,9 @@
 use std::collections::HashSet;
 
 use reify_ast::{ColonBody, Expr, ExprKind, FnDef, MemberDecl, SubForm};
-use reify_core::{DefinitionName, PathName, Severity, SourceSpan};
+use reify_core::{DefinitionName, DiagnosticCode, PathName, PathStep, Severity, SourceSpan};
 use reify_eval_source::{
-    Argument, ArgumentScope, Definition, Marks, Member, MemberOrigin, SourceOutput, UnitId,
+    Argument, ArgumentScope, ConstraintReads, Definition, Marks, Member, MemberOrigin, SourceOutput, UnitId,
     compile_entry,
 };
 
@@ -69,6 +69,15 @@ fn entry_text(entry: &LoadedEntry) -> &str {
 /// expects one: a rejection whose rule a later leaf builds may report errors
 /// on the way.
 fn compiled(entry: &LoadedEntry, text: &str) -> Result<SourceOutput, Problem> {
+    compiled_sparing(entry, text, None)
+}
+
+/// As [`compiled`], an error of the code `spared` being none.
+fn compiled_sparing(
+    entry: &LoadedEntry,
+    text: &str,
+    spared: Option<DiagnosticCode>,
+) -> Result<SourceOutput, Problem> {
     let Some(file) = entry_file(entry) else {
         return Err(Problem::new(&entry.id, "has no one entry file to compile"));
     };
@@ -83,7 +92,8 @@ fn compiled(entry: &LoadedEntry, text: &str) -> Result<SourceOutput, Problem> {
         && let Some(error) = output
             .diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.severity == Severity::Error)
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .find(|diagnostic| spared.is_none() || diagnostic.code != spared)
     {
         return Err(Problem::new(
             &entry.id,
@@ -421,6 +431,19 @@ fn list_differences(before: &SourceOutput, after: &SourceOutput) -> Vec<String> 
         .collect()
 }
 
+/// What the constraints `reads` are of read that is decided below them, but
+/// for the lines that would claim it, which are source text: a respelling
+/// changes them.
+fn reads_below(reads: &[ConstraintReads]) -> Vec<(&[PathStep], &[PathStep], &DefinitionName)> {
+    reads
+        .iter()
+        .flat_map(|reads| {
+            let unknowns = reads.unknowns.iter();
+            unknowns.map(|unknown| (&reads.at[..], &unknown.at[..], &unknown.decided_in))
+        })
+        .collect()
+}
+
 /// The parts in which two definitions differ.
 fn definition_differences(before: &Definition, after: &Definition) -> Vec<&'static str> {
     let Definition {
@@ -429,10 +452,12 @@ fn definition_differences(before: &Definition, after: &Definition) -> Vec<&'stat
         members,
         units,
         argument_texts,
+        constraint_reads,
         uses,
         marks: Marks {
             test,
             needs_type_arguments,
+            public,
         },
         own_precision,
         module_precision,
@@ -443,12 +468,17 @@ fn definition_differences(before: &Definition, after: &Definition) -> Vec<&'stat
         ("member table", *members == after.members),
         ("units", *units == after.units),
         ("argument texts", *argument_texts == after.argument_texts),
+        (
+            "constraint reads",
+            reads_below(constraint_reads) == reads_below(&after.constraint_reads),
+        ),
         ("uses", *uses == after.uses),
         ("test", *test == after.marks.test),
         (
             "needs type arguments",
             *needs_type_arguments == after.marks.needs_type_arguments,
         ),
+        ("public", *public == after.marks.public),
         ("own precision", *own_precision == after.own_precision),
         ("module precision", *module_precision == after.module_precision),
     ]
@@ -567,7 +597,10 @@ fn scenario_c1() {
                 ));
                 continue;
             };
-            let output = match compiled(entry, &copied) {
+            // No line of the source uses the copy, so no use gives an
+            // objective of it an unknown that only a use gives.
+            let spared = Some(DiagnosticCode::ObjectiveInert);
+            let output = match compiled_sparing(entry, &copied, spared) {
                 Ok(output) => output,
                 Err(problem) => {
                     source_problems.push(Problem::new(&subject, format!("copied, {problem}")));

@@ -56,7 +56,7 @@ use std::convert::Infallible;
 
 use reify_core::{DefinitionName, InstancePath};
 use reify_eval_instances::{
-    CoreReport, DemandError, GapAnswer, Host, HostAnswer, Loaded, MeasureAnswer, MemberKinds,
+    CoreReport, DemandError, GapAnswer, HintAnswer, Host, HostAnswer, Loaded, MeasureAnswer, MemberKinds,
     Settings,
 };
 use reify_eval_kind_checks::{Answered, FreshMismatch, order_check};
@@ -72,6 +72,7 @@ use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::entry::GeometryMemberRow;
 use crate::expectation::{Expectation, Form};
 use crate::gap_check;
+use crate::hint_check;
 use crate::identity_check::{self, IdentityRuns};
 use crate::measure_check;
 use crate::needs::Need;
@@ -94,7 +95,8 @@ pub type Answers = HashMap<InstancePath, Asked>;
 /// What the host answered beside the paths asked, after them in the same
 /// session, by path: where the gap of the verdict at each `gap` row's path
 /// starts (`Host::gap`), the measure of the constraint at each `measure`
-/// row's path (`Host::measure`), by the unknown asked, the solve of the
+/// row's path (`Host::measure`), the hint of the constraint at each `hint`
+/// row's path (`Host::hint`), by the unknown asked, the solve of the
 /// group holding each `ranks` row's first unknown (`Host::solve`), where
 /// the failure of the answer at each failure row's path pinning
 /// `blocked_by` starts (`Host::blocked_by`), and, by the unknown asked, the
@@ -106,6 +108,7 @@ pub type Answers = HashMap<InstancePath, Asked>;
 pub struct Beside {
     pub gaps: HashMap<InstancePath, Result<Option<GapAnswer>, DemandError>>,
     pub measures: HashMap<InstancePath, Result<MeasureAnswer, DemandError>>,
+    pub hints: HashMap<InstancePath, Result<Option<HintAnswer>, DemandError>>,
     pub solves: HashMap<InstancePath, Asked>,
     pub blocked: HashMap<InstancePath, Blocked>,
     pub reports: HashMap<InstancePath, Asked>,
@@ -113,7 +116,7 @@ pub struct Beside {
 }
 
 /// The paths of the rows whose comparison is asked beside the paths: each
-/// `gap` row's and each `measure` row's, the unknown whose group's solve
+/// `gap` row's, each `measure` row's and each `hint` row's, the unknown whose group's solve
 /// each `ranks` row is compared against (`ranks_check::solve_unknown`),
 /// each failure row's pinning `blocked_by`, and each `solves` path a
 /// `report` row names, each once, in row order.
@@ -121,6 +124,7 @@ pub struct Beside {
 pub struct BesidePaths<'r> {
     pub gaps: Vec<&'r InstancePath>,
     pub measures: Vec<&'r InstancePath>,
+    pub hints: Vec<&'r InstancePath>,
     pub solves: Vec<InstancePath>,
     pub blocked: Vec<&'r InstancePath>,
     pub reports: Vec<InstancePath>,
@@ -322,7 +326,8 @@ fn answer_problems_at(
 
 /// The path of each `gap` row of `rows`, where the host is asked where a
 /// verdict's gap starts, of each `measure` row, where it is asked the
-/// constraint's measure, of each failure row pinning `blocked_by`, where
+/// constraint's measure, of each `hint` row, where it is asked its hint,
+/// of each failure row pinning `blocked_by`, where
 /// it is asked where the failure starts, and each `solves` path a `report`
 /// row names, whose groups' report nodes are asked, each once, in row
 /// order.
@@ -332,6 +337,7 @@ pub fn beside_paths<'r>(rows: &[(&'r InstancePath, &Form)]) -> BesidePaths<'r> {
         let listed = match form {
             Form::Gap(_) => &mut paths.gaps,
             Form::Measure(_) => &mut paths.measures,
+            Form::Hint(_) => &mut paths.hints,
             Form::Failure(failure) if failure.blocked_by.is_some() => &mut paths.blocked,
             Form::Report(report) => {
                 for solves in &report.solves {
@@ -523,7 +529,8 @@ pub fn entry_kinds(entry: &LoadedEntry) -> MemberKinds {
 /// crate's kinds loaded with `kinds` under `settings` given `solving`, then what is
 /// asked `beside` them: where the gap of the verdict at each of its gap
 /// paths starts, the measure of the constraint at each of its measure
-/// paths, the solve of the group holding each of its unknowns, where the
+/// paths, the hint of that at each of its hint paths, the solve of the
+/// group holding each of its unknowns, where the
 /// failure at each of its blocked paths starts, and the report node of
 /// each group of the planning node answered at each of its report paths;
 /// and what the host's core reported of itself meanwhile.
@@ -547,6 +554,11 @@ pub fn asked_fresh<'p>(
         .measures
         .iter()
         .map(|path| ((*path).clone(), host.measure(&loaded, path)))
+        .collect();
+    let hints = beside
+        .hints
+        .iter()
+        .map(|path| ((*path).clone(), host.hint(&loaded, path)))
         .collect();
     let solves = beside
         .solves
@@ -573,6 +585,7 @@ pub fn asked_fresh<'p>(
     let beside = Beside {
         gaps,
         measures,
+        hints,
         solves,
         blocked,
         reports,
@@ -608,8 +621,8 @@ pub fn ask<'p>(
 
 /// How the answers, and what was asked `beside` them, miss the row at
 /// `path`; none where they meet it, or where a path could not be asked,
-/// which is its own problem. A `gap` or `measure` row whose run asked no
-/// gap or measure, and an identity row whose run compared no identity, is
+/// which is its own problem. A `gap`, `measure` or `hint` row whose run
+/// asked none, and an identity row whose run compared no identity, is
 /// a miss.
 fn row_mismatch(
     path: &InstancePath,
@@ -631,6 +644,10 @@ fn row_mismatch(
         Form::Measure(measure) => Some(match beside.measures.get(path) {
             Some(answer) => measure_check::measure_mismatch(path, measure, answer),
             None => Some("its run asked the host no measure".into()),
+        }),
+        Form::Hint(items) => Some(match beside.hints.get(path) {
+            Some(answer) => hint_check::hint_mismatch(path, items, answer),
+            None => Some("its run asked the host no hint".into()),
         }),
         Form::Identity { other, identical } => Some(
             match beside.identities.get(&(path.clone(), other.clone())) {
@@ -661,7 +678,8 @@ fn row_mismatch(
     if let Some(missed) = relation {
         return missed.map(|what| format!("`{path}`: {what}"));
     }
-    let Ok(answer) = &answers[&asked_in(path, form, nodes)] else {
+    let asked = asked_in(path, form, nodes);
+    let Ok(answer) = &answers[&asked] else {
         return None;
     };
     match form {
@@ -678,7 +696,7 @@ fn row_mismatch(
         }
         Form::Groups(groups) => answer_check::groups_mismatch(path, groups, answer)
             .map(|what| format!("`{path}`: {what}")),
-        form => answer_check::mismatch(path, form, answer, beside.blocked.get(path))
+        form => answer_check::mismatch(path, &asked, form, answer, beside.blocked.get(path))
             .map(|what| format!("`{path}`: {what}")),
     }
 }
@@ -693,10 +711,11 @@ fn halved_row_mismatch(
     answers: &Answers,
     nodes: &DecisionNodes,
 ) -> Option<String> {
-    let Ok(answer) = &answers[&asked_in(path, form, nodes)] else {
+    let asked = asked_in(path, form, nodes);
+    let Ok(answer) = &answers[&asked] else {
         return None;
     };
-    answer_check::halved_mismatch(path, form, answer).map(|what| format!("`{path}`: {what}"))
+    answer_check::halved_mismatch(path, &asked, form, answer).map(|what| format!("`{path}`: {what}"))
 }
 
 #[test]

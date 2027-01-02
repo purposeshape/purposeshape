@@ -467,7 +467,7 @@ fn a_value_only_an_objective_reads_is_given_by_path_as_by_name() {
         ),
     ] {
         let definitions = format!(
-            "{TWO}structure def Deep {{ param w : Length = 1mm  sub leaf : LeafW {{ w = self.w  \
+            "{TWO}pub structure def Deep {{ param w : Length = 1mm  sub leaf : LeafW {{ w = self.w  \
              maximize t * w }} }}\n\
              structure def Mid {{ param x : Length = auto  {mid} }}\n"
         );

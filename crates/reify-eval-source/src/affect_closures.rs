@@ -194,6 +194,11 @@ struct How<'a> {
 /// reach it.
 pub(crate) struct BelowInstance<'d> {
     pub(crate) steps: Vec<PathStep>,
+    /// Which of the declarations writing it this is, by position in table
+    /// order, as [`crate::direct_reads::LineBraces::declaration`] counts
+    /// them; `None` for one no declaration writes: one a value makes, and a
+    /// list's elements.
+    pub(crate) declaration: Option<usize>,
     /// Its definition in the form it takes there, where the pass knows it.
     pub(crate) target: Option<Form<'d>>,
     /// What the source tells of what is inside it, or inside each element of a
@@ -209,10 +214,10 @@ pub(crate) struct BelowInstance<'d> {
     /// Per constraint its braces write: the sources, in the owner's terms,
     /// that can affect it.
     pub(crate) braces: Vec<Sources>,
-    /// Per term of each objective its braces write, in table order, the same,
-    /// and what decides whether the instance is there, which the term is under
-    /// as one of the owner's own body is under its guards.
-    pub(crate) braces_terms: Vec<Sources>,
+    /// Per objective its braces write, in table order, per term of it, the
+    /// same, and what decides whether the instance is there, which the term is
+    /// under as one of the owner's own body is under its guards.
+    pub(crate) braces_terms: Vec<Vec<Sources>>,
     /// Per objective its braces write, in table order: what it reads
     /// ([`AffectClosures::objective_sources`]), in the owner's terms.
     pub(crate) braces_objectives: Vec<Sources>,
@@ -230,6 +235,7 @@ impl BelowInstance<'_> {
     fn unseen(steps: Vec<PathStep>, whole: Sources) -> Self {
         Self {
             steps,
+            declaration: None,
             target: None,
             contents: Contents::Unseen,
             whole,
@@ -257,7 +263,8 @@ struct BracesLine {
 #[derive(Default)]
 struct BracesLines {
     constraints: Vec<BracesLine>,
-    terms: Vec<BracesLine>,
+    /// Per objective, its terms.
+    terms: Vec<Vec<BracesLine>>,
 }
 
 /// What can affect each thing of each form of each definition a program
@@ -1009,7 +1016,7 @@ impl<'d> AffectClosures<'_, 'd> {
     }
 
     /// What can affect each term of each objective of `table`, in `frame`,
-    /// in table order, its expressions looked through `let`s in `term_frame`;
+    /// by objective in table order, its expressions looked through `let`s in `term_frame`;
     /// with `lift`, in the writer's terms.
     pub(crate) fn table_terms(
         &self,
@@ -1017,12 +1024,12 @@ impl<'d> AffectClosures<'_, 'd> {
         term_frame: LetFrame<'d>,
         table: &'d MemberTable,
         lift: Option<&BelowKey>,
-    ) -> Vec<Sources> {
+    ) -> Vec<Vec<Sources>> {
         let mut found = Vec::new();
         walk(table, &mut Vec::new(), &mut |member, enclosing| {
             if member.objective.is_some() {
                 let terms = self.objective_terms(frame, term_frame, member, enclosing, lift);
-                found.extend(terms.into_iter().map(|(_, sources)| sources));
+                found.push(terms.into_iter().map(|(_, sources)| sources).collect());
             }
         });
         found
@@ -1074,16 +1081,24 @@ impl<'d> AffectClosures<'_, 'd> {
         };
         let frame = Frame::braces(target, form, Some(table));
         let term_frame = LetFrame::braces(target.definition, table, form.definition);
-        let in_both = |read: &dyn Fn(Option<&BelowKey>) -> Vec<Sources>| {
-            read(None)
-                .into_iter()
-                .zip(read(Some(&below.key)))
+        let in_both = |own: Vec<Sources>, in_writer: Vec<Sources>| {
+            own.into_iter()
+                .zip(in_writer)
                 .map(|(own, in_writer)| BracesLine { own, in_writer })
                 .collect()
         };
+        let lift = Some(&below.key);
+        let terms = |lift| self.table_terms(frame, term_frame, table, lift);
         BracesLines {
-            constraints: in_both(&|lift| self.table_constraints(frame, table, lift)),
-            terms: in_both(&|lift| self.table_terms(frame, term_frame, table, lift)),
+            constraints: in_both(
+                self.table_constraints(frame, table, None),
+                self.table_constraints(frame, table, lift),
+            ),
+            terms: terms(None)
+                .into_iter()
+                .zip(terms(lift))
+                .map(|(own, in_writer)| in_both(own, in_writer))
+                .collect(),
         }
     }
 
@@ -1104,7 +1119,7 @@ impl<'d> AffectClosures<'_, 'd> {
             lines
                 .constraints
                 .iter()
-                .chain(&lines.terms)
+                .chain(lines.terms.iter().flatten())
                 .map(|line| &line.own),
         )
         .into_iter()
@@ -1230,6 +1245,7 @@ impl<'d> AffectClosures<'_, 'd> {
         let frame = Frame::own(form);
         let closures = self.closures(form);
         let mut found = Vec::new();
+        let mut declared: HashMap<&BelowKey, usize> = HashMap::new();
         walk(
             &form.definition.members,
             &mut Vec::new(),
@@ -1245,7 +1261,12 @@ impl<'d> AffectClosures<'_, 'd> {
                     }
                 };
                 for below in self.forms.written(form, member) {
-                    found.push(self.written_instance(form, below, &presence));
+                    let before = declared.entry(&below.key).or_default();
+                    found.push(BelowInstance {
+                        declaration: Some(*before),
+                        ..self.written_instance(form, below, &presence)
+                    });
+                    *before += 1;
                 }
                 if let (Some(name), Some(unit)) = (&member.name, member.unit)
                     && !member.kind.gives_verdict()
@@ -1271,7 +1292,8 @@ impl<'d> AffectClosures<'_, 'd> {
         found
     }
 
-    /// The instance `below` of `form`'s, present under `presence`.
+    /// The instance `below` of `form`'s, present under `presence`, whichever
+    /// of its declarations it is.
     fn written_instance(
         &self,
         form: Form<'d>,
@@ -1312,12 +1334,16 @@ impl<'d> AffectClosures<'_, 'd> {
         };
         BelowInstance {
             steps,
+            declaration: None,
             target: Some(target),
             contents: Contents::written(self.forms, form, below),
             whole: presence.clone(),
             inputs,
             braces: in_writer(constraints).collect(),
-            braces_terms: in_writer(terms).map(present).collect(),
+            braces_terms: terms
+                .into_iter()
+                .map(|terms| in_writer(terms).map(present).collect())
+                .collect(),
             braces_objectives,
             writer,
             given_to_solves,
@@ -1338,6 +1364,7 @@ impl<'d> AffectClosures<'_, 'd> {
         let terms = lines
             .terms
             .iter()
+            .flatten()
             .filter(|line| !line.own.is_disjoint(unknowns));
         writer_reads(lines.constraints.iter().chain(terms).map(|line| &line.own))
     }
@@ -1398,6 +1425,7 @@ impl<'d> AffectClosures<'_, 'd> {
                 PathStep::Member(name.clone()),
                 PathStep::Made(made.chain.clone()),
             ],
+            declaration: None,
             target: Some(target),
             contents: Contents::made(target, unit),
             whole: presence.clone(),
@@ -1468,7 +1496,7 @@ impl<'d> AffectClosures<'_, 'd> {
                     let unknowns = self.unknowns_of(target);
                     let given = fresh.braces_given.entry(below.key.clone()).or_default();
                     let BracesLines { constraints, terms } = self.braces_lines(form, below);
-                    for line in constraints.into_iter().chain(terms) {
+                    for line in constraints.into_iter().chain(terms.into_iter().flatten()) {
                         for unknown in line.own.iter().filter(|source| unknowns.contains(*source)) {
                             given
                                 .entry(unknown.clone())
@@ -1516,7 +1544,8 @@ impl<'d> AffectClosures<'_, 'd> {
         let definition = form.definition;
         let frame = Frame::own(form);
         let mut links = self.table_constraints(frame, &definition.members, None);
-        links.extend(self.table_terms(frame, LetFrame::own(definition), &definition.members, None));
+        let terms = self.table_terms(frame, LetFrame::own(definition), &definition.members, None);
+        links.extend(terms.into_iter().flatten());
         for below in self.below_instances(form) {
             let Some(target) = below.target else {
                 let mut whole = below.whole;
@@ -1544,7 +1573,7 @@ impl<'d> AffectClosures<'_, 'd> {
                 link.extend(below.whole.iter().cloned());
                 links.push(link);
             }
-            links.extend(below.braces_terms);
+            links.extend(below.braces_terms.into_iter().flatten());
         }
         links
     }

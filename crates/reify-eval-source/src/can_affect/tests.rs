@@ -8,8 +8,8 @@ use crate::affects_test_support::{
     writer_below, writer_value,
 };
 use crate::table_affects::{
-    ArgumentReads, BelowGuards, GuardAffects, HandedPath, InputsReached, Reach, Reached, Source,
-    TableAffects, WriterRead, WrittenValue,
+    ArgumentReads, BelowGuards, BracesObjective, GuardAffects, HandedPath, InputsReached, Reach,
+    Reached, Source, TableAffects, WriterRead, WrittenValue,
 };
 
 fn member(text: &str) -> Source {
@@ -759,11 +759,18 @@ fn a_braces_objective_is_affected_by_what_decides_whether_its_sub_is_there() {
     let below: Vec<_> = affects(&output, "Mid")
         .instances_below
         .iter()
-        .map(|below| (below.steps.clone(), below.braces_terms.clone()))
+        .map(|below| (below.steps.clone(), below.braces_objectives.clone()))
         .collect();
     assert_eq!(
         below,
-        vec![(vec![step("other")], vec![sources(&["p", "r"])])]
+        vec![(
+            vec![step("other")],
+            vec![BracesObjective {
+                declaration: 0,
+                number: 0,
+                terms: vec![sources(&["p", "r"])]
+            }]
+        )]
     );
     let classes: Vec<Vec<&str>> = affects(&output, "Top")
         .below_ties
@@ -772,6 +779,53 @@ fn a_braces_objective_is_affected_by_what_decides_whether_its_sub_is_there() {
         .map(|class| names(&class.inputs))
         .collect();
     assert_eq!(classes, vec![vec!["p", "r"]]);
+}
+
+/// The objectives a definition writes in braces are listed on the instance
+/// they are written for, one entry per objective in table order, each as its
+/// terms in the definition's own terms (leaf ψ₅ #12089).
+#[test]
+fn braces_objectives_are_recorded_line_by_line() {
+    let output = accepted(
+        "structure def Plain { param t : Length = 1mm }\n\
+         structure def Mid { param p : Length = 1mm   param r : Length = 1mm\n\
+         sub one : Plain { maximize self.p + self.r   minimize self.r }\n\
+         sub two : Plain   sub three : Plain { minimize self.p } }\n",
+    );
+    let recorded: Vec<_> = affects(&output, "Mid")
+        .instances_below
+        .iter()
+        .map(|below| (below.steps.clone(), below.braces_objectives.clone()))
+        .collect();
+    assert_eq!(
+        recorded,
+        vec![
+            (
+                vec![step("one")],
+                vec![
+                    BracesObjective {
+                        declaration: 0,
+                        number: 0,
+                        terms: vec![sources(&["p"]), sources(&["r"])]
+                    },
+                    BracesObjective {
+                        declaration: 0,
+                        number: 1,
+                        terms: vec![sources(&["r"])]
+                    },
+                ]
+            ),
+            (vec![step("two")], vec![]),
+            (
+                vec![step("three")],
+                vec![BracesObjective {
+                    declaration: 0,
+                    number: 0,
+                    terms: vec![sources(&["p"])]
+                }]
+            ),
+        ]
+    );
 }
 
 /// What an instance below's own solves are given of what its braces read of
