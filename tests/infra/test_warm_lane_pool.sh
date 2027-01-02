@@ -65,6 +65,14 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # shellcheck source=tests/infra/warm_lane_pool_harness_lib.sh
 source "$SCRIPT_DIR/warm_lane_pool_harness_lib.sh"
 
+# The stubbed seed Block FC drives: run_helper, reset_calls and CALLS_FILE.
+[ -f "$SCRIPT_DIR/seed_warm_lane_harness_lib.sh" ] || {
+    echo "ERROR: seed_warm_lane_harness_lib.sh not found at $SCRIPT_DIR/seed_warm_lane_harness_lib.sh"
+    exit 1
+}
+# shellcheck source=tests/infra/seed_warm_lane_harness_lib.sh
+source "$SCRIPT_DIR/seed_warm_lane_harness_lib.sh"
+
 # slot_holder_handshake_lib.sh (task 6247) — home of the causal holder-handshake
 # barriers (holder_wait_for_marker) that stand in for a fixed pause after
 # backgrounding a reader.
@@ -102,87 +110,9 @@ trap cleanup EXIT
 # CANONICAL WIRING CONTRACT comment in tests/infra/test_helpers.sh.
 init_isolated_lane_root test-warm-pool
 
-# ─────────────────────────────────────────────────────────────────────────────
-# PATH-stub infrastructure (reused from test_seed_warm_lane.sh)
-# Used by Block FC to exercise the fail-closed guards of seed-warm-lane.sh
-# without a real reflink substrate.
-#
-# Stubs record every invocation to CALLS_FILE. Behaviour knobs:
-#   REIFY_TEST_REFLINK_OK   — cp stub: "1" → exit 0; else print error + exit 1
-#   REIFY_TEST_GIT_DIFF_FILES — git stub: emitted on diff --name-only
-#   REIFY_TEST_GIT_HEAD     — git stub: emitted on rev-parse HEAD
-# ─────────────────────────────────────────────────────────────────────────────
-STUB_DIR="$(mktemp -d /tmp/test-warm-pool-stub-XXXXXX)"
-_TMPDIRS+=("$STUB_DIR")
-
-CALLS_FILE="$(mktemp /tmp/test-warm-pool-calls-XXXXXX)"
-_TMPDIRS+=("$CALLS_FILE")
-
-ERR_FILE="$(mktemp /tmp/test-warm-pool-err-XXXXXX)"
-_TMPDIRS+=("$ERR_FILE")
-
-# cp stub: record argv; REIFY_TEST_REFLINK_OK=1 → exit 0, else error + exit 1
-cat > "$STUB_DIR/cp" << 'STUB_EOF'
-#!/usr/bin/env bash
-echo "cp $*" >> "${REIFY_TEST_CALLS_FILE:-/dev/null}"
-if [ "${REIFY_TEST_REFLINK_OK:-}" = "1" ]; then
-    exit 0
-fi
-echo "cp: failed to clone: Operation not supported" >&2
-exit 1
-STUB_EOF
-chmod +x "$STUB_DIR/cp"
-
-# find stub: record argv, exit 0 (no-op; real mtime tests use real find)
-cat > "$STUB_DIR/find" << 'STUB_EOF'
-#!/usr/bin/env bash
-echo "find $*" >> "${REIFY_TEST_CALLS_FILE:-/dev/null}"
-exit 0
-STUB_EOF
-chmod +x "$STUB_DIR/find"
-
-# touch stub: record argv, exit 0 (no-op)
-cat > "$STUB_DIR/touch" << 'STUB_EOF'
-#!/usr/bin/env bash
-echo "touch $*" >> "${REIFY_TEST_CALLS_FILE:-/dev/null}"
-exit 0
-STUB_EOF
-chmod +x "$STUB_DIR/touch"
-
-# git stub: record argv; controlled diff/rev-parse output via env vars
-cat > "$STUB_DIR/git" << 'STUB_EOF'
-#!/usr/bin/env bash
-echo "git $*" >> "${REIFY_TEST_CALLS_FILE:-/dev/null}"
-for arg in "$@"; do
-    if [ "$arg" = "--name-only" ]; then
-        printf "%s\n" "${REIFY_TEST_GIT_DIFF_FILES:-}"
-        exit 0
-    fi
-done
-for arg in "$@"; do
-    if [ "$arg" = "rev-parse" ]; then
-        echo "${REIFY_TEST_GIT_HEAD:-abc1234}"
-        exit 0
-    fi
-done
-exit 0
-STUB_EOF
-chmod +x "$STUB_DIR/git"
-
-# run_helper — invoke SEED_SCRIPT under stub PATH; capture OUT/ERR_OUT/RC.
-run_helper() {
-    local rc=0
-    > "$ERR_FILE"
-    OUT="$(
-        REIFY_TEST_CALLS_FILE="$CALLS_FILE" \
-        PATH="$STUB_DIR:$PATH" \
-            bash "$SEED_SCRIPT" "$@" 2>"$ERR_FILE"
-    )" || rc=$?
-    ERR_OUT="$(cat "$ERR_FILE")"
-    RC=$rc
-}
-
-reset_calls() { > "$CALLS_FILE"; }
+# Block FC's seed stubs. seed_harness_init and not seed_suite_init, because this
+# suite owns its EXIT trap.
+seed_harness_init
 
 # _seed_lane_capture <label> <target_dir> <seed invocation...>
 #   Shared caller-obligation guard for every SEED-MODE (CoW-clone) call site in
@@ -911,37 +841,23 @@ scripts/seed-warm-lane.sh|scripts/refresh-warm-base.sh|scripts/warm-lane-preflig
 # ─────────────────────────────────────────────────────────────────────────────
 # Block FC — Fail-closed wiring (ALWAYS-RUN; no real substrate needed)
 #
-# Exercises the integration-level guards via the PATH-stub idiom reused from
-# test_seed_warm_lane.sh:  STUB_DIR with cp/find/touch/git stubs recording
-# argv to CALLS_FILE, run_helper capturing OUT/ERR_OUT/RC separately.
-#
-# Stubs + run_helper + reset_calls are defined in the fixture prelude above.
+# Exercises the integration-level guards. FC1 and FC2 run the real seed with
+# seed_warm_lane_harness_lib.sh's cp/find/touch/git stubs on PATH. They pin
+# REIFY_WARM_LANE_MOUNT empty: it is one of this suite's own knobs, and when it
+# is set the seed refuses a lane outside that mount before it reaches cp.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block FC: fail-closed wiring (B5/B2/preflight) ---"
 
 # ── FC fixture: a base dir whose build-config stamp records a DIFFERENT RUSTFLAGS
-FC_BASE_PARENT="$(mktemp -d /tmp/test-warm-pool-FC-base-XXXXXX)"
-FC_BASE="$FC_BASE_PARENT/target"
-# FC_LANE/FC_LANE2 are LANE_DIR args passed to run_helper -> SEED_SCRIPT, whose
-# --fresh-checkout acquire-time lane-lock flocks the SIBLING path
-# "${LANE_DIR}.lock" (scripts/seed-warm-lane.sh) -- a path OUTSIDE whatever
-# directory is registered in _TMPDIRS. A bare `mktemp -d /tmp/...` registered
-# directly (as this used to do) leaves that sibling .lock unreachable by
-# `rm -rf` on the registered dir, leaking it into machine-shared /tmp on every
-# green run (task #5628; same shape task #5609 fixed for
-# tests/infra/test_seed_warm_lane.sh). Nesting each lane under a private
-# per-run parent -- and registering ONLY the parent -- makes the sibling lock
-# a child of the registered dir, so `rm -rf "$FC_LANE_ROOT"` reclaims it.
-FC_LANE_ROOT="$(mktemp -d /tmp/test-warm-pool-FC-lane-root-XXXXXX)"
-_TMPDIRS+=("$FC_BASE_PARENT" "$FC_LANE_ROOT")
-FC_LANE="$(mktemp -d "$FC_LANE_ROOT/FC-lane-XXXXXX")"
+FC_BASE="$(_make_base FC RUSTFLAGS=original-flags INVOCATION=)/target"
+FC_LANE="$(make_isolated_lane FC)"
 mkdir -p "$FC_BASE"
-_write_build_config_stamp "$FC_BASE" "RUSTFLAGS=original-flags" "INVOCATION="
 
 # ── FC1: B5 — RUSTFLAGS mismatch → non-zero exit, actionable stderr, empty stdout, cp not called
 reset_calls
-RUSTFLAGS="different-flags" run_helper "$FC_BASE" "$FC_LANE" --fresh-checkout
+REIFY_WARM_LANE_MOUNT="" RUSTFLAGS="different-flags" \
+    run_helper "$FC_BASE" "$FC_LANE" --fresh-checkout
 assert "FC1: RUSTFLAGS mismatch exits non-zero (B5)" test "$RC" -ne 0
 assert "FC1: stderr names RUSTFLAGS mismatch (actionable)" \
     bash -c 'printf "%s\n" "$1" | grep -qi "RUSTFLAGS"' _ "$ERR_OUT"
@@ -951,12 +867,9 @@ assert "FC1: cp never invoked on RUSTFLAGS mismatch (guard fires first)" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
 # ── FC2: B2 — reflink-failure → non-zero exit with actionable message
-# Nested under FC_LANE_ROOT (see FC_LANE comment above) — NOT registered as
-# its own _TMPDIRS entry — so its sibling ${FC_LANE2}.lock is reclaimed by
-# the existing `rm -rf "$FC_LANE_ROOT"` rather than leaking into bare /tmp.
-FC_LANE2="$(mktemp -d "$FC_LANE_ROOT/FC-lane2-XXXXXX")"
+FC_LANE2="$(make_isolated_lane FC2)"
 reset_calls
-RUSTFLAGS="original-flags" REIFY_TEST_REFLINK_OK=0 \
+REIFY_WARM_LANE_MOUNT="" RUSTFLAGS="original-flags" REIFY_TEST_REFLINK_OK=0 \
     run_helper "$FC_BASE" "$FC_LANE2" --fresh-checkout
 assert "FC2: cp failure (non-reflink FS) exits non-zero (B2)" test "$RC" -ne 0
 assert "FC2: stderr names reflink failure (actionable)" \
