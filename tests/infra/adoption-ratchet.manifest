@@ -83,6 +83,10 @@ seed-harness-copy | ^ *((run_helper|run_helper_real|reset_calls|_wait_until|_cal
 # warm_lane_pool_harness_lib.sh, so no test_warm_lane_pool*.sh suite defines a
 # copy of its own.
 pool-harness-copy | ^ *(detect_substrate|detect_private_substrate|release_substrates|run_passset|_passset_[a-z_]+|_spawn_pinning_reader|_skip)\(\) | tests/infra/test_warm_lane_pool*.sh | 0 | ξ #8723
+# pool-seed-stub-copy: the pool suite's Block FC runs the seed through
+# seed_warm_lane_harness_lib.sh, whose cp and git stubs the suite's own copies
+# had drifted from, so no test_warm_lane_pool*.sh suite builds a stub farm.
+pool-seed-stub-copy | ^ *((run_helper|run_helper_real|reset_calls)\(\)|STUB_DIR=) | tests/infra/test_warm_lane_pool*.sh | 0 | ξ #8723
 # inline-tasks-schema{,-py}: the tasks-table TEST schema's one home is
 # crates/reify-audit/tests/fixtures/tasks_db_schema.sql, so an infra member that
 # still seeds a tasks.db (today test_lane_task_status.sh) reads that file and
