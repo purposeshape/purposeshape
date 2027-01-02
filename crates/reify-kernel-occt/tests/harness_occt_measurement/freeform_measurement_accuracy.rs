@@ -265,3 +265,94 @@ fn outward_curve_offset_grows_a_slender_ellipse() {
         );
     }
 }
+
+// ---- Area -------------------------------------------------------------------
+
+/// The ellipse with semi-axes 20 and 1 mm, 10 mm tall.
+fn ellipse_prism(kernel: &mut OcctKernel) -> GeometryHandleId {
+    let profile = ellipse(kernel, 0.020, 0.001);
+    let distance = metres(0.010);
+    build(kernel, GeometryOp::Extrude { profile, distance })
+}
+
+/// The ellipsoid with semi-axes 30, 10, 10 mm.
+fn scaled_sphere(kernel: &mut OcctKernel) -> GeometryHandleId {
+    let radius = metres(0.010);
+    let target = build(kernel, GeometryOp::Sphere { radius });
+    let (sx, sy, sz) = (3.0, 1.0, 1.0);
+    build(kernel, GeometryOp::ScaleNonUniform { target, sx, sy, sz })
+}
+
+/// Circles of radius 10, 20, 10 mm at z = 0, 15, 30 mm, lofted.
+fn circular_loft(kernel: &mut OcctKernel) -> GeometryHandleId {
+    let profiles = [(0.010, 0.0), (0.020, 0.015), (0.010, 0.030)]
+        .map(|(radius, z)| kernel.store_circle_wire_for_test(radius, z))
+        .to_vec();
+    build(kernel, GeometryOp::Loft { profiles })
+}
+
+fn pipe(kernel: &mut OcctKernel, path: GeometryHandleId, radius: f64) -> GeometryHandleId {
+    let radius = metres(radius);
+    build(kernel, GeometryOp::Pipe { path, radius })
+}
+
+fn bezier_pipe(kernel: &mut OcctKernel) -> GeometryHandleId {
+    let path = bezier_curve(kernel, &BEZIER_ARCH);
+    pipe(kernel, path, 0.002)
+}
+
+fn interp_pipe(kernel: &mut OcctKernel) -> GeometryHandleId {
+    let path = interp_curve(kernel);
+    pipe(kernel, path, 0.001)
+}
+
+fn assert_area(kernel: &OcctKernel, what: &str, id: GeometryHandleId, expected: f64) {
+    let area = real(kernel, GeometryQuery::SurfaceArea(id));
+    assert_relative(what, area, expected, 1e-5);
+}
+
+/// Reproduces defect `explore:20270101T152414:3`.
+#[test]
+fn area_is_exact_on_an_ellipse_prism() {
+    let mut kernel = OcctKernel::new();
+    let prism = ellipse_prism(&mut kernel);
+    let (a, b, height) = (0.020, 0.001, 0.010);
+    let expected = height * ellipse_perimeter(a, b) + 2.0 * PI * a * b;
+    assert_area(&kernel, "ellipse prism", prism, expected);
+}
+
+/// Reproduces defect `explore:20270101T152414:3`.
+#[test]
+fn area_is_exact_on_a_scaled_sphere() {
+    let mut kernel = OcctKernel::new();
+    let ellipsoid = scaled_sphere(&mut kernel);
+    let (a, b) = (0.030_f64, 0.010_f64);
+    let e = (1.0 - (b / a).powi(2)).sqrt();
+    let expected = 2.0 * PI * b * b * (1.0 + a / (b * e) * e.asin());
+    assert_area(&kernel, "scaled sphere", ellipsoid, expected);
+}
+
+#[test]
+fn area_is_exact_on_a_circular_loft() {
+    let mut kernel = OcctKernel::new();
+    let loft = circular_loft(&mut kernel);
+    let (end_radius, bulge, height) = (0.010, 0.040, 0.030);
+    let ring = |t: f64| {
+        let radius = end_radius + bulge * t * (1.0 - t);
+        2.0 * PI * radius * (bulge * (1.0 - 2.0 * t)).hypot(height)
+    };
+    let expected = simpson(ring, 0.0, 1.0) + 2.0 * PI * end_radius * end_radius;
+    assert_area(&kernel, "circular loft", loft, expected);
+}
+
+/// Pinned from a 4000 x 4000 midpoint rule over the built lateral surface plus
+/// the exact end discs. Neither the tessellation (#8274) nor `2 pi r L`, which
+/// the built surface misses by about 2e-4, can be the reference.
+#[test]
+fn area_matches_direct_sampling_on_pipes() {
+    let mut kernel = OcctKernel::new();
+    let bezier = bezier_pipe(&mut kernel);
+    assert_area(&kernel, "bezier pipe", bezier, 9.642730629e-4);
+    let interp = interp_pipe(&mut kernel);
+    assert_area(&kernel, "interp pipe", interp, 5.774409500e-4);
+}
