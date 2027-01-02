@@ -61,8 +61,8 @@ static TopoDS_Shape planar_slab_prism(
 //
 // Planar face guarantee: for a planar face the result is a right prism (closed solid)
 // with V = width·Area exactly (GProp-analytic); centroid.z ≈ 0 (symmetric centering).
-// Curved face guarantee: for a surface patch (e.g. cylindrical) the result is a
-// non-degenerate extruded solid with volume > 0 (PRD G6 smoke bar).
+// Curved face: the prism's volume is width × the patch's net area projected along the
+// extrusion direction, so 0 for a full cylinder wall, whose two halves cancel.
 //
 // NOTE — approximation for curved faces: this implementation extracts a single surface
 // normal at the first (U,V) parameter and extrudes the entire face along that one

@@ -271,11 +271,9 @@ pub(crate) fn query(store: &ShapeStore, query: &GeometryQuery) -> Result<Value, 
             // path would default to the origin) routes through the
             // surface-area centroid. Every other repr (Solid, Compound,
             // Wire, Edge, Shell, …) keeps the legacy volume-based path,
-            // preserving existing semantics validated by tests like
+            // preserving existing semantics validated by
             // `center_of_mass_on_non_solid_wire_returns_origin`
-            // (`tests/harness_occt_kernel/mass_properties.rs`) and
-            // `sweep_guided_orientation_differs_from_plain_sweep`
-            // (`tests/harness_occt_measurement/sweep_guided_integration.rs`).
+            // (`tests/harness_occt_kernel/mass_properties.rs`).
             let shape = store.get(*id)?;
             let pt = if store.repr_of(*id)? == BRepKind::Face {
                 ffi::ffi::query_face_centroid(shape).map_err(FfiFault::from)?
