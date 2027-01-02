@@ -42,6 +42,9 @@ pub enum Unclaimable {
         /// the value.
         parameter: Option<PathName>,
     },
+    /// It is inside a value a `let` in the braces of `sub` makes. Braces
+    /// hold no sub, and an `auto` in one of their `let`s is refused.
+    BracesValue { value: PathName, sub: String },
     /// It is inside an element of a collection, where a path does not go.
     Collection { collection: String },
     /// Its sub is written as a call, which takes no path.
@@ -71,6 +74,12 @@ impl fmt::Display for Unclaimable {
                 "{value} is a value; write `{}: auto` in the call that makes it, or declare it \
                  as a sub, to decide it here",
                 parameter.as_str()
+            ),
+            Self::BracesValue { value, sub } => write!(
+                f,
+                "{} is a value in the braces of {sub}, which hold no sub; declare it as a sub \
+                 outside them to decide it here",
+                value.as_str()
             ),
             Self::Collection { collection } => write!(
                 f,

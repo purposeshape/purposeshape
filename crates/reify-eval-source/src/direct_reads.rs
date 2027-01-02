@@ -158,7 +158,8 @@ pub(crate) struct Reads<'d> {
 pub(crate) struct UnknownRead<'d> {
     /// Where its value is, by steps below the instance of the line's
     /// definition, as a reader writes them: a value is passed through by its
-    /// cell's name alone.
+    /// cell alone, which for a `let` in a sub's braces is under
+    /// [`PathStep::Braces`].
     pub(crate) at: Vec<PathStep>,
     /// The instance whose text writes its `auto`, and so decides it, by the
     /// same steps; none for the line's definition's own.
@@ -311,7 +312,8 @@ enum Frame {
 enum Hop {
     Sub(PathName, Option<PathKey>),
     Element(PathName, PathElement),
-    Made(PathName, Frame, UnitId),
+    /// As the value of the cell at these steps.
+    Made(Vec<PathStep>, Frame, UnitId),
 }
 
 /// One line's walk.
@@ -674,7 +676,7 @@ impl<'a, 'd> Reading<'a, 'd> {
                 let at = self.below(place, &argument.parameter);
                 self.unknown(at, writer);
             }
-            Some(unit) => self.value(place, &argument.parameter, frame, unit, rest),
+            Some(unit) => self.value(place, member_cell(&argument.parameter), frame, unit, rest),
             None => self.lost(),
         }
     }
@@ -741,7 +743,9 @@ impl<'a, 'd> Reading<'a, 'd> {
                 let at = self.below(place, name);
                 self.unknown(at, place);
             }
-            Some(unit) => self.value(place, name, Frame::Own(place), unit, rest),
+            Some(unit) => {
+                self.value(place, member_cell(name), Frame::Own(place), unit, rest);
+            }
             None => self.lost(),
         }
     }
@@ -761,9 +765,12 @@ impl<'a, 'd> Reading<'a, 'd> {
             self.lost();
         }
         let frame = Frame::Braces(place);
+        let cell = vec![PathStep::Braces, PathStep::Member(name.clone())];
         for (member, guards) in declared {
             match member.unit {
-                Some(unit) if !member.rejected => self.value(place, name, frame, unit, rest),
+                Some(unit) if !member.rejected => {
+                    self.value(place, cell.clone(), frame, unit, rest);
+                }
                 _ => self.lost(),
             }
             for guard in guards {
@@ -773,11 +780,11 @@ impl<'a, 'd> Reading<'a, 'd> {
     }
 
     /// What a read of `rest` from the value of the unit `id`, standing in
-    /// `frame`, reads. The value is the member `name`'s of `place`.
+    /// `frame`, reads. The value is in the cell at `cell` below `place`.
     fn value(
         &mut self,
         place: PlaceId,
-        name: &PathName,
+        cell: Vec<PathStep>,
         frame: Frame,
         id: UnitId,
         rest: &[PathStep],
@@ -792,8 +799,7 @@ impl<'a, 'd> Reading<'a, 'd> {
             self.lost();
         }
         if let Some(made) = made_value(unit) {
-            let hop = Hop::Made(name.clone(), frame, id);
-            match self.made(place, name, hop, frame, unit, made) {
+            match self.made(place, cell, frame, id, made) {
                 Some(made) => self.steps(made, rest),
                 None => self.lost(),
             }
@@ -804,24 +810,25 @@ impl<'a, 'd> Reading<'a, 'd> {
         }
     }
 
-    /// The instance `made` is, the value of the member `name` of `by`.
+    /// The instance `made` is, which the unit `id`, standing in `frame`,
+    /// makes: the value of the cell at `cell` below `by`.
     fn made(
         &mut self,
         by: PlaceId,
-        name: &PathName,
-        hop: Hop,
+        cell: Vec<PathStep>,
         frame: Frame,
-        unit: &'d Unit,
+        id: UnitId,
         made: MadeValue<'d>,
     ) -> Option<PlaceId> {
         let definition = match made.definition {
             MadeDefinition::Bound(name) => self.program.definition(name),
             MadeDefinition::Named(text) => self.program.named_by(text),
         };
+        let unit = self.units(frame).get(id);
         self.place(
             by,
-            hop,
-            vec![PathStep::Member(name.clone())],
+            Hop::Made(cell.clone(), frame, id),
+            cell,
             definition,
             Held::Made {
                 by,
@@ -1050,6 +1057,11 @@ fn declarations<'t>(table: &'t MemberTable, name: &PathName) -> Vec<(&'t Member,
         }
     });
     found
+}
+
+/// The steps of the cell of the member `name`, below its instance.
+fn member_cell(name: &PathName) -> Vec<PathStep> {
+    vec![PathStep::Member(name.clone())]
 }
 
 /// The steps `rest` takes into a cell's value, past the step that opens it

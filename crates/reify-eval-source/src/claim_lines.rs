@@ -195,8 +195,16 @@ fn blocked(
     };
     let mut holder = inside(name);
     for end in from..at.len() {
-        let PathStep::Member(name) = &at[end] else {
-            panic!("a collection's element is not gone past, and every other hop is a member");
+        let name = match &at[end..] {
+            [PathStep::Member(name), ..] => name,
+            // What only the sub's braces declare, its definition does not.
+            [PathStep::Braces, PathStep::Member(value), ..] => {
+                return Some(Unclaimable::BracesValue {
+                    value: value.clone(),
+                    sub: place_text(&at[..end]),
+                });
+            }
+            _ => panic!("a collection's element is not gone past, and no other hop is left"),
         };
         let declared = declared(&holder.members, name.as_str());
         if end + 1 == at.len() {
