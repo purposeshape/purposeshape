@@ -22,7 +22,8 @@ unit a branch grows in a consolidatable crate: one whose Cargo.toml declares
 harness_consolidatable, read through harness-layout-lib.sh.
 What feeds the ptodo, pdiag, pdoccover and pdrop ratchets is read from the file
 reify-audit embeds, crates/reify-audit/scope-predicates.toml, through auditscope.
-What feeds the manifest fixture-citation gate on a branch is _feeds_manifest_citations' answer here.
+What feeds the manifest fixture-citation gate on a branch is _feeds_manifest_citations' answer here,
+plus any deleted `.ri`.
 
 The lock-charter selector asks scripts/lock-charter-guard.sh itself, so its
 allowlist keeps its one home (docs/notes/verify-pipeline-design.md, "The
@@ -142,6 +143,8 @@ def select_infra(
             lambda path: scopes.pdrop_input(path) or path.startswith(PDROP_SCANNER_PREFIXES),
         ),
         *_branch_ratchet(decision, repo_root, env, MANIFEST_FIXTURE_CITATION_LEAF, _feeds_manifest_citations),
+        # The checker ignores a bare name that a `.ri` outside every fixtures directory shares with a fixture,
+        # so deleting that file can make the name a violation.
         *_branch_ratchet(decision, repo_root, env, MANIFEST_FIXTURE_CITATION_LEAF, _is_ri, "--diff-filter=D"),
         *_staged_whole_tree_gates(decision),
         *lock_charter,
@@ -272,8 +275,8 @@ def _branch_ratchet(
 def _feeds_manifest_citations(path: str) -> bool:
     """A capability manifest, or a `.ri` in a fixtures directory.
 
-    With _is_ri over deleted paths, this may over-select but must never miss an
-    input of scripts/check-manifest-fixture-citations.py.
+    With the deleted-`.ri` trigger in select_infra, this may over-select but
+    must never miss an input of scripts/check-manifest-fixture-citations.py.
     """
     if path.endswith((".capability-manifest.md", ".capability-manifest.yaml")):
         return True
@@ -281,8 +284,6 @@ def _feeds_manifest_citations(path: str) -> bool:
 
 
 def _is_ri(path: str) -> bool:
-    """Any `.ri`: the checker ignores a bare name that a `.ri` outside every fixtures directory shares
-    with a fixture, so deleting that file can make the name a violation."""
     return path.endswith(".ri")
 
 
