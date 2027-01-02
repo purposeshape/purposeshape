@@ -74,8 +74,8 @@ class DocReaders:
 
 
 # Every docs/ file a compiled test reads. A row makes an edit of the doc run
-# Rust and the gui (scripts/reify_verify/scope.py's _classify) and puts its
-# readers in the affected closure; the doc stays inert prose. Union a reader
+# Rust (scripts/reify_verify/scope.py's _classify) and puts its readers in the
+# affected closure; the doc stays inert prose. Union a reader
 # whose own tests open the doc: the edit changes no crate, and a seed would pull
 # in everything that depends on the reader. Seed it only when its library reads
 # the doc, so that its dependents read it too. tests/infra/test_verify_docs_readers.py

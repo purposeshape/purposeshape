@@ -419,6 +419,7 @@ class Signals:
 
 
 NOTHING = Signals()
+RUST = Signals(rust=True)
 GUI = Signals(gui=True)
 RUST_AND_GUI = Signals(rust=True, gui=True)
 EVERYTHING = Signals(rust=True, gui=True, gate=True)
@@ -446,8 +447,9 @@ def _classify(path: str, facts: ScopeFacts) -> Signals:
     if path == GUI_EVENT_CHANNELS:
         return GUI
     if path in COMPILED_DOC_READERS:
-        # No gate signal though a reader may be OCCT-touching: run_occt_gate only labels the plan header.
-        return RUST_AND_GUI
+        # No gui signal: crates read these docs, no script does. No gate signal though a reader may be
+        # OCCT-touching: run_occt_gate only labels the plan header.
+        return RUST
     if fnmatchcase(path, FIXTURE_GLOB):
         return _fixture_signals(path, facts)
     path_facts = facts.paths.get(path)

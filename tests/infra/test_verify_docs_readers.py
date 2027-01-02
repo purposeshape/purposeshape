@@ -170,6 +170,9 @@ class DocsReaders(InClone):
             and site.endswith((RUST, *SCRIPTS))
             and not not_a_live_read(site, doc)
         ]
+        docs = sorted({reader.doc for reader in cls.readers})
+        outcomes = cls.clone.read_each_staged_alone(docs, STAGED_SCOPE)
+        cls.records = {doc: scope_record(outcome) for doc, outcome in outcomes.items()}
 
     @classmethod
     def package_of(cls, site: str) -> str | None:
@@ -194,13 +197,20 @@ class DocsReaders(InClone):
     def test_every_reader_runs_when_its_doc_is_edited(self):
         self.assertTrue(any(reader.package for reader in self.readers), "premise: the census finds a Rust reader")
         self.assertTrue(any(not reader.package for reader in self.readers), "premise: and a TypeScript one")
-        docs = sorted({reader.doc for reader in self.readers})
-        outcomes = self.clone.read_each_staged_alone(docs, STAGED_SCOPE)
-        records = {doc: scope_record(outcome) for doc, outcome in outcomes.items()}
-        missed = [reader.unrun(records[reader.doc]) for reader in self.readers
-                  if not reader.runs_under(records[reader.doc])]
+        missed = [reader.unrun(self.records[reader.doc]) for reader in self.readers
+                  if not reader.runs_under(self.records[reader.doc])]
         if missed:
             self.fail("\n".join(missed))
+
+    def test_only_a_doc_a_script_reads_is_a_frontend_path(self):
+        script_read = {reader.doc for reader in self.readers if reader.package is None}
+        frontend = {doc for doc, record in self.records.items() if record["scope"]["gui_path_signal"]}
+        self.assertTrue(set(self.records) - script_read, "premise: some doc has only Rust readers")
+        self.assertEqual(
+            sorted(frontend), sorted(script_read),
+            f"{CLASSIFIER} sets gui_path_signal, which runs the whole vitest suite, exactly for the docs "
+            "TypeScript or JavaScript reads",
+        )
 
     def test_every_registered_reader_still_reads(self):
         readers = defaultdict(set)
