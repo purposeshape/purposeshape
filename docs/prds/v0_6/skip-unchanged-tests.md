@@ -50,11 +50,25 @@ configuration gives any test (1,200 s today).
   `open` are steps the executor carries out itself, as it does the semaphore's (`plan.py::TestUnitsBegin`,
   `TestUnitsOpen`).
 - No step inherits the three `DF_VERIFY_UNITS*` variables (`environment.py::STEP_DROPPED_ENV`): a verify nested in an
-  infra script would close the outer session. A pass's run step alone is given them back, with three of
-  reify's own for the runner: the pass, the limit and the policy's path (`testunits.py::TestUnits.step_env`). γ and
-  δ add their steps there. The runner drops all of them before it starts a test.
+  infra script would close the outer session. Of a pass's steps its run alone is given them back, with three of
+  reify's own for the runner: the pass, the limit and the policy's path (`testunits.py::TestUnits.step_env`). The
+  runner drops all of them before it starts a test. γ gives them to infra steps too (below); δ adds its steps there.
 - The policy's path is the checkout's real one in every call. `run` executes at `/opt/reify-canon/ws` inside a mount
   namespace, and the collector outside it could not read a file by that name.
+
+**Decided in γ (2027-01-02), the infra scripts.**
+
+- verify opens the session itself before the first infra step, unless a pass's `begin` or `open` has succeeded: with a
+  `begin` whose document names no program (`TestUnits._opened`). In a merge plan the infra steps come before the first
+  Rust `begin`, and a lint has no Rust pass. Measured with the real client: when a step's `run` was the first call, no
+  collector was left running and the session ended `abandoned`; after an opening `begin` from verify's own process it
+  ended `closed` and complete. The call took 2.7 and 3.7 s. When it fails, the infra steps are not handed the session.
+- The prefix of all three places is one script, `scripts/run-test-unit.sh`. The plan always shows it in front of a leaf
+  and a static check, and without a session it only starts the script; `run_all.sh` adds it only while a session is
+  open. The script, not its callers, keeps a host-exclusive script away from the client (decision 5), because a
+  selected leaf can be one.
+- Each infra step is handed the session and the policy's path. Its ledger block counts the session's units whose ids
+  match the scripts it starts: a leaf's glob, a check's path, or `run_all.sh`'s members.
 
 **Build, list, run.** #12901 split the debug pass into a build step with its own time limit and a
 run step. α1 extends that split; it does not invent a second one. In each pass the order becomes: `begin`; a

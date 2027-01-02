@@ -120,7 +120,7 @@ The authoritative list of every knob the gate itself reads, plus `REIFY_VERIFY_D
 | **Test seams (not operator knobs)** | | | |
 | `REIFY_VERIFY_CONFIRM_JUNIT` | text | derived: `<repo root>/target/nextest/default/<nextest.CONFIRM_REPORT_NAME>, composed by nextest.confirm_report` | test seam: the path verify's readers take nextest's JUnit report from; it never moves where nextest writes |
 
-**The test-unit cache's variables are not knobs** (task 12929; `docs/prds/v0_6/skip-unchanged-tests.md`). Dark-factory's session sets three on the verify command: `DF_VERIFY_UNITS` (the client's path), `DF_VERIFY_UNITS_SESSION` (the session's directory) and `DF_VERIFY_UNITS_ON` (the classes that may skip). `scripts/reify_verify/testunits.py` reads them; unset, no call is made. `environment.STEP_DROPPED_ENV` keeps them from every step, and `testunits` gives them back to a nextest run step alone, with three of its own that `.cargo/run-with-occt.sh` reads and drops: `REIFY_TEST_UNITS_PASS` (debug, release or debug+gui), `REIFY_TEST_UNITS_LIMIT_SECS` (the shortest limit the generated nextest config gives a test) and `REIFY_TEST_UNITS_POLICY` (the real path of `verify-units.toml`).
+**The test-unit cache's variables are not knobs** (task 12929; `docs/prds/v0_6/skip-unchanged-tests.md`). Dark-factory's session sets three on the verify command: `DF_VERIFY_UNITS` (the client's path), `DF_VERIFY_UNITS_SESSION` (the session's directory) and `DF_VERIFY_UNITS_ON` (the classes that may skip). `scripts/reify_verify/testunits.py` reads them; unset, no call is made. `environment.STEP_DROPPED_ENV` keeps them from every step, and `testunits` gives them back to two kinds. A nextest run step gets them with three of its own that `.cargo/run-with-occt.sh` reads and drops: `REIFY_TEST_UNITS_PASS` (debug, release or debug+gui), `REIFY_TEST_UNITS_LIMIT_SECS` (the shortest limit the generated nextest config gives a test) and `REIFY_TEST_UNITS_POLICY` (the real path of `verify-units.toml`). A step that starts infra scripts (a static check, a selected leaf loop, `run_all.sh`) gets them with `REIFY_TEST_UNITS_POLICY` alone, and `scripts/run-test-unit.sh` drops all four before a script starts (task 12931).
 
 ## Exit-75 premise correction & clock-stop seam
 
@@ -284,9 +284,10 @@ The entry is a bridge until #9113 partitions the member over a fixture lib. By #
 
 Task #13105 covers its census of one full plan per infra-map source. Once that lands, measure the member again standalone at loadavg 100 or more, as in the standalone runs above. If that run is under 150s, remove the entry and this paragraph.
 
-**test_verify_test_units.sh (task 12930).** What verify does with dark-factory's test-unit cache: the calls in process, and 25 whole verify runs over a stub farm in a shared clone. They share one set of pass files, so they run one at a time.
+**test_verify_test_units.sh (task 12930).** What verify does with dark-factory's test-unit cache: the calls in process, and 26 whole verify runs over a stub farm in a shared clone. They share one set of pass files, so they run one at a time.
 - Standalone in a task lane on 32 cores, 2027-01-01, before task 12930's cases (60 tests): 794s, rc=0, loadavg about 220. A run just before it, at loadavg about 185 to 210, was still going when its caller ended it at 900s.
 - The same day with task 12930's cases (77 tests, three more whole runs): 569s, rc=0, loadavg 88 at the start and 141 at the end.
+- 2027-01-02 with task 12931's cases (90 tests, one more whole run): 284s, rc=0, loadavg 128 at the start and 91 at the end.
 - In 8 merge pools from 2026-12-30 to 2027-01-01: 160s to 289s, median 206s (`data/verify-logs/verify-runs.jsonl`, the `run_all` members).
 - Every one of those is over the 150s rule, and the standalone runs at the higher loads are past the 10m wall itself. 30m is 2x the run that was ended at 900s.
 

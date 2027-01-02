@@ -235,9 +235,16 @@ no-junit | stale-junit | unparseable-junit}`.
 
 Dark-factory may start a verify inside a session of its test-unit cache
 (`docs/prds/v0_6/skip-unchanged-tests.md`, task 12930). Each step that verify
-hands the session to then has this block. Today that is each Rust pass's run,
-the three `*_nextest` phases; leaves γ and δ of that PRD add theirs. **A step
-without the key had no session**, so an absent key never means zero.
+hands the session to then has this block: each Rust pass's run, the three
+`*_nextest` phases, and since task 12931 each step that starts infra scripts,
+the `infra_static`, `infra_selective` and `infra_pool` phases. Leaf δ of that PRD
+adds the gui's. **A step without the key had no session**, so an absent key
+never means zero.
+
+An infra step's block counts the scripts the step starts: the one check, the
+scripts its leaf's glob matches, or `run_all.sh`'s members. A script that two
+leaves select is in both blocks. A host-exclusive script never goes through the
+cache, so it is in none, and a member that run_all.sh left out is in none either.
 
 | Field | Meaning |
 |---|---|

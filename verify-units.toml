@@ -5,8 +5,9 @@
 # Gate: tests/infra/test_verify_units_policy.sh.
 #
 # A test runs with a fixed variable at its value here and without a removed one, whatever verify was given. So a
-# row for a variable a test does read would hide a real difference: grep crates/ and gui/ first, and fix the
-# variable to an equivalent value instead of removing it when something needs it.
+# row for a variable a test does read would hide a real difference: grep crates/ and gui/ first, and scripts/ and
+# tests/ too, since infra scripts run under this policy as well (task 12931). Fix the variable to an equivalent
+# value instead of removing it when something needs it.
 schema = "df.verify-policy/1"
 
 # The checkout's other root: the canonical build path, where a stamped lane builds and runs its tests.
