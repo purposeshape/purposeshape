@@ -413,10 +413,10 @@ if [ "$_B5_HAD_MOUNT" = "1" ]; then
 fi
 
 # _thin_detect_private_mount() — rung-1-only substrate detector (no loopback
-# self-provisioning, unlike test_warm_lane_pool.sh's detect_private_substrate,
-# to stay `pool`-safe): returns 0 when REIFY_WARM_LANE_MOUNT is set and
-# reflink-capable, 1 otherwise. Gates the OPTIONAL df-delta assertion below;
-# never gates (or skips) the hermetic core.
+# self-provisioning, unlike warm_lane_pool_harness_lib.sh's
+# detect_private_substrate, to stay `pool`-safe): returns 0 when
+# REIFY_WARM_LANE_MOUNT is set and reflink-capable, 1 otherwise. Gates the
+# OPTIONAL df-delta assertion below; never gates (or skips) the hermetic core.
 _thin_detect_private_mount() {
     [ -n "${REIFY_WARM_LANE_MOUNT:-}" ] || return 1
     [ -d "${REIFY_WARM_LANE_MOUNT}" ] || return 1

@@ -89,7 +89,7 @@ trap cleanup EXIT
 # (target-lane-indep-scratch, target-lane-indep-beh), so one wiring covers both.
 init_isolated_lane_root target-lane-indep
 
-# detect_reflink_substrate() -- mirrors tests/infra/test_warm_lane_pool.sh's
+# detect_reflink_substrate() -- mirrors warm_lane_pool_harness_lib.sh's
 # detect_substrate() rungs 1-2 (REIFY_WARM_LANE_MOUNT probe + ${TMPDIR:-/tmp}
 # scratch probe). Rung 3 (opt-in ephemeral loopback via
 # REIFY_RUN_WARM_LANE_GATE=1) is deliberately omitted: this guard's

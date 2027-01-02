@@ -4,13 +4,18 @@
 # End-to-end integration gate for the warm-lane CoW pool mechanism.
 # Task: #4662
 #
-# Architecture — two layers:
+# It runs the four warm-lane scripts together, in two layers. The substrate
+# detectors and the pass-set runner come from warm_lane_pool_harness_lib.sh.
+# refresh-warm-base.sh's own behaviours (refusals, swap, GC) are tested in
+# test_refresh_warm_base.sh.
 #
 #   ALWAYS-RUN layer (no substrate needed, runs everywhere):
 #     Block A  — script-presence / CLI-stability preconditions for all 4
 #                warm-lane scripts (provision/seed/refresh/preflight).
 #     Block FC — fail-closed wiring (B2 non-reflink-loud, B5 RUSTFLAGS-mismatch,
-#                B5 preflight against unmounted mount) via the PATH-stub idiom.
+#                B5 preflight against unmounted mount); the seed runs on
+#                seed_warm_lane_harness_lib.sh's PATH stubs.
+#     Block HX — this file stays declared host-exclusive.
 #
 #   SUBSTRATE-GATED real end-to-end layer (skips gracefully when no reflink
 #   substrate or no cargo; runs on the provisioned host or with opt-in):
@@ -19,6 +24,8 @@
 #     Block PS    — identical test pass-set warm vs cold.
 #     Block B7    — reset-in-place stability over K cycles.
 #     Block B6+B1 — lifecycle: in-flight clone independence + provision idempotency.
+#     Block B11   — torn-base coherence: a reflink clone across a generation flip.
+#     Block B13   — a re-seeded stale lane builds warmer than a reset-in-place one.
 #
 # Env knobs:
 #   REIFY_WARM_LANE_MOUNT        — pre-existing XFS-reflink mount to use as
@@ -27,7 +34,7 @@
 #                                  ephemeral loopback via provision-warm-lane-fs.sh
 #                                  when no mount is available.
 #   REIFY_WARM_LANE_GATE_DEP_FNS — number of trivial fns in the heavy dep crate
-#                                  (default: 200; tune for timing signal).
+#                                  (default: 500; tune for timing signal).
 #   REIFY_WARM_LANE_GATE_RESET_CYCLES — number of reset-in-place cycles for B7
 #                                  (default: 3).
 #
