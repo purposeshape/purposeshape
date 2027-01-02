@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <sstream>
 #include <vector>
 
@@ -31,9 +32,10 @@ namespace occt {
 
 namespace {
 
-/// The error estimate compares a 7-point Gauss rule with its 15-point Kronrod
-/// extension, so the returned 15-point value is orders better than this.
-constexpr double REL_TOL = 1e-6;
+/// The bound on the summed error estimate, relative to the unsigned moments of
+/// the face or edge integrated. Ten times finer than the 1e-6 promised, because a
+/// body's net volume is smaller than its faces' unsigned cones.
+constexpr double REL_TOL = 1e-7;
 constexpr std::size_t MAX_BISECTIONS_PER_SPAN = 400;
 
 /// Integrals of 1, r and r⊗r against a density, r measured from the reference
@@ -103,16 +105,22 @@ double relative_error(const Moments& a, const Moments& b, const std::array<doubl
     return worst;
 }
 
+/// An integrand along one path, and the parameters between which it is smooth.
+struct Path {
+    std::function<Moments(double)> integrand;
+    std::vector<double> breaks;
+};
+
 /// One interval's 7-point Gauss and 15-point Kronrod values, and the relative
 /// error their difference estimates.
 struct Panel {
+    const Path* path;
     double from, to;
     Moments gauss, kronrod;
     double error = 0.0;
 };
 
-template <typename Integrand>
-Panel evaluate_panel(Integrand& f, double from, double to) {
+Panel evaluate_panel(const Path& path, double from, double to) {
     static constexpr double NODE[8] = {
         0.991455371120812639206854697526329, 0.949107912342758524526189684047851,
         0.864864423359769072789712788640926, 0.741531185599394439863864773280788,
@@ -127,10 +135,10 @@ Panel evaluate_panel(Integrand& f, double from, double to) {
         0.129484966168869693270611432679082, 0.279705391489276667901467771423780,
         0.381830050505118944950369775488975, 0.417959183673469387755102040816327};
     const double mid = 0.5 * (from + to), half = 0.5 * (to - from);
-    Panel panel{from, to, {}, {}};
+    Panel panel{&path, from, to, {}, {}};
     for (int i = 0; i < 8; ++i) {
-        Moments value = f(mid - half * NODE[i]);
-        if (NODE[i] != 0.0) value += f(mid + half * NODE[i]);
+        Moments value = path.integrand(mid - half * NODE[i]);
+        if (NODE[i] != 0.0) value += path.integrand(mid + half * NODE[i]);
         panel.kronrod += value * (KRONROD[i] * half);
         if (i % 2 == 1) panel.gauss += value * (GAUSS[i / 2] * half);
     }
@@ -154,13 +162,15 @@ Moments sum_of(const std::vector<Panel>& panels) {
     return sum;
 }
 
-/// Integrate `f` over the spans between `breaks`, bisecting the worst panel
-/// until the summed error estimate is below `REL_TOL`.
-template <typename Integrand>
-Moments integrate(Integrand&& f, const std::vector<double>& breaks) {
+/// The sum of the integrals along `paths`. Bisects the worst panel until the
+/// summed error estimate is below `REL_TOL` of the whole sum's unsigned moments,
+/// so a path that adds only rounding noise is not refined.
+Moments integrate(const std::vector<Path>& paths) {
     std::vector<Panel> spans;
-    for (std::size_t i = 0; i + 1 < breaks.size(); ++i) {
-        spans.push_back(evaluate_panel(f, breaks[i], breaks[i + 1]));
+    for (const Path& path : paths) {
+        for (std::size_t i = 0; i + 1 < path.breaks.size(); ++i) {
+            spans.push_back(evaluate_panel(path, path.breaks[i], path.breaks[i + 1]));
+        }
     }
     const std::array<double, 3> scale = sum_of(spans).unsigned_moment;
     const auto smaller_error = [](const Panel& a, const Panel& b) { return a.error < b.error; };
@@ -181,8 +191,8 @@ Moments integrate(Integrand&& f, const std::vector<double>& breaks) {
         heap.pop_back();
         error -= worst.error;
         const double mid = 0.5 * (worst.from + worst.to);
-        add(evaluate_panel(f, worst.from, mid));
-        add(evaluate_panel(f, mid, worst.to));
+        add(evaluate_panel(*worst.path, worst.from, mid));
+        add(evaluate_panel(*worst.path, mid, worst.to));
     }
     return sum_of(heap);
 }
@@ -204,7 +214,7 @@ template <typename Integrand>
 Moments integrate_signed(Integrand&& f, const std::vector<double>& breaks, double from, double to) {
     if (from == to) return {};
     const auto [lo, hi] = std::minmax(from, to);
-    const Moments m = integrate(f, breaks_within(breaks, lo, hi));
+    const Moments m = integrate({Path{f, breaks_within(breaks, lo, hi)}});
     return to < from ? m * -1.0 : m;
 }
 
@@ -225,24 +235,26 @@ std::vector<double> boundary_breaks(const Geom2dAdaptor_Curve& boundary,
     return breaks;
 }
 
-/// The integral of `strip(u, v) dv` along the pcurve of `edge` on `face`.
+/// `strip(u, v) dv` along the pcurve of `edge` on `face`, in the edge's sense.
+/// The path refers to `strip`.
 template <typename Strip>
-Moments integrate_along(const TopoDS_Edge& edge, const TopoDS_Face& face,
-                        const std::vector<double>& v_breaks, Strip&& strip) {
+Path boundary_path(const TopoDS_Edge& edge, const TopoDS_Face& face,
+                   const std::vector<double>& v_breaks, const Strip& strip) {
     double first = 0.0, last = 0.0;
     const Handle(Geom2d_Curve) pcurve = BRep_Tool::CurveOnSurface(edge, face, first, last);
     if (pcurve.IsNull()) {
         throw ContractViolation("a boundary edge has no parametric curve on its face");
     }
     const Geom2dAdaptor_Curve boundary(pcurve, first, last);
-    const auto strip_dv = [&](double t) {
+    const double sign = edge.Orientation() == TopAbs_REVERSED ? -1.0 : 1.0;
+    const auto strip_dv = [boundary, sign, &strip](double t) {
         gp_Pnt2d p;
         gp_Vec2d d;
         boundary.D1(t, p, d);
         const bool runs_along_u = std::abs(d.Y()) <= 1e-14 * std::abs(d.X());
-        return runs_along_u ? Moments{} : strip(p.X(), p.Y()) * d.Y();
+        return runs_along_u ? Moments{} : strip(p.X(), p.Y()) * (sign * d.Y());
     };
-    return integrate(strip_dv, breaks_within(boundary_breaks(boundary, v_breaks), first, last));
+    return {strip_dv, breaks_within(boundary_breaks(boundary, v_breaks), first, last)};
 }
 
 /// Integrate `density(u, v)` over a face's trimmed domain by Green's theorem:
@@ -256,15 +268,14 @@ Moments integrate_face(const TopoDS_Face& forward_face, const BRepAdaptor_Surfac
     const auto strip = [&](double u_last, double v) {
         return integrate_signed([&](double u) { return density(u, v); }, u_breaks, u_first, u_last);
     };
-    Moments total;
+    std::vector<Path> boundary;
     for (TopExp_Explorer ex(forward_face, TopAbs_EDGE); ex.More(); ex.Next()) {
         const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
         const TopAbs_Orientation orientation = edge.Orientation();
         if (orientation != TopAbs_FORWARD && orientation != TopAbs_REVERSED) continue;
-        const Moments m = integrate_along(edge, forward_face, v_breaks, strip);
-        total += orientation == TopAbs_REVERSED ? m * -1.0 : m;
+        boundary.push_back(boundary_path(edge, forward_face, v_breaks, strip));
     }
-    return total;
+    return integrate(boundary);
 }
 
 /// `GProp_GProps` is a base class: its derivations fill the protected fields.
@@ -330,14 +341,15 @@ GProp_GProps converged_linear_properties(const TopoDS_Shape& shape) {
         const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
         if (BRep_Tool::Degenerated(edge)) continue;
         const BRepAdaptor_Curve curve(edge);
-        const Moments m = integrate(
-            [&](double t) {
-                gp_Pnt p;
-                gp_Vec d;
-                curve.D1(t, p, d);
-                return surface_density(p.XYZ() - reference.XYZ(), d.Magnitude());
-            },
-            breaks_within(smooth_breaks(curve), curve.FirstParameter(), curve.LastParameter()));
+        const auto length_density = [&](double t) {
+            gp_Pnt p;
+            gp_Vec d;
+            curve.D1(t, p, d);
+            return surface_density(p.XYZ() - reference.XYZ(), d.Magnitude());
+        };
+        const Moments m = integrate({Path{
+            length_density,
+            breaks_within(smooth_breaks(curve), curve.FirstParameter(), curve.LastParameter())}});
         properties.Add(ComputedProperties(reference, m));
     }
     return properties;

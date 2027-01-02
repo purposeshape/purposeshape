@@ -11,10 +11,11 @@ class TopoDS_Shape;
 namespace occt {
 
 /// The properties the `BRepGProp` function of the same name computes, over the
-/// same traversal (a sub-shape reached twice counts twice), with every integral
-/// refined until its error estimate is below 1e-6 relative. Throws
-/// `ContractViolation` when one does not converge. A shape `is_finitely_trimmed`
-/// rejects gets OCCT's fixed-order answer.
+/// same traversal (a sub-shape reached twice counts twice). Each face's or edge's
+/// integral is refined until its error estimate is below 1e-7 of its unsigned
+/// integral, so a wall far thinner than its body loses accuracy in proportion.
+/// Throws `ContractViolation` when one does not converge. A shape
+/// `is_finitely_trimmed` rejects gets OCCT's fixed-order answer.
 GProp_GProps converged_linear_properties(const TopoDS_Shape& shape);
 GProp_GProps converged_surface_properties(const TopoDS_Shape& shape);
 GProp_GProps converged_volume_properties(const TopoDS_Shape& shape);
