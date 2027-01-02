@@ -67,7 +67,9 @@ struct Moments {
     }
 };
 
-Moments surface_density(const gp_XYZ& r, double density) {
+/// The integrands of `Moments` at the point `r`. The density decides what they add
+/// up to: a curve's speed gives length, a surface normal's modulus gives area.
+Moments moments_at(const gp_XYZ& r, double density) {
     Moments m;
     const double a = std::abs(density), d = r.Modulus();
     m.mass = density;
@@ -81,7 +83,7 @@ Moments surface_density(const gp_XYZ& r, double density) {
 /// The cone from the reference point to a surface element of normal `n`: the
 /// divergence theorem, applied to 1, r and r⊗r.
 Moments cone_density(const gp_XYZ& r, const gp_XYZ& n) {
-    Moments m = surface_density(r, r.Dot(n));
+    Moments m = moments_at(r, r.Dot(n));
     const double d = r.Modulus(), a = d * n.Modulus();
     m.mass /= 3.0;
     m.first /= 4.0;
@@ -347,7 +349,7 @@ GProp_GProps converged_linear_properties(const TopoDS_Shape& shape) {
             gp_Pnt p;
             gp_Vec d;
             curve.D1(t, p, d);
-            return surface_density(p.XYZ() - reference.XYZ(), d.Magnitude());
+            return moments_at(p.XYZ() - reference.XYZ(), d.Magnitude());
         };
         total += integrate({Path{
             length_density,
@@ -363,7 +365,7 @@ GProp_GProps converged_surface_properties(const TopoDS_Shape& shape) {
         return properties;
     }
     return sum_over_faces(shape, false, [](const gp_XYZ& r, const gp_XYZ& n) {
-        return surface_density(r, n.Modulus());
+        return moments_at(r, n.Modulus());
     });
 }
 
