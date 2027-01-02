@@ -77,6 +77,11 @@ impl<R> ByHanded<R> {
             .unwrap_or(&self.plain)
     }
 
+    /// The record of each form the instance takes, the plain one first.
+    pub(crate) fn records(&self) -> impl Iterator<Item = &R> {
+        [self.plain()].into_iter().chain(self.others.values())
+    }
+
     /// The records but the plain one, each with the paths it is for.
     #[cfg(test)]
     pub(crate) fn others(&self) -> impl Iterator<Item = (&HandedIn, &R)> {

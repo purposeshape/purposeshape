@@ -21,9 +21,11 @@ use crate::auto_anchors;
 use crate::can_affect;
 use crate::can_read;
 use crate::constructor_sites::ConstructorSites;
+use crate::decided_below::{self, ConstraintReads};
 use crate::definition_list::{Definition, DefinitionForm, LoweredDefinition};
 use crate::direct_reads::DirectReads;
 use crate::hop_declarations;
+use crate::inert_objective;
 use crate::member_kind::MemberKind;
 use crate::member_table::{DeclaredType, LoweredTable, Member, MemberTable, Visibility};
 use crate::module_context::{ModuleContext, ModuleSet};
@@ -194,6 +196,7 @@ pub(crate) fn finish<'p, 'm>(
                 members,
                 units,
                 argument_texts,
+                constraint_reads: Vec::new(),
                 uses,
                 marks,
                 own_precision,
@@ -205,21 +208,27 @@ pub(crate) fn finish<'p, 'm>(
     can_read::record(&mut definitions, &anchored, stdlib);
     can_affect::record(&mut definitions, stdlib);
     search_units::record(&mut definitions, stdlib);
-    report_objectives(&definitions, stdlib, &subs, diagnostics, warnings);
+    let constraint_reads = reads_below(&definitions, stdlib, &subs, diagnostics, warnings);
+    for (definition, reads) in definitions.iter_mut().zip(constraint_reads) {
+        definition.constraint_reads = reads;
+    }
     definitions
 }
 
 /// Reports the objectives each of `definitions` writes that reach below
-/// ([`objective_reports`]), its subs written as `subs` holds them in the
+/// ([`objective_reports`]) or read no unknown ([`inert_objective`]), its subs written as `subs` holds them in the
 /// same order. An inherited objective is a line of each conforming
 /// definition, and a generic's of each specialisation: each is reported once.
-fn report_objectives(
+/// Answers, per definition, its constraints that reach below, which raise
+/// nothing here: a report of one names what it reads
+/// ([`decided_below::of_constraints`]).
+fn reads_below(
     definitions: &[Definition],
     stdlib: &[Definition],
     subs: &[WrittenSubs],
     diagnostics: &mut Vec<Diagnostic>,
     warnings: &mut Vec<Diagnostic>,
-) {
+) -> Vec<Vec<ConstraintReads>> {
     let reads = DirectReads::new(definitions, stdlib);
     let mut found = Reports::default();
     for (definition, subs) in definitions.iter().zip(subs) {
@@ -227,8 +236,12 @@ fn report_objectives(
         found.errors.extend(reports.errors);
         found.warnings.extend(reports.warnings);
     }
+    found.errors.extend(inert_objective::reports(definitions, &reads));
     report_unrepeated(diagnostics, found.errors);
     report_unrepeated(warnings, found.warnings);
+    let subs = definitions.iter().zip(subs);
+    subs.map(|(definition, subs)| decided_below::of_constraints(definition, subs, &reads))
+        .collect()
 }
 
 /// The checks of one definition's table that need every table of the

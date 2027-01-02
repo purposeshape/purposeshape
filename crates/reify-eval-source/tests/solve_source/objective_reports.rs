@@ -301,10 +301,16 @@ fn an_objective_in_braces_is_judged_from_its_sub() {
     for braces in [
         "sub p : PlateOwn { maximize t }",
         "sub p : PlateOwn { t = auto   maximize t }",
-        "sub p : PlateOwn { t = 5mm   maximize t }",
     ] {
         assert_neither(&format!("{PLATE_OWN}structure def Asm8 {{ {braces} }}"));
     }
+    let given = "structure def Asm8 { sub p : PlateOwn { t = 5mm   maximize t } }";
+    let (errors, warnings) = reported(&format!("{PLATE_OWN}{given}"));
+    assert!(
+        matches!(&errors[..], [error] if error.code == Some(DiagnosticCode::ObjectiveInert)),
+        "a given `t` is no unknown, here or below: {errors:#?}"
+    );
+    assert!(warnings.is_empty(), "{warnings:#?}");
     assert_chooses_nothing(
         &format!("{LEAF}structure def Top {{ sub m : Mid {{ minimize leaf.mass }} }}"),
         "leaf.mass",

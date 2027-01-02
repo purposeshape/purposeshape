@@ -23,15 +23,15 @@ use crate::solving::solve_kinds;
 /// subs down, or have no objective.
 const DEFINITIONS: &str = "structure def Beam { param len : Length  param k : Length = auto  \
                            constraint k >= 0mm  constraint k <= len  minimize k }\n\
-                           structure def Follows { param t : Length = 1mm  minimize t }\n\
-                           structure def Flat { param t : Length = 5mm  minimize min(t, 5mm) }\n\
+                           pub structure def Follows { param t : Length = 1mm  minimize t }\n\
+                           pub structure def Flat { param t : Length = 5mm  minimize min(t, 5mm) }\n\
                            structure def MidF { sub leaf : Follows }\n\
                            structure def MidFlat { sub leaf : Flat }\n\
                            structure def HoldF { sub m : MidF }\n\
                            structure def HoldFlat { sub m : MidFlat }\n\
                            structure def LeafD { param t : Length = 1mm }\n\
                            structure def Bolt { param d : Length = 1mm }\n\
-                           structure def Bolted { param b : Bolt  minimize min(b.d, 5mm) }\n";
+                           pub structure def Bolted { param b : Bolt  minimize min(b.d, 5mm) }\n";
 
 /// `Top` with its own unknown `u`, from 10 to 100 mm, and `rest`.
 fn top_with_u(rest: &str) -> String {

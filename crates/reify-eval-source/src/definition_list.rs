@@ -13,6 +13,7 @@ use reify_core::{
 
 use crate::argument_texts::ArgumentTexts;
 use crate::auto_placement;
+use crate::decided_below::ConstraintReads;
 use crate::free_auto_value;
 use crate::function_errors;
 use crate::member_table::{self, DefinitionBody, LoweredTable, MemberTable};
@@ -38,6 +39,11 @@ pub struct Definition {
     /// The source text of each argument it writes, by the unit of the
     /// argument's expression.
     pub argument_texts: ArgumentTexts,
+    /// Each constraint it writes that reads an unknown decided below it, with
+    /// the line that would claim each. A line is source text, so this is kept
+    /// beside the table, as the argument texts are, and no result is keyed by
+    /// it: an edit of spelling changes it alone (contract 3.1).
+    pub constraint_reads: Vec<ConstraintReads>,
     /// The definitions it uses, each once, in the order first used. A
     /// constructor call counts only where it is written in a unit, so one in
     /// a member or an argument that has none is absent. Empty for a purpose,
@@ -70,13 +76,17 @@ pub struct Marks {
     /// Whether some type parameter has no default, so it has no instance
     /// without type arguments.
     pub needs_type_arguments: bool,
+    /// Whether it is written `pub`, so that a module that imports its own
+    /// may write an instance of it.
+    pub public: bool,
 }
 
 impl Marks {
-    fn of(annotations: &[Annotation], type_params: &[TypeParamDecl]) -> Self {
+    fn of(annotations: &[Annotation], type_params: &[TypeParamDecl], public: bool) -> Self {
         Self {
             test: reify_ast::has_test_annotation(annotations),
             needs_type_arguments: type_params.iter().any(|param| param.default.is_none()),
+            public,
         }
     }
 }
@@ -185,14 +195,14 @@ impl<'a> DefinitionSource<'a> {
                 span: def.span,
                 bounds: &def.trait_bounds,
                 members: &def.members,
-                marks: Marks::of(&def.annotations, &def.type_params),
+                marks: Marks::of(&def.annotations, &def.type_params, def.is_pub),
             }),
             Declaration::Occurrence(def) => Some(Self {
                 name: &def.name,
                 span: def.span,
                 bounds: &def.trait_bounds,
                 members: &def.members,
-                marks: Marks::of(&def.annotations, &def.type_params),
+                marks: Marks::of(&def.annotations, &def.type_params, def.is_pub),
             }),
             _ => None,
         }
@@ -229,7 +239,7 @@ pub(crate) fn lower_module<'p, 'm>(
                     return Ok(LoweredDefinition {
                         name: lowered.name,
                         table: lowered.table,
-                        marks: Marks::of(&purpose.annotations, &purpose.type_params),
+                        marks: Marks::of(&purpose.annotations, &purpose.type_params, purpose.is_pub),
                         form: DefinitionForm::Purpose(lowered.parameters),
                         own_precision: module.own_precision(&purpose.name),
                         module_precision: module.precision(),
@@ -422,10 +432,12 @@ mod tests {
             members: MemberTable::default(),
             units: Units::default(),
             argument_texts: ArgumentTexts::default(),
+            constraint_reads: Vec::new(),
             uses: Vec::new(),
             marks: Marks {
                 test: false,
                 needs_type_arguments: false,
+                public: false,
             },
             own_precision: None,
             module_precision: None,

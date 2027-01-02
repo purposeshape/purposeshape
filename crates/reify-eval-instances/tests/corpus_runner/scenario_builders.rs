@@ -17,7 +17,7 @@ pub const BEAM: &str = "structure def Beam { param len : Length   param k : Leng
 /// that gives it `given`, which reads `Top`'s unknown `u`.
 pub fn with_an_undecided_inner(definitions: &str, mid: &str, given: &str, top: &str) -> String {
     format!(
-        "structure def Goal {{ param t : Length = 1mm  maximize t }}\n{definitions}\n\
+        "pub structure def Goal {{ param t : Length = 1mm  maximize t }}\n{definitions}\n\
          structure def Mid {{ param p : Length = 1mm  param x : Length = auto  {mid} }}\n\
          structure def Top {{ param u : Length = auto  sub m : Mid {{ {given} }}  {top} }}"
     )

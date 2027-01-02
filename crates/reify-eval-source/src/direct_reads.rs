@@ -49,6 +49,10 @@ pub(crate) struct Line<'d> {
     /// text.
     pub(crate) braces: Option<LineBraces<'d>>,
     pub(crate) member: &'d Member,
+    /// How many objectives its table holds before it, for an objective; how
+    /// many members that give a verdict, for any other: the number the affect
+    /// pass and an instance's paths give the line.
+    pub(crate) number: usize,
     /// The guards of the groups it is written in, in its own table.
     enclosing: Vec<UnitId>,
 }
@@ -73,39 +77,50 @@ impl<'d> LineBraces<'d> {
 /// then each of the braces its subs and keyed entries write, in the order
 /// the braces are written.
 pub(crate) fn lines(definition: &Definition) -> Vec<Line<'_>> {
-    let mut own = Vec::new();
-    let mut in_braces = Vec::new();
+    let mut all = Vec::new();
+    table_lines(definition, &definition.members, None, &mut all);
     walk(
         &definition.members,
         &mut Vec::new(),
         &mut |member, enclosing| {
-            own.push(Line {
-                definition,
-                braces: None,
-                member,
-                enclosing: enclosing.to_vec(),
-            });
             for written in written_instances(member) {
-                let Some(table) = written.braces else {
-                    continue;
-                };
-                let braces = LineBraces {
-                    written,
-                    guards: guards_of(member, enclosing),
-                };
-                walk(table, &mut Vec::new(), &mut |member, enclosing| {
-                    in_braces.push(Line {
-                        definition,
-                        braces: Some(braces.clone()),
-                        member,
-                        enclosing: enclosing.to_vec(),
-                    });
-                });
+                if let Some(table) = written.braces {
+                    let braces = LineBraces {
+                        written,
+                        guards: guards_of(member, enclosing),
+                    };
+                    table_lines(definition, table, Some(&braces), &mut all);
+                }
             }
         },
     );
-    own.extend(in_braces);
-    own
+    all
+}
+
+/// Adds to `into` the members of `table`, `definition`'s own or that of
+/// `braces`.
+fn table_lines<'d>(
+    definition: &'d Definition,
+    table: &'d MemberTable,
+    braces: Option<&LineBraces<'d>>,
+    into: &mut Vec<Line<'d>>,
+) {
+    let (mut objectives, mut verdicts) = (0, 0);
+    walk(table, &mut Vec::new(), &mut |member, enclosing| {
+        let count = if member.objective.is_some() {
+            &mut objectives
+        } else {
+            &mut verdicts
+        };
+        into.push(Line {
+            definition,
+            braces: braces.cloned(),
+            member,
+            number: *count,
+            enclosing: enclosing.to_vec(),
+        });
+        *count += usize::from(member.objective.is_some() || member.kind.gives_verdict());
+    });
 }
 
 /// What a line reads directly.
@@ -162,6 +177,11 @@ impl<'d> DirectReads<'d> {
         self.definitions.get(name).copied()
     }
 
+    /// The definition a function's body names as `text`.
+    pub(crate) fn named_by(&self, text: &str) -> Option<&'d Definition> {
+        self.by_text.get(text).copied()
+    }
+
     /// The definition `target` declares an instance of.
     pub(crate) fn declared(&self, target: &DeclaredType) -> Option<&'d Definition> {
         match target {
@@ -196,10 +216,10 @@ impl<'d> DirectReads<'d> {
         reading.reads
     }
 
-    /// What the expression of the unit `unit` of `definition`'s own text
-    /// reads directly, as [`DirectReads::of_line`] says; `braces` is the sub
-    /// or keyed entry whose braces write it.
-    pub(crate) fn of_unit(
+    /// What the unit `unit` of `definition`'s text reads directly, as
+    /// [`DirectReads::of_line`] says, but for the unknowns of an instance it
+    /// makes; `braces` is the sub or keyed entry whose braces write it.
+    pub(crate) fn beside_what_it_makes(
         &self,
         definition: &'d Definition,
         braces: Option<&Written<'d>>,
@@ -208,8 +228,8 @@ impl<'d> DirectReads<'d> {
         let mut reading = Reading::new(self, definition);
         let place = braces.map(|written| reading.sub(ROOT, written));
         match place {
-            None => reading.unit(Frame::Own(ROOT), unit),
-            Some(Some(place)) => reading.unit(Frame::Braces(place), unit),
+            None => reading.unit_beside_what_it_makes(Frame::Own(ROOT), unit),
+            Some(Some(place)) => reading.unit_beside_what_it_makes(Frame::Braces(place), unit),
             Some(None) => reading.lost(),
         }
         reading.reads
@@ -780,7 +800,7 @@ impl<'a, 'd> Reading<'a, 'd> {
     ) -> Option<PlaceId> {
         let definition = match made.definition {
             MadeDefinition::Bound(name) => self.program.definition(name),
-            MadeDefinition::Named(text) => self.program.by_text.get(text).copied(),
+            MadeDefinition::Named(text) => self.program.named_by(text),
         };
         self.place(
             by,
@@ -815,8 +835,21 @@ impl<'a, 'd> Reading<'a, 'd> {
         if !self.units_read.insert((frame, id)) {
             return;
         }
+        if self
+            .units(frame)
+            .get(id)
+            .may_make_instances_looking_into_functions()
+        {
+            self.lost();
+        }
+        self.unit_beside_what_it_makes(frame, id);
+    }
+
+    /// What the unit `id`, standing in `frame`, reads, but for what is inside
+    /// an instance it makes.
+    fn unit_beside_what_it_makes(&mut self, frame: Frame, id: UnitId) {
         let unit = self.units(frame).get(id);
-        if !finished(unit) || unit.may_make_instances_looking_into_functions() {
+        if !finished(unit) {
             self.lost();
         }
         self.tree(frame, unit, &unit.tree);

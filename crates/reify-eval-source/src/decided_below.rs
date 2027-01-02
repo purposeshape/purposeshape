@@ -15,8 +15,8 @@ use std::fmt;
 
 use reify_core::{DefinitionName, InstancePath, PathElement, PathName, PathStep};
 
-use crate::definition_list::Definition;
-use crate::direct_reads::{DirectReads, UnknownRead};
+use crate::definition_list::{Definition, DefinitionForm};
+use crate::direct_reads::{DirectReads, LineBraces, UnknownRead, lines};
 use crate::hop_declarations::declared;
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType};
@@ -276,6 +276,54 @@ fn blocked(
         };
     }
     None
+}
+
+/// A constraint of a definition's text that reads unknowns decided below it.
+/// It only checks them (ruled 2026-11-25), so where it is violated or
+/// undetermined its report names each, and the line that would claim it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstraintReads {
+    /// Its typed steps below an instance of the definition: one of its own,
+    /// or one of those it writes in the braces of a sub or a keyed entry,
+    /// `m/braces/constraint[k]`.
+    pub at: Vec<PathStep>,
+    /// Each unknown it reads directly that is decided below it, in the order
+    /// first read; never none. Each has a line of its own.
+    pub unknowns: Vec<DecidedBelow>,
+}
+
+/// The constraints `definition`, whose subs are written as `subs`, writes
+/// that read an unknown decided below them, in table order, its own before
+/// those in braces. Where the source does not settle all a constraint reads,
+/// what it does settle is listed. A purpose's are not: what its subjects are,
+/// each application says.
+pub(crate) fn of_constraints<'d>(
+    definition: &'d Definition,
+    subs: &WrittenSubs,
+    reads: &DirectReads<'d>,
+) -> Vec<ConstraintReads> {
+    if definition.form != DefinitionForm::Structure {
+        return Vec::new();
+    }
+    let constraints = lines(definition).into_iter();
+    let constraints = constraints.filter(|line| line.member.kind.gives_verdict());
+    constraints
+        .filter_map(|line| {
+            let reader = line.braces.as_ref().map(LineBraces::steps);
+            let braces = reader.is_some().then_some(PathStep::Braces);
+            let reader = reader.unwrap_or_default();
+            let read = reads.of_line(&line);
+            let unknowns: Vec<DecidedBelow> = decided_below(&read.unknowns, &reader)
+                .map(|unknown| DecidedBelow::of(unknown, definition, subs, reads))
+                .collect();
+            let number = u64::try_from(line.number).expect("a table's count is a u64");
+            let own = braces.into_iter().chain([PathStep::Constraint(number)]);
+            (!unknowns.is_empty()).then(|| ConstraintReads {
+                at: reader.into_iter().chain(own).collect(),
+                unknowns,
+            })
+        })
+        .collect()
 }
 
 impl DecidedBelow {

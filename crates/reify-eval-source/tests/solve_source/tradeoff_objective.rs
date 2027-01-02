@@ -91,7 +91,7 @@ fn the_tradeoff_written_under_a_guard_or_in_a_subs_braces_is_refused_once() {
 fn an_objective_of_another_expression_is_not_refused() {
     for objective in ["minimize c", "maximize c"] {
         let source =
-            format!("structure def Asm {{\n    param c : Real = 2.0\n    {objective}\n}}\n");
+            format!("structure def Asm {{\n    param c : Real = auto\n    {objective}\n}}\n");
         let diagnostics = compiled(&source);
         assert!(
             diagnostics
