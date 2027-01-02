@@ -9,29 +9,42 @@
 //! braces an instance was written with add links of their own, and only the
 //! instance's problem holds both, as its groups do ([`super::groups`]).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
+use std::hash::Hash;
 
 use crate::affect::{Affectors, Input, Place, PlaceRelation, Reach, UnknownAffects, UnknownGroup};
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::relation_steps::step;
 
-/// The solve of each group of a problem, by what its links give it.
+/// The solve of each group of a problem, by what its links give it. Inputs and
+/// constraints are held by their positions, so that what follows through the
+/// solve of one group costs what that group lists, however many the others
+/// are.
 pub(super) struct OwnSolves<'r> {
     group_of: HashMap<&'r UnknownName, usize>,
-    /// For each input of the instance, the groups whose solve it is given to.
-    given_to: HashMap<&'r Input, BTreeSet<usize>>,
+    /// The inputs of the instance.
+    inputs: InOrder<'r, Input>,
+    /// The instance's own constraints and those of its braces, in the order a
+    /// reach lists them.
+    constraints: InOrder<'r, ConstraintName>,
+    /// For each input, the groups whose solve it is given to.
+    given_to: Vec<BTreeSet<usize>>,
     /// For each group, the inputs its solve is given.
-    given: Vec<HashSet<&'r Input>>,
+    given: Vec<BTreeSet<usize>>,
     /// For each group, the constraints that count for one of its unknowns.
-    counting: Vec<HashSet<&'r ConstraintName>>,
+    counting: Vec<BTreeSet<usize>>,
 }
 
 impl<'r> OwnSolves<'r> {
-    /// The solves of `groups`, whose unknowns reach `unknowns`; `links` is
-    /// what can affect each link of both tables.
+    /// The solves of `groups`, whose unknowns reach `unknowns`, in an instance
+    /// that is given `inputs` and whose constraints `places` lists, in the
+    /// order a reach does; `links` is what can affect each link of both
+    /// tables.
     pub(super) fn of(
         groups: &'r [UnknownGroup],
-        unknowns: &'r [UnknownAffects],
+        unknowns: &[UnknownAffects],
+        places: &'r [PlaceRelation],
+        inputs: impl IntoIterator<Item = &'r Input>,
         links: impl IntoIterator<Item = &'r Affectors>,
     ) -> Self {
         let group_of: HashMap<&UnknownName, usize> = groups
@@ -39,23 +52,31 @@ impl<'r> OwnSolves<'r> {
             .enumerate()
             .flat_map(|(at, group)| group.unknowns.iter().map(move |name| (name, at)))
             .collect();
+        let inputs = InOrder::new(inputs);
+        let constraints = InOrder::new(places.iter().filter_map(|held| match &held.place {
+            Place::Constraint(name) => Some(name),
+            _ => None,
+        }));
         let mut solves = Self {
             group_of,
-            given_to: HashMap::new(),
-            given: vec![HashSet::new(); groups.len()],
-            counting: vec![HashSet::new(); groups.len()],
+            given_to: vec![BTreeSet::new(); inputs.listed.len()],
+            inputs,
+            constraints,
+            given: vec![BTreeSet::new(); groups.len()],
+            counting: vec![BTreeSet::new(); groups.len()],
         };
         for listed in unknowns {
             if let Some(&group) = solves.group_of.get(&listed.unknown) {
-                let constraints = listed.reach.constraints.iter().inspect(|_| step());
-                solves.counting[group].extend(constraints);
+                let counting = solves.constraints.positions(&listed.reach.constraints);
+                solves.counting[group].extend(counting);
             }
         }
         for link in links {
+            let given = solves.inputs.positions(&link.inputs);
             for group in solves.groups_of(link) {
-                for input in link.inputs.iter().inspect(|_| step()) {
+                for &input in given.iter().inspect(|_| step()) {
                     solves.given[group].insert(input);
-                    solves.given_to.entry(input).or_default().insert(group);
+                    solves.given_to[input].insert(group);
                 }
             }
         }
@@ -74,50 +95,76 @@ impl<'r> OwnSolves<'r> {
 
     /// `reach`, what `input` can affect as the tables list it, with each
     /// constraint of the instance that counts for an unknown of a group whose
-    /// solve it is given to. `places` lists the instance's constraints in the
-    /// order a reach does.
-    pub(super) fn followed(&self, input: &Input, reach: Reach, places: &[PlaceRelation]) -> Reach {
-        let Some(groups) = self.given_to.get(input) else {
-            return reach;
+    /// solve it is given to.
+    pub(super) fn followed(&self, input: &Input, reach: Reach) -> Reach {
+        let groups = match self.inputs.position(input) {
+            Some(at) if !self.given_to[at].is_empty() => &self.given_to[at],
+            _ => return reach,
         };
-        let held: HashSet<&ConstraintName> = reach.constraints.iter().collect();
-        let own: Vec<&ConstraintName> = places
-            .iter()
-            .inspect(|_| step())
-            .filter_map(|held| match &held.place {
-                Place::Constraint(name) => Some(name),
-                _ => None,
-            })
-            .collect();
-        let listed: HashSet<&ConstraintName> = own.iter().copied().collect();
-        let counts = |name: &ConstraintName| {
-            held.contains(name) || groups.iter().any(|&at| self.counting[at].contains(name))
-        };
-        let constraints = own
-            .iter()
-            .copied()
-            .filter(|name| counts(name))
-            .chain(reach.constraints.iter().filter(|name| !listed.contains(name)))
-            .cloned()
-            .collect();
+        let mut own = self.constraints.positions(&reach.constraints);
+        own.extend(members_of(&self.counting, groups));
+        // What the instance does not list is of an instance below.
+        let below = reach
+            .constraints
+            .into_iter()
+            .filter(|name| self.constraints.position(name).is_none());
         Reach {
-            constraints,
+            constraints: self.constraints.at(own).chain(below).collect(),
             below: reach.below,
         }
     }
 
     /// The inputs given to the solve of an unknown `affected_by` names, and
-    /// those it names itself, in the order of `inputs`, the instance's.
-    pub(super) fn inputs_into(&self, affected_by: &Affectors, inputs: &[Input]) -> Vec<Input> {
-        let groups = self.groups_of(affected_by);
-        let named: HashSet<&Input> = affected_by.inputs.iter().collect();
-        inputs
+    /// those it names itself, in the instance's order.
+    pub(super) fn inputs_into(&self, affected_by: &Affectors) -> Vec<Input> {
+        let mut inputs = self.inputs.positions(&affected_by.inputs);
+        inputs.extend(members_of(&self.given, &self.groups_of(affected_by)));
+        self.inputs.at(inputs).collect()
+    }
+}
+
+/// Each member of the sets of `groups`, where `sets` holds a set for each
+/// group.
+fn members_of(sets: &[BTreeSet<usize>], groups: &BTreeSet<usize>) -> impl Iterator<Item = usize> {
+    groups
+        .iter()
+        .inspect(|_| step())
+        .flat_map(|&group| &sets[group])
+        .inspect(|_| step())
+        .copied()
+}
+
+/// Names in the order listed, each listed once and found by its position.
+struct InOrder<'r, T> {
+    listed: Vec<&'r T>,
+    position: HashMap<&'r T, usize>,
+}
+
+impl<'r, T: Eq + Hash + Clone> InOrder<'r, T> {
+    fn new(listed: impl IntoIterator<Item = &'r T>) -> Self {
+        let listed: Vec<&T> = listed.into_iter().inspect(|_| step()).collect();
+        let position = listed.iter().enumerate().map(|(at, &name)| (name, at));
+        Self {
+            position: position.collect(),
+            listed,
+        }
+    }
+
+    fn position(&self, name: &T) -> Option<usize> {
+        step();
+        self.position.get(name).copied()
+    }
+
+    /// The positions of those of `names` that are listed.
+    fn positions(&self, names: &[T]) -> BTreeSet<usize> {
+        names
             .iter()
-            .inspect(|_| step())
-            .filter(|input| {
-                named.contains(input) || groups.iter().any(|&at| self.given[at].contains(input))
-            })
-            .cloned()
+            .filter_map(|name| self.position(name))
             .collect()
+    }
+
+    /// The names at `positions`, in the order listed.
+    fn at(&self, positions: BTreeSet<usize>) -> impl Iterator<Item = T> {
+        positions.into_iter().map(|at| self.listed[at].clone())
     }
 }

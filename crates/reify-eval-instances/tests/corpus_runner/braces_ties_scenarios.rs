@@ -7,7 +7,11 @@
 //!
 //! Reproduces followup:13156:1343a758e5e87996.
 
-use reify_eval_instances::{DecisionAnswer, HostAnswer, ObjectiveLine, ReasonAnswer, Writer};
+use reify_core::PathStep;
+use reify_eval_instances::{
+    DecisionAnswer, HostAnswer, ObjectiveLine, ReasonAnswer, TrialStateAnswer, TrialVerdictAnswer,
+    Writer,
+};
 use reify_eval_source::Sense;
 use reify_ir::Value;
 
@@ -78,6 +82,48 @@ fn a_subs_own_bound_holds_the_outer_unknown_its_braces_tie_to_its_unknown() {
             ),
             &TRIED,
             &[("Top.u", 8.0), ("Top.other.w", 9.0)],
+        );
+    }
+}
+
+/// A sub's `auto` given a value under a guard is an unknown by the source, so
+/// the sub's own bound on it counts for the outer unknown tied to it, whether
+/// or not the guard holds. Where it holds, `w` is 10 mm, over that bound
+/// whatever `u` is, and no value of `u` fits.
+#[test]
+fn a_subs_own_bound_counts_where_its_unknown_is_given_a_value_under_a_guard() {
+    let tried = TRIED.map(mm);
+    let lists: [(&str, &[Value]); 2] = [("Top.u", &tried), ("Top.other.w", &tried)];
+    for (own, braces) in [
+        ("", "constraint w - 1mm >= self.u"),
+        ("constraint w - 1mm >= t", "t = self.u"),
+    ] {
+        let where_on_is = |on: bool| {
+            format!(
+                "{}{}",
+                leaf_u(own),
+                top(&format!(
+                    "param on : Bool = {on}  \
+                     sub other : LeafU {{ w = 10mm where self.on  {braces} }}"
+                ))
+            )
+        };
+        assert_decided(
+            &where_on_is(false),
+            &TRIED,
+            &[("Top.u", 8.0), ("Top.other.w", 9.0)],
+        );
+        let mut bound = path("Top.other").steps().to_vec();
+        bound.push(PathStep::Constraint(0));
+        assert_eq!(
+            decision_in_either_order(&where_on_is(true), &lists, "Top.u"),
+            DecisionAnswer::NotDecided(ReasonAnswer::NoValueFits {
+                turned_down: vec![TrialVerdictAnswer {
+                    constraint: bound,
+                    state: TrialStateAnswer::Violated,
+                }],
+                inner: None,
+            })
         );
     }
 }

@@ -263,7 +263,8 @@ pub(crate) fn relation_in(source: &str, root: &str, path: &str) -> ProblemRelati
 
 /// An `Asm` of M whole-number unknowns `n0`, `n1` and on, joined in a
 /// chain, in the shapes whose problem's relation is wide: everything the
-/// chain reaches lists all M. A root, but for [`Wide::Given`].
+/// chain reaches lists all M. A root, but for [`Wide::Given`] and
+/// [`Wide::Tied`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Wide {
     /// The chain alone.
@@ -293,8 +294,10 @@ pub(crate) enum Wide {
     /// affect. So the instance is given M inputs, none of which the chain's
     /// group is given.
     Given,
-    /// That, each parameter tied to the chain's first unknown by a constraint
-    /// of the braces `Top` writes, so that every one is given to its group.
+    /// A constraint for each unknown that reads them all, in a sub of a root
+    /// `Top` that is given M parameters `a0`, `a1` and on. Nothing in `Asm`
+    /// reads a parameter: a constraint of the braces `Top` writes ties each to
+    /// the chain's first unknown, so that every one is given to its group.
     Tied,
 }
 

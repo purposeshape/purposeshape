@@ -781,6 +781,36 @@ fn listing_what_a_wide_problem_s_unknowns_affect_costs_what_the_relation_lists()
     }
 }
 
+/// Where M unknowns are decided apart, each tied by a line of the braces to
+/// an argument of its own, the relation lists as much for each of them
+/// however many the others are, and a `let` that reads them all lists each
+/// once. So building it costs M times what one costs: to look through what
+/// every group is given, or through every constraint of the instance, for
+/// each input would cost the square.
+#[test]
+fn listing_what_solves_apart_from_each_other_are_given_costs_what_each_lists() {
+    let steps = |m: usize| {
+        let each = |line: &dyn Fn(usize) -> String| (0..m).map(line).collect::<String>();
+        let all: Vec<String> = (0..m).map(|i| format!("w{i}")).collect();
+        let definitions = compiled(&format!(
+            "structure def Leaf {{\n{}  let all = {}\n}}\nstructure def Top {{ sub c : Leaf {{\n{}}} }}\n",
+            each(&|i| format!(
+                "  param a{i} : Int = 0\n  param w{i} : Int = auto\n  constraint w{i} < 9\n"
+            )),
+            all.join(" + "),
+            each(&|i| format!("  a{i} = 1\n  constraint w{i} > a{i}\n")),
+        ));
+        let (problem, steps) = taken_by(|| written_problem(&definitions, "Leaf", "Top", "c"));
+        assert_eq!(problem.relation.groups.len(), m, "each is decided apart");
+        steps
+    };
+    let [small, middle, large] = [8, 16, 32].map(steps);
+    assert!(
+        small > 0 && large <= 5 * small,
+        "the problem takes {small}, {middle} and {large} steps for 8, 16 and 32 unknowns"
+    );
+}
+
 /// `Beam` decides `k` and, apart from it, `v`. What the braces of `a`, `b`
 /// and `c` tie to `k`, an argument or a name of the writer, by a constraint or
 /// by an objective's term, can affect `k`'s own bound and nothing of `v`'s.

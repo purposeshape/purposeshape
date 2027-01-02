@@ -154,13 +154,8 @@ pub(crate) fn relation_of(
         )
         .collect();
     let links = affectors_of_links(&names, own, &as_listed, &objectives);
-    let solves = OwnSolves::of(&groups, &unknowns, links);
-    let given: Vec<Input> = names
-        .inputs
-        .listed()
-        .iter()
-        .map(|(_, input)| input.clone())
-        .collect();
+    let given = names.inputs.listed().iter().map(|(_, input)| input);
+    let solves = OwnSolves::of(&groups, &unknowns, &as_listed, given, links);
     let inputs = names
         .inputs
         .listed()
@@ -171,7 +166,7 @@ pub(crate) fn relation_of(
                 input: input.clone(),
                 read_inside: groups::read_inside(&reach, &own.below_ties),
                 listed_for: reach.constraints.clone(),
-                reach: solves.followed(input, reach, &as_listed),
+                reach: solves.followed(input, reach),
                 directly: directly(source),
             }
         })
@@ -182,7 +177,7 @@ pub(crate) fn relation_of(
             place: held.place.clone(),
             affected_by: Affectors {
                 unknowns: held.affected_by.unknowns.clone(),
-                inputs: solves.inputs_into(&held.affected_by, &given),
+                inputs: solves.inputs_into(&held.affected_by),
             },
         })
         .collect();
