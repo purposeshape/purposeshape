@@ -168,9 +168,8 @@ fn inertia_tensor_invalid_handle_returns_invalid_handle_err() {
 
 /// Query CenterOfMass on a non-solid wire (a line segment).
 ///
-/// The volume integral has mass=0 for non-solid shapes (wires have no enclosed
-/// volume), and OCCT's `GProp_GProps::CentreOfMass()` defaults to the origin
-/// when mass=0.  The kernel therefore returns
+/// A wire encloses no volume, and a shape without volume has the origin for its
+/// centre of mass.  The kernel therefore returns
 /// `Ok(Value::String("..."))` with (x, y, z) ≈ (0, 0, 0).
 ///
 /// **This pins current observable behavior.**  A future kernel change MAY tighten
@@ -202,7 +201,7 @@ fn center_of_mass_on_non_solid_wire_returns_origin() {
         Value::String(s) => parse_centroid_json(s),
         other => panic!("expected Value::String JSON centroid, got {:?}", other),
     };
-    // (c) OCCT returns mass=0 for non-solids → CentreOfMass defaults to origin.
+    // (c) No volume → the origin.
     let tol = 1e-6;
     assert!(
         x.abs() < tol,
