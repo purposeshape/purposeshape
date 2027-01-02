@@ -255,6 +255,26 @@ fn a_radius_0_point_force_is_noted_as_a_singularity() {
     assert_one_naming_point_force(&eval, DiagnosticCode::FeaPointSingularity);
 }
 
+/// A zero force puts nothing on its node, so the peak stress is not noted as
+/// singular there. It is how load cases share a coordinate grid
+/// (docs/notes/fea-point-supports.md, Limits), at the default radius.
+#[test]
+fn a_zero_force_on_a_single_node_is_not_noted_as_a_singularity() {
+    let loads = "PointLoad(point: vertex(beam, \"tip\"), force: 75N), \
+                 PointForce(at: point3(100mm, 10mm, 5mm), force: vec3(0N, 0N, 0N))";
+    let eval = eval_scene(&beam_under("ZeroPointForce", loads));
+    assert_no_errors(&eval);
+    let result = cell(&eval, "ZeroPointForce", "result");
+    assert_converged("zero force", result);
+    assert!(Displacement::of(result).max_abs_uz() > 0.0);
+    assert_eq!(
+        count_of(&eval, DiagnosticCode::FeaPointSingularity),
+        0,
+        "{:#?}",
+        eval.diagnostics
+    );
+}
+
 // ── buckling: the kind is refused, naming its owner (BT11) ───────────────────
 
 /// Both buckling solves refuse a `PointForce`, and the result carries no

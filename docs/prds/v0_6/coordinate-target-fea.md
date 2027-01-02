@@ -552,6 +552,7 @@ Each item names the section it amends; none changes a D1–D13 decision.
   holds everything that acts on the body, and both adaptive problems hold it whole. That is I2's
   structural half; the lanes still decline every coordinate kind until θ.
 - **§5 C9.** The radius-0 Info is coded `FeaPointSingularity`, one per solve, naming the radius-0 kinds
-  present, `PointSupport` included.
+  present, `PointSupport` included. A kind that puts nothing on its node, a zero `force` (and for γ a mass
+  without weight), is not named: it has no singularity there.
 - **§6 BT13.** It runs in crate (`elastic_static.rs`), where the patch, its weights and the assembled
   forces are visible.

@@ -1383,7 +1383,7 @@ fn solve_tet_route(
     }
     route_diagnostics.push(strategy_info(&fea.report, fea.factor_from.as_deref()));
     route_diagnostics.extend(point_diagnostics::point_singularity_info(
-        boundary.coordinate_targets(),
+        boundary.carrying_targets(),
     ));
     let grid = seed_grid(&fea);
 

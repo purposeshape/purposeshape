@@ -40,7 +40,8 @@ pub(crate) fn off_body_errors<'a>(
 /// The one `FeaPointSingularity` Info of a solve whose resultant or reaction
 /// acts on a single node (`radius == 0`), naming those kinds and labelled at
 /// the first such target; `None` when every radius spreads it
-/// (coordinate-target-fea C9).
+/// (coordinate-target-fea C9). `targets` are those that carry one
+/// ([`super::solve_boundary::SolveBoundary::carrying_targets`]).
 pub(crate) fn point_singularity_info<'a>(
     targets: impl IntoIterator<Item = (PointTargetKind, &'a PointTarget)>,
 ) -> Option<Diagnostic> {

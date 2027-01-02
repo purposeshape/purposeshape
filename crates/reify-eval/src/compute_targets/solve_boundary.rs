@@ -84,6 +84,27 @@ impl SolveBoundary {
             .chain(masses.map(|target| (PointTargetKind::Mass, target)))
     }
 
+    /// The [`Self::coordinate_targets`] that put something on their nodes: a
+    /// support's reaction or a point load that is not zero.
+    pub(crate) fn carrying_targets(&self) -> impl Iterator<Item = (PointTargetKind, &PointTarget)> {
+        let supports = self.point_supports.iter();
+        supports
+            .map(|target| (PointTargetKind::Support, target))
+            .chain(self.nonzero_point_loads())
+    }
+
+    /// The forces that are not zero, then the masses gravity gives a weight.
+    fn nonzero_point_loads(&self) -> impl Iterator<Item = (PointTargetKind, &PointTarget)> {
+        let forces = self.point_forces.iter();
+        let forces = forces.filter(|point| !is_zero(point.force));
+        let weightless = is_zero(self.gravity);
+        let masses = self.point_masses.iter();
+        let masses = masses.filter(move |point| !weightless && point.mass != 0.0);
+        forces
+            .map(|point| (PointTargetKind::Force, &point.target))
+            .chain(masses.map(|point| (PointTargetKind::Mass, &point.target)))
+    }
+
     /// Whether anything acts at a coordinate. It selects the C8 synthetic
     /// grid ([`Self::synthetic_grid`]), and so the tet route's validation
     /// mesh and cap Warning, and it declines adaptive refinement
@@ -139,17 +160,20 @@ impl SolveBoundary {
     }
 
     /// Whether nothing loads a body of the given `density`. I6: a point force
-    /// is a load, and a point mass is one under gravity. The components come
-    /// from `.ri` literals and are never denormal in practice, so the test is
-    /// exact equality with zero, not a relative epsilon.
+    /// is a load, and a point mass is one under gravity.
     pub(crate) fn applies_no_load(&self, density: Option<f64>) -> bool {
-        let is_zero = |v: [f64; 3]| v.iter().all(|&c| c == 0.0);
         is_zero(self.tip_force)
             && self.pressures.is_empty()
             && is_zero(self.body_force(density))
-            && self.point_forces.iter().all(|point| is_zero(point.force))
-            && (is_zero(self.gravity) || self.point_masses.iter().all(|point| point.mass == 0.0))
+            && self.nonzero_point_loads().next().is_none()
     }
+}
+
+/// Whether the load vector `v` is zero. Its components come from `.ri`
+/// literals and are never denormal in practice, so the test is exact equality,
+/// not a relative epsilon.
+fn is_zero(v: [f64; 3]) -> bool {
+    v.iter().all(|&c| c == 0.0)
 }
 
 #[cfg(test)]
@@ -196,6 +220,27 @@ mod tests {
             assert!(forced([0.0; 3]).applies_no_load(density));
             assert!(!massed(down).applies_no_load(density));
             assert!(massed([0.0; 3]).applies_no_load(density));
+        }
+    }
+
+    /// A support always carries a reaction; a zero force and a mass without
+    /// weight carry nothing, though each is still a coordinate target.
+    #[test]
+    fn a_zero_force_and_a_weightless_mass_carry_nothing() {
+        let supported = SolveBoundary {
+            point_supports: vec![target()],
+            ..SolveBoundary::default()
+        };
+        for (boundary, expected) in [
+            (supported, Some(PointTargetKind::Support)),
+            (forced([0.0, 0.0, -75.0]), Some(PointTargetKind::Force)),
+            (forced([0.0; 3]), None),
+            (massed([0.0, 0.0, -9.81]), Some(PointTargetKind::Mass)),
+            (massed([0.0; 3]), None),
+        ] {
+            let carrying: Vec<_> = boundary.carrying_targets().map(|(kind, _)| kind).collect();
+            assert_eq!(carrying, Vec::from_iter(expected), "{boundary:?}");
+            assert_eq!(boundary.coordinate_targets().count(), 1, "{boundary:?}");
         }
     }
 

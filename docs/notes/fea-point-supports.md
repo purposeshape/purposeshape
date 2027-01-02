@@ -207,7 +207,8 @@ whatever its `point` names, until #5313 resolves the selector.
   estimates would describe another model (θ #8257 lifts this).
 - **Radius-0 note** (C9). A Completed solve with any `radius = 0` kind carries
   one `FeaPointSingularity` Info: `max_von_mises` includes a mesh-dependent
-  singularity there. The displacement away from the point is not affected.
+  singularity there. The displacement away from the point is not affected. A
+  zero-force `PointForce` puts nothing on its node, so it is not noted.
 - **UnderConstrained advisory** considers face supports only. A point-only
   list is covered by the rigid-body guard instead.
 
@@ -246,7 +247,7 @@ whatever its `point` names, until #5313 resolves the selector.
 | `FeaAdaptiveDeclinedPointTarget` | Warning | static only: `adaptive: true` with a coordinate kind |
 | `FeaSyntheticGridCapped` | Warning | static and modal: a point's synthetic grid capped at the DOF ceiling (see Limits) |
 | `FeaPointTargetResolved` | Info | modal only: where each point resolved on a Completed solve |
-| `FeaPointSingularity` | Info | static only: a Completed solve with a `radius = 0` kind |
+| `FeaPointSingularity` | Info | static only: a Completed solve with a `radius = 0` kind that is not a zero force |
 
 support-realization-policy δ #9383 folds `FeaPointSupportsUnderRestrained`
 into `FeaSupportsUnderRestrained`.
