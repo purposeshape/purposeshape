@@ -474,6 +474,67 @@ fn a_child_is_settled_as_declared_over_a_node_an_unfinished_walk_had_found_chang
     assert_eq!(told, fresh);
 }
 
+/// Root scope R, whose caller reads x, a cell over b, its child over a chain
+/// of four cells. t is a chain of seven cells over the input w, 1, and the
+/// maker, over the last of them, declares its child as that sum. b is a cell
+/// over what `over` names: each such place answers 1 while w does. top reads
+/// the caller and the maker.
+fn a_caller_over_x_over_b(over: &Binding) -> Inputs {
+    let mut members = Members::default();
+    let t = members.chain("t", 7, toy::input("w"));
+    members.add("maker", toy::call([t], toy::input("made")));
+    members.add("one", toy::cell_over([toy::constant(1)]));
+    members.add("b", toy::cell_over([over.clone()]));
+    members.add("x", toy::cell_over([toy::sibling(&["b"])]));
+    members.caller_over(toy::sibling(&["x"]), 4);
+    let both = ["caller", "maker"].map(|call| toy::sibling(&[call]));
+    members.add("top", toy::cell_over(both));
+    members.with([
+        made_child(0),
+        toy::named("w", 1_i64),
+        toy::named("v", 0_i64),
+    ])
+}
+
+/// Contract 4.4, 7.1: an entry confirmed over a new answer stands where that
+/// answer puts it, though it is not filed again. S1 has b read another place
+/// than one, a plain cell low in the design, and answer alike, so x is
+/// confirmed. Where b reads the maker's child, the maker, above them all,
+/// may now change x; where it reads the last of t, x stands above all of t.
+/// S2 changes w and v, which the caller's child reads, and the walk decides
+/// on that child with part of t, and the maker, still dirty. x is clean
+/// then, and is not as it was.
+#[test]
+fn a_child_is_settled_as_declared_now_where_what_its_declarer_read_was_confirmed_over_a_new_answer()
+{
+    let one = toy::sibling(&["one"]);
+    let moved = [Binding::Declarer(child_of("maker")), toy::sibling(&["t6"])];
+    let top = member("top");
+    let answers = moved.map(|to| {
+        let mut core = toy::with_every_kind().build();
+        let s0 = core.snapshot(a_caller_over_x_over_b(&one));
+        let (on_s0, _) = toy::evaluate_to_idle(&mut core, &s0, &[&top]);
+        let inputs = a_caller_over_x_over_b(&to);
+        let s1 = toy::edited(&s0, inputs.clone());
+        let (on_s1, _) = toy::evaluate_to_idle(&mut core, &s1, &[&top]);
+        let edit = [toy::named("w", 0_i64), toy::named("v", 1_i64)];
+        let s2 = toy::edited(&s1, edit.clone());
+        let (on_s2, events) = toy::evaluate_to_idle(&mut core, &s2, &[&top]);
+        let told = toy::told_i64(&events, &on_s2, slice::from_ref(&top));
+        for request in [on_s0, on_s1, on_s2] {
+            core.end(request);
+        }
+        let edited = toy::with_changed(&inputs, &edit);
+        let fresh = toy::fresh_i64(toy::with_every_kind(), edited, slice::from_ref(&top));
+        (told, fresh)
+    });
+    let (told, fresh): (Vec<_>, Vec<_>) = answers.into_iter().unzip();
+    assert_eq!(
+        told, fresh,
+        "b over the maker's child, then over the last of t; and a fresh core's"
+    );
+}
+
 /// The sizes of caller the growth test is asserted at.
 const CHILDREN: [u64; 3] = [10, 100, 1000];
 
