@@ -60,38 +60,32 @@ pub(crate) fn reports<'d>(
         if !read.followed || below.is_empty() {
             continue;
         }
-        let chooses = has_a_choice(&line, reads);
         let clauses = |named| {
             let clauses = clauses(&below, named, definition, subs, reads);
             clauses.join("; ")
         };
-        let (report, code, label) = if chooses {
-            (
-                Diagnostic::warning(format!(
-                    "`{}` reads what it does not choose: {}",
-                    objective.line,
-                    clauses(Named::ByItsPath)
-                )),
-                DiagnosticCode::ObjectiveReadsUnknownDecidedBelow,
-                "reads an unknown decided below",
-            )
+        let span = definition.units.get(unit).span;
+        if has_a_choice(&line, reads) {
+            let message = format!(
+                "`{}` reads what it does not choose: {}",
+                objective.line,
+                clauses(Named::ByItsPath)
+            );
+            reports.warnings.push(
+                Diagnostic::warning(message)
+                    .with_code(DiagnosticCode::ObjectiveReadsUnknownDecidedBelow)
+                    .with_label(DiagnosticLabel::new(span, "reads an unknown decided below")),
+            );
         } else {
-            (
-                Diagnostic::error(format!(
-                    "this objective can choose nothing: {}",
-                    clauses(Named::AsItsLineWrites)
-                )),
-                DiagnosticCode::ObjectiveCanChooseNothing,
-                "can choose nothing",
-            )
-        };
-        let report = report
-            .with_code(code)
-            .with_label(DiagnosticLabel::new(definition.units.get(unit).span, label));
-        if chooses {
-            reports.warnings.push(report);
-        } else {
-            reports.errors.push(report);
+            let message = format!(
+                "this objective can choose nothing: {}",
+                clauses(Named::AsItsLineWrites)
+            );
+            reports.errors.push(
+                Diagnostic::error(message)
+                    .with_code(DiagnosticCode::ObjectiveCanChooseNothing)
+                    .with_label(DiagnosticLabel::new(span, "can choose nothing")),
+            );
         }
     }
     reports
