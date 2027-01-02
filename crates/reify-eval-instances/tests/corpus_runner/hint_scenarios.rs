@@ -190,6 +190,54 @@ fn a_constraint_in_braces_is_hinted_in_its_writers_text() {
     }
 }
 
+/// Of a sub declared in two branches, the hint shows the line of the
+/// declaration that is present, and none where that one's constraint reads
+/// nothing below, whatever the absent one's at the same path reads.
+#[test]
+fn a_constraint_in_braces_is_hinted_in_the_declaration_that_is_present() {
+    let at = "Asm.m/braces/constraint[0]";
+    let asked = |on: bool, otherwise: &str| {
+        let source = format!(
+            "structure def Leaf {{ param t : Length = auto   constraint t >= 3mm   constraint t \
+             <= 9mm }}\n\
+             structure def Mid {{ sub leaf : Leaf }}\n\
+             structure def Asm {{ param on : Bool = {on}\n\
+             where on {{ sub m : Mid {{ constraint leaf.t >= 20mm }} }} else {{\n\
+             sub m : Mid {{ {otherwise} }} }} }}\n"
+        );
+        texts("Asm", hint(&source, &["Asm.m.leaf.t"], at, violated))
+    };
+    for (on, end) in [(true, "20mm"), (false, "30mm")] {
+        let line = format!("sub m : Mid {{ constraint leaf.t >= {end}   leaf.t = auto }}");
+        assert_eq!(
+            asked(on, "constraint leaf.t >= 30mm"),
+            [format!("Asm.m.leaf.t Leaf {line}")],
+            "on = {on}"
+        );
+    }
+    let none: [String; 0] = [];
+    let otherwise = "constraint 2mm <= 1mm   constraint leaf.t >= 20mm";
+    assert_eq!(asked(false, otherwise), none);
+}
+
+/// A value the braces make is named by its cell.
+#[test]
+fn an_unknown_in_a_value_braces_make_is_named_with_why() {
+    let source = "structure def Leaf { param t : Length = auto   constraint t >= 3mm   \
+                  constraint t <= 9mm }\n\
+                  structure def Mid { sub leaf : Leaf }\n\
+                  structure def Asm { sub m : Mid { let v = Leaf()   constraint v.t >= 20mm } }\n";
+    let unknowns = ["Asm.m.leaf.t", "Asm.m/braces.v/open.t"];
+    let found = hint(source, &unknowns, "Asm.m/braces/constraint[0]", violated);
+    assert_eq!(
+        texts("Asm", found),
+        [
+            "Asm.m/braces.v.t Leaf (v is a value in the braces of m, which hold no sub; declare \
+             it as a sub outside them to decide it here)"
+        ]
+    );
+}
+
 /// An unknown inside a value is named, with why no line claims it.
 #[test]
 fn an_unknown_no_line_claims_is_named_with_why() {
