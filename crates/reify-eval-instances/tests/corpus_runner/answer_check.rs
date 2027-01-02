@@ -233,7 +233,12 @@ fn mismatch_by(
                  the solve of the group holding its first unknown"
             ));
         }
-        Form::Hint(_) => return not_yet(Need::DecidedBelow.owner()),
+        Form::Hint(_) => {
+            return Some(format!(
+                "a {form:?} row is not one answer's to meet: hint_check compares it against what \
+                 the host hints of its constraint"
+            ));
+        }
         Form::Problem(expected) => match answer {
             HostAnswer::Problem(answered) => return problem_mismatch(at, expected, answered),
             _ => false,
@@ -1165,14 +1170,6 @@ mod tests {
                 "the row is compared, not left to a leaf: {found}"
             );
         }
-    }
-
-    #[test]
-    fn each_form_of_the_objectives_rulings_names_the_leaf_that_compares_it() {
-        names_leaf(
-            &form(r#"hint = [{ unknown = "Asm.a.t", claim_line = "sub a : Wall { t = auto }" }]"#),
-            "#12089",
-        );
     }
 
     /// A problem answer listing an unknown at each of `at`, written as a

@@ -115,7 +115,7 @@ pub use failure::{CountFailure, InstanceFailure, KernelKind, Unbuilt};
 pub use host::{
     AnswerFailure, BestPointAnswer, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer,
     CoreCounts, CoreReport, DecisionAnswer, DemandError, DrawnAnswer, ExportedAnswer, GapAnswer,
-    GroupAnswer, GroupCounts, Host, HostAnswer, ImpliedState, InnerReasonAnswer, KeyedChildAnswer,
+    GroupAnswer, GroupCounts, HintAnswer, HintedUnknown, Host, HostAnswer, ImpliedState, InnerReasonAnswer, KeyedChildAnswer,
     Loaded, LoopReportAnswer, MeasureAnswer, ObjectiveAnswer, OutsideReadsAnswer, PartRanksAnswer,
     PlacementAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration, ReportAnswer,
     Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, TermAnswer, Totals,

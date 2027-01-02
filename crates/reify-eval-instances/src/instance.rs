@@ -320,6 +320,11 @@ impl Kind for InstanceKind {
 }
 
 impl PresentInstance {
+    /// The definition it is an instance of.
+    pub(crate) fn definition(&self) -> &DefinitionName {
+        &self.definition
+    }
+
     /// What the instance has a `constrained` node for (D3): each name of its
     /// definition's own table, never its braces', then each path something
     /// is handed on by through it (#13150). Each node answers from that
