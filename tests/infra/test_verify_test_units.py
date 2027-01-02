@@ -828,6 +828,18 @@ class TestSessionCounts(InProcess):
     LEFT = {"alpha::only@debug": ("t",)}
     OF_DEBUG = UnitCounts(UnitClass.RUST, replayed=3, would_replay=1, ran=1, programs_left_out=1, tests_left_out=1)
 
+    INFRA_STEPS = dict(enumerate(INFRA_PHASES))
+    SCRIPTS = {
+        STATIC_CHECK: "would_replay", "tests/infra/test_leaf_a.sh": "replay", "tests/infra/test_leaf_b.sh": "run",
+        "tests/infra/test_other.sh": "run",
+    }
+
+    def ran_infra(self, session: testunits.TestUnits) -> testunits.TestUnits:
+        """`session`, which has been asked for the env of each of INFRA_STEPS too."""
+        for index, phase in self.INFRA_STEPS.items():
+            session.step_env(index, infra_step(phase), STEP_ENV)
+        return session
+
     def left_out(self, *binary_ids, **extra) -> testunits.TestUnits:
         """A session that has run its debug pass without `binary_ids`, each holding the one test `t`."""
         session = self.narrowed(*binary_ids, **extra)
@@ -881,6 +893,38 @@ class TestSessionCounts(InProcess):
         self.assert_uncounted(session, "not closed")
         self.closed(session)
         self.assertEqual(session.counts_by_step(), {self.RUN: self.OF_DEBUG})
+
+    def test_each_infra_step_has_the_counts_of_the_scripts_it_starts(self):
+        """Two steps that start one script both count it."""
+        session = self.ran_infra(self.left_out("alpha::only"))
+        document = session_report(self.DECIDED, self.LEFT)
+        document["units"] += session_report(self.SCRIPTS, unit_class="infra")["units"]
+        self.stand_in.reports(document)
+        self.closed(session)
+        static, leaves, pool = (
+            UnitCounts(UnitClass.INFRA, **counts)
+            for counts in ({"would_replay": 1}, {"replayed": 1, "ran": 1}, {"replayed": 1, "ran": 2})
+        )
+        self.assertEqual(session.counts_by_step(), {0: static, 1: leaves, 2: pool, self.RUN: self.OF_DEBUG})
+        self.assertEqual(session.left_out_tests(), {PassName.DEBUG: 1})
+
+    def test_an_infra_step_is_uncounted_until_a_close_has_ended_well(self):
+        self.stand_in.answers("close", status=1, stderr="a fault\n")
+        session = self.ran_infra(self.opened())
+        for reason in ("not closed", "close exited 1"):
+            counts = session.counts_by_step()
+            self.assertEqual(set(counts), set(self.INFRA_STEPS))
+            for uncounted in counts.values():
+                self.assertIsInstance(uncounted, Uncounted)
+                self.assertIn(reason, uncounted.reason)
+            self.closed(session)
+
+    def test_an_infra_step_that_was_not_handed_the_session_has_no_counts(self):
+        self.stand_in.answers("begin", status=1)
+        with self.lines(1):
+            session = self.ran_infra(self.opened())
+        self.closed(session)
+        self.assertEqual(session.counts_by_step(), {})
 
     def test_a_second_close_says_nothing_more_and_keeps_the_answers(self):
         session = self.left_out("alpha::only")
@@ -1162,14 +1206,20 @@ def record_under(root: Path) -> dict | None:
 
 
 def recorded_units(record: dict) -> dict[str, dict]:
-    """What a run's record says of its test units, by the phase of each step that says so."""
+    """What a run's record says of its test units, by the phase of each step that says so; of the steps of one phase,
+    the last's."""
     return {step["phase"]: step["test_units"] for step in record["steps"] if "test_units" in step}
 
 
-def unit_block(replayed: int = 0, would_replay: int = 0, ran: int = 0) -> dict:
-    """The block of a Rust pass that left nothing out."""
+def static_units(record: dict) -> list[dict | None]:
+    """What a run's record says of each static check's script, in the order they ran."""
+    return [step.get("test_units") for step in record["steps"] if step["phase"] == "infra_static"]
+
+
+def unit_block(replayed: int = 0, would_replay: int = 0, ran: int = 0, unit_class: str = "rust") -> dict:
+    """The block of a step that started tests of `unit_class` and left no program out."""
     return {
-        "class": "rust", "replayed": replayed, "would_replay": would_replay, "ran": ran, "programs_left_out": 0,
+        "class": unit_class, "replayed": replayed, "would_replay": would_replay, "ran": ran, "programs_left_out": 0,
         "tests_left_out": 0,
     }
 
@@ -1296,14 +1346,20 @@ class TestWholeRuns(WholeRuns):
         "alpha@release$a": "would_replay", "alpha@release$b": "would_replay", "alpha@release$c": "replay",
         "alpha@debug+gui$a": "run", "alpha@debug+gui$b": "run",
     }
+    SCRIPTS = {
+        TEST_CHECKS[0]: "replay", **dict.fromkeys(LINT_CHECKS, "run"),
+        "tests/infra/test_a.sh": "replay", "tests/infra/test_b.sh": "would_replay", "tests/infra/test_c.sh": "would_replay",
+    }
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        report = session_report(cls.DECIDED)
+        report["units"] += session_report(cls.SCRIPTS, unit_class="infra")["units"]
         cls.unset = cls.ran(stubbed("no session", *MERGE_EVERYTHING, **MERGE, setup=session(watched=False)))
         cls.set = cls.ran(stubbed(
             "a session", *MERGE_EVERYTHING, **MERGE,
-            setup=session(lambda stand_in: stand_in.reports(session_report(cls.DECIDED))),
+            setup=session(lambda stand_in: stand_in.reports(report)),
         ))
 
     def test_without_a_session_no_step_sees_a_new_variable(self):
@@ -1371,15 +1427,19 @@ class TestWholeRuns(WholeRuns):
         for script in (NAMING_SCRIPT, DESCRIBE_SCRIPT, BUILD_SCRIPT, "npm", *TEST_CHECKS, *LINT_CHECKS):
             self.assertIn(script, seen, "premise: a step of each family recorded its environment")
 
-    def test_the_report_is_named_once_and_its_class_counted(self):
-        outcomes, counted = self.units_lines(self.set)
+    def test_the_report_is_named_once_and_its_classes_counted(self):
+        outcomes, *counted = self.units_lines(self.set)
         self.assertIn("target/reify-verify/test-units.txt", outcomes)
-        self.assertEqual(counted, class_line("rust", 1, 3, 3, 0))
+        self.assertEqual(counted, [class_line("rust", 1, 3, 3, 0), class_line("infra", 2, 2, 4, 0)])
 
-    def test_each_passs_run_step_records_what_became_of_its_tests(self):
+    def test_each_step_that_runs_tests_records_what_became_of_them(self):
+        ran, replayed = unit_block(ran=1, unit_class="infra"), unit_block(replayed=1, unit_class="infra")
+        self.assertEqual(static_units(self.set.record), [replayed, *[ran] * len(LINT_CHECKS)])
         self.assertEqual(
             recorded_units(self.set.record),
             {
+                "infra_static": ran,
+                "infra_pool": unit_block(replayed=1, would_replay=2, unit_class="infra"),
                 "debug_nextest": unit_block(would_replay=1, ran=1),
                 "release_nextest": unit_block(replayed=1, would_replay=2),
                 "gui_feature_nextest": unit_block(ran=2),
@@ -1407,6 +1467,7 @@ class TestEveryWayOut(WholeRuns):
         self.assertEqual(seen.outcome.returncode, 0, seen.outcome.stderr)
         self.assertEqual(seen.call_names, ["begin", *["run"] * len(LINT_CHECKS), "close"])
         self.assertEqual([call.value("--unit") for call in seen.calls if call.name == "run"], [*LINT_CHECKS])
+        self.assertEqual(static_units(seen.record), [unit_block(ran=1, unit_class="infra")] * len(LINT_CHECKS))
 
     def test_a_failed_run(self):
         for label, role in (("one that stops there", TASK), ("one that defers it", OFFLINE)):
