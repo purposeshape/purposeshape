@@ -21,7 +21,8 @@ use crate::auto_anchors;
 use crate::can_affect;
 use crate::can_read;
 use crate::constructor_sites::ConstructorSites;
-use crate::decided_below::{self, ConstraintReads};
+use crate::claim_lines;
+use crate::decided_below::ConstraintReads;
 use crate::definition_list::{Definition, DefinitionForm, LoweredDefinition};
 use crate::direct_reads::DirectReads;
 use crate::hop_declarations;
@@ -221,7 +222,7 @@ pub(crate) fn finish<'p, 'm>(
 /// definition, and a generic's of each specialisation: each is reported once.
 /// Answers, per definition, its constraints that reach below, which raise
 /// nothing here: a report of one names what it reads
-/// ([`decided_below::of_constraints`]).
+/// ([`claim_lines::of_constraints`]).
 fn reads_below(
     definitions: &[Definition],
     stdlib: &[Definition],
@@ -240,7 +241,7 @@ fn reads_below(
     report_unrepeated(diagnostics, found.errors);
     report_unrepeated(warnings, found.warnings);
     let subs = definitions.iter().zip(subs);
-    subs.map(|(definition, subs)| decided_below::of_constraints(definition, subs, &reads))
+    subs.map(|(definition, subs)| claim_lines::of_constraints(definition, subs, &reads))
         .collect()
 }
 

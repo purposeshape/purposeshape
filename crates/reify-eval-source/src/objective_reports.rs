@@ -18,7 +18,8 @@
 
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, PathStep};
 
-use crate::decided_below::{Unclaimable, Way, decided_below, line, place_text};
+use crate::claim_lines::{Way, decided_below, line, place_text};
+use crate::decided_below::Unclaimable;
 use crate::definition_list::{Definition, DefinitionForm};
 use crate::direct_reads::{DirectReads, Line, LineBraces, UnknownRead, lines};
 use crate::member_table::MemberTable;

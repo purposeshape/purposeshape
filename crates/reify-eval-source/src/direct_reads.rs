@@ -824,7 +824,7 @@ impl<'a, 'd> Reading<'a, 'd> {
             _ => &reference.steps[..],
         };
         if reference.read == ReferenceRead::Value {
-            self.from_root(frame, &reference.root, &[steps, value_steps(rest)].concat());
+            self.steps_from_root(frame, &reference.root, &[steps, value_steps(rest)].concat());
         } else {
             self.lost();
         }
@@ -874,7 +874,7 @@ impl<'a, 'd> Reading<'a, 'd> {
             match &reference.read {
                 ReferenceRead::Value => {
                     for steps in read_steps(tree, reference) {
-                        self.from_root(frame, &reference.root, &steps);
+                        self.steps_from_root(frame, &reference.root, &steps);
                     }
                 }
                 ReferenceRead::ArgumentUnknown { parameter } if self.text_of(frame) == ROOT => {
@@ -892,7 +892,7 @@ impl<'a, 'd> Reading<'a, 'd> {
 
     /// What a read of `steps` from the root `root` of a reference of a unit
     /// standing in `frame` reads.
-    fn from_root(&mut self, frame: Frame, root: &ReferenceRoot, steps: &[PathStep]) {
+    fn steps_from_root(&mut self, frame: Frame, root: &ReferenceRoot, steps: &[PathStep]) {
         match (root, frame) {
             (ReferenceRoot::Instance, Frame::Own(place) | Frame::Braces(place)) => {
                 self.steps(place, steps);

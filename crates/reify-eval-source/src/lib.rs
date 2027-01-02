@@ -32,6 +32,7 @@ mod braces_let_types;
 mod by_handed;
 mod can_affect;
 mod can_read;
+mod claim_lines;
 mod collection_counts;
 mod connection;
 mod constructor_auto;

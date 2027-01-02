@@ -30,7 +30,7 @@ pub fn hint_mismatch(
         .iter()
         .all(|unknown| items.iter().any(|item| meets(path, item, unknown)));
     (items.len() != hinted.len() || !every_item || !every_unknown).then(|| {
-        let expected: Vec<String> = items.iter().map(|item| item_text(item)).collect();
+        let expected: Vec<String> = items.iter().map(item_text).collect();
         let hinted: Vec<String> = hinted.iter().map(|held| hinted_text(path, held)).collect();
         format!("its hint is {}, not {}", list(&hinted), list(&expected))
     })

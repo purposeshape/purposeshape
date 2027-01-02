@@ -28,7 +28,7 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
-use crate::decided_below::place_text;
+use crate::claim_lines::place_text;
 use crate::definition_list::{Definition, DefinitionForm};
 use crate::direct_reads::{DirectReads, Line, Reads, lines};
 use crate::hop_declarations::next_definitions;
