@@ -18,7 +18,7 @@ use crate::definition_list::{Definition, DefinitionForm};
 use crate::direct_reads::{DirectReads, Line, LineBraces, UnknownRead, lines};
 use crate::hop_declarations::declared;
 use crate::member_kind::MemberKind;
-use crate::member_table::{CollectionMember, DeclaredType, MemberTable};
+use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
 use crate::path_arguments::Declaration;
 use crate::table_walk::named;
 use crate::written_subs::{Form, WrittenSub, WrittenSubs};
@@ -134,6 +134,11 @@ impl<'d> FirstHop<'d> {
                 .find(|member| is_value(member.kind))
                 .unwrap_or_else(|| panic!("`{}` was read through a value", first.as_str())),
         };
+        if in_match_arm(members, member) {
+            return Err(Unclaimable::MatchArm {
+                sub: place_text(&at[..1]),
+            });
+        }
         let hops = match (member.kind, &member.collection, inside) {
             (MemberKind::Sub, ..) => 1,
             (_, Some(CollectionMember::Keyed(_)), [PathStep::Element(PathElement::Key(_)), ..]) => {
@@ -161,6 +166,18 @@ impl<'d> FirstHop<'d> {
             target: &member.declared_type,
         })
     }
+}
+
+/// Whether `member`, one of `members`, its branches' included, is declared
+/// in an arm of a `match`.
+fn in_match_arm(members: &MemberTable, member: &Member) -> bool {
+    members.iter().any(|group| {
+        group.branches.iter().any(|branch| {
+            let of_an_arm = group.kind == MemberKind::MatchGroup;
+            of_an_arm && branch.iter().any(|held| std::ptr::eq(held, member))
+                || in_match_arm(branch, member)
+        })
+    })
 }
 
 /// Whether a member of the kind `kind` holds a value the walk reads into.

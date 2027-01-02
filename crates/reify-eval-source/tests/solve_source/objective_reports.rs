@@ -154,6 +154,29 @@ fn an_objective_that_can_choose_nothing_is_an_error_naming_the_lines_to_write() 
     }
 }
 
+/// A sub in a `match` arm is its name and type alone, so no line there
+/// claims anything.
+#[test]
+fn an_unknown_in_a_match_arms_sub_says_why_no_line_claims_it() {
+    let source = "enum Kind { A, B }\n\
+         structure def Plate : Costed {\n\
+         param supplier : String = \"a\"   param part_number : String = \"b\"\n\
+         param unit_cost : Money = 2USD   param lead_time : Time = 1h\n\
+         param quantity_produced : Real = auto\n\
+         constraint quantity_produced >= 0.0   constraint quantity_produced <= 40.0 }\n\
+         structure def Top { param k : Kind = Kind.A\n\
+         match k { A => sub l : Plate, B => sub j : Plate }\n\
+         minimize cost(self.descendants) }";
+    // `k` is a parameter a user may give as `auto`, so it is a warning.
+    let (errors, warnings) = reported(source);
+    let ([], [warning]) = (&errors[..], &warnings[..]) else {
+        panic!("one warning: {errors:#?} {warnings:#?}");
+    };
+    let why = "l.quantity_produced is decided inside Plate; l is declared in a `match` arm, where \
+               a sub takes no braces; declare it under a `where` instead to decide it here";
+    assert!(warning.message.contains(why), "{}", warning.message);
+}
+
 /// An unknown no line claims is named by its whole path, with why and what
 /// to change.
 #[test]
@@ -299,6 +322,36 @@ fn a_read_that_cannot_be_followed_raises_neither() {
          sub next : Top where self.n > 0 {{ n = self.n - 1 }}\n\
          minimize self.leaf.mass + self.next.leaf.mass }}"
     ));
+}
+
+/// What places a body the objective measures is something it reads, and a
+/// pose that reads an unknown, or a parameter a user may give as one, leaves
+/// it something to choose. One that reads neither leaves it nothing.
+#[test]
+fn a_placed_body_is_read_where_its_pose_puts_it() {
+    let part = "structure def P { param h : Length = auto   constraint h >= 1mm\n\
+                constraint h <= 9mm   pub let body = box(h, h, h) }\n";
+    let top = |own: &str, at: &str| {
+        format!(
+            "{part}structure def Top {{ {own}   sub a : P{at}   sub b : P\n\
+             minimize volume(union(self.a.body, self.b.body)) }}"
+        )
+    };
+    let pose = " at frame3(point3(self.u, 0mm, 0mm), orient_identity())";
+    assert_neither(&top(
+        "param u : Length = auto   constraint u >= 1mm   constraint u <= 9mm",
+        pose,
+    ));
+    assert_neither(&top("param u : Length = 2mm", pose));
+    assert_neither(&top("", " at auto"));
+    let constant = " at frame3(point3(2mm, 0mm, 0mm), orient_identity())";
+    assert_chooses_nothing(
+        &top("", constant),
+        "volume(union(self.a.body, self.b.body))",
+        "a.h is decided inside P; to decide it here write sub a : P { h = auto } at \
+         frame3(point3(2mm, 0mm, 0mm), orient_identity()); b.h is decided inside P; to decide it \
+         here write sub b : P { h = auto }",
+    );
 }
 
 /// An objective in a sub's braces is a member of the sub's instance and a

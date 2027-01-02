@@ -49,6 +49,9 @@ pub enum Unclaimable {
     Collection { collection: String },
     /// Its sub is written as a call, which takes no path.
     Call { sub: String },
+    /// Its sub is declared in a `match` arm, which holds a sub's name and
+    /// type alone.
+    MatchArm { sub: String },
     /// It is inside a sub that is `priv` to another definition.
     PrivateSub { sub: String, of: DefinitionName },
     /// It is a `let`, which nothing outside sets.
@@ -90,6 +93,11 @@ impl fmt::Display for Unclaimable {
                 f,
                 "{sub} is written as a call and a call takes no path yet; write it with braces \
                  to decide it here"
+            ),
+            Self::MatchArm { sub } => write!(
+                f,
+                "{sub} is declared in a `match` arm, where a sub takes no braces; declare it \
+                 under a `where` instead to decide it here"
             ),
             Self::PrivateSub { sub, of } => write!(
                 f,

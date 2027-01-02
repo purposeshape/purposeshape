@@ -17,9 +17,11 @@
 //! - no use of the definition gives a parameter it reads an unknown: not
 //!   `auto`, by name, by path or in a constructor call, and not an argument
 //!   that reads an unknown, since an objective follows one through the value
-//!   it is part of (ruled 2026-12-15, the sixth smaller point). An argument
-//!   that reads a parameter of the writer's own is followed to the writer's
-//!   uses in turn;
+//!   it is part of (ruled 2026-12-15, the sixth smaller point), nor one that
+//!   makes an instance holding one, which is part of its value. The placement
+//!   of a sub given a geometry value moves that value, so it counts as the
+//!   argument does. An argument that reads a parameter of the writer's own is
+//!   followed to the writer's uses in turn;
 //! - no use the program writes makes its being there follow an unknown: an
 //!   objective is under what decides whether its instance is there, as it is
 //!   under its own guard. That is one rule for a sub, a collection's element,
@@ -45,8 +47,11 @@ use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, MemberOrigin, MemberTable};
 use crate::objective_reports::braces_objective;
 use crate::reference_table::{ReferenceRead, ReferenceRoot};
+use crate::sub_placement::At;
 use crate::table_affects::Source;
-use crate::table_walk::{Written, own_units, placement_unit, written_instances};
+use crate::table_walk::{
+    Written, named as members_named, own_units, placement_unit, written_instances,
+};
 use crate::unit::{Argument, ArgumentScope, PathArgument, Unit};
 
 /// An error for each objective of `program` that reads no unknown anywhere.
@@ -75,9 +80,7 @@ fn report<'d>(line: &Line<'d>, uses: &Uses<'_, 'd>, reads: &DirectReads<'d>) -> 
         || !read.unknowns.is_empty()
         || named.is_empty()
         || handed_into(line)
-        || read
-            .parameters
-            .iter()
+        || given_by_uses(&read)
             .any(|parameter| uses.give_an_unknown(line.definition, parameter, &mut HashSet::new()))
         || uses.are_there_by_an_unknown(line.definition, &mut HashSet::new())
     {
@@ -104,6 +107,12 @@ fn report<'d>(line: &Line<'d>, uses: &Uses<'_, 'd>, reads: &DirectReads<'d>) -> 
             .with_code(DiagnosticCode::ObjectiveInert)
             .with_label(DiagnosticLabel::new(unit.span, "reads no unknown")),
     )
+}
+
+/// The parameters whose value, or whose part in placing a geometry value,
+/// `read` takes from what an instance's writer gives.
+fn given_by_uses<'r>(read: &'r Reads<'_>) -> impl Iterator<Item = &'r PathName> {
+    read.parameters.iter().chain(&read.placed_by)
 }
 
 /// The cells `unit` names, as its text does, each once.
@@ -191,7 +200,8 @@ struct Uses<'r, 'd> {
 }
 
 /// What a definition writes that decides `parameter` of an instance of
-/// `receiver`: an argument's value, or the guard it is under.
+/// `receiver`: an argument's value, the guard it is under, or for a geometry
+/// value the placement of a sub it is handed down to.
 struct Given<'d> {
     receiver: Bare<'d>,
     parameter: &'d PathName,
@@ -207,6 +217,9 @@ enum Text<'d> {
     Unknown,
     /// A unit of the writer's.
     Unit(PlacedUnit<'d>),
+    /// A unit of the writer's that makes an instance the question is about,
+    /// so it counts by what it gives that instance and chooses it by.
+    Call(PlacedUnit<'d>),
 }
 
 /// What `writer` writes that decides whether an instance of `receiver` is
@@ -277,8 +290,10 @@ impl<'r, 'd> Uses<'r, 'd> {
                 };
                 for argument in written.arguments {
                     self.record_argument(writer, &written, argument, target);
+                    self.record_placement(writer, written.at, argument, target);
                 }
                 for path in written.path_arguments {
+                    self.record_placements_on_the_way(writer, &written, path, target);
                     for receiver in self.receivers(target, path) {
                         self.record_argument(writer, &written, &path.argument, receiver);
                     }
@@ -291,8 +306,14 @@ impl<'r, 'd> Uses<'r, 'd> {
     /// for an instance of `target`, is for: one by each way its hops are
     /// declared.
     fn receivers(&self, target: &'d Definition, path: &PathArgument) -> Vec<&'d Definition> {
+        self.reached(target, &path.through)
+    }
+
+    /// The definitions of the instances `through`, the hops of a path, leads
+    /// to from an instance of `target`.
+    fn reached(&self, target: &'d Definition, through: &[PathName]) -> Vec<&'d Definition> {
         let mut receivers = vec![target];
-        for hop in &path.through {
+        for hop in through {
             let next = receivers.iter().flat_map(|receiver| {
                 next_definitions(receiver, hop, |name| self.reads.definition(name))
                     .unwrap_or_default()
@@ -300,6 +321,61 @@ impl<'r, 'd> Uses<'r, 'd> {
             receivers = next.map(|next| next.definition).collect();
         }
         receivers
+    }
+
+    /// Records the placement `at`, which `writer` writes, of a sub that
+    /// `argument` is handed down through, where its parameter of `receiver`
+    /// is a geometry value, which the placement re-expresses in the sub's
+    /// frame.
+    fn record_placement(
+        &mut self,
+        writer: &'d Definition,
+        at: Option<&'d At>,
+        argument: &'d Argument,
+        receiver: &'d Definition,
+    ) {
+        let parameter = &argument.parameter;
+        let mut declared = members_named(&receiver.members, parameter).into_iter();
+        let Some(at) = at.filter(|_| declared.any(|it| it.kind == MemberKind::GeometryMember))
+        else {
+            return;
+        };
+        let text = match at {
+            At::Pose(Some(unit)) => Text::Unit(PlacedUnit {
+                unit: *unit,
+                braces: None,
+            }),
+            At::Pose(None) | At::Auto(_) => Text::Unknown,
+        };
+        self.given.push(Given {
+            receiver: bare(&receiver.name),
+            parameter,
+            writer,
+            text,
+        });
+    }
+
+    /// Records, as [`Uses::record_placement`] does, the placement of each sub
+    /// the argument `path`, written for the instance `written` of `target`,
+    /// passes through, that one's first.
+    fn record_placements_on_the_way(
+        &mut self,
+        writer: &'d Definition,
+        written: &Written<'d>,
+        path: &'d PathArgument,
+        target: &'d Definition,
+    ) {
+        for receiver in self.receivers(target, path) {
+            self.record_placement(writer, written.at, &path.argument, receiver);
+            for hops in 0..path.through.len() {
+                let (before, hop) = (&path.through[..hops], &path.through[hops]);
+                for holder in self.reached(target, before) {
+                    for sub in members_named(&holder.members, hop) {
+                        self.record_placement(holder, sub.at.as_ref(), &path.argument, receiver);
+                    }
+                }
+            }
+        }
     }
 
     fn record_argument(
@@ -385,7 +461,7 @@ impl<'r, 'd> Uses<'r, 'd> {
             made.dedup();
             let held = texts.iter().find(|held| held.unit.unit == id);
             for receiver in made {
-                let text = held.map_or(Text::Unknown, |held| Text::Unit(held.unit.clone()));
+                let text = held.map_or(Text::Unknown, |held| Text::Call(held.unit.clone()));
                 self.calls.push(Use {
                     receiver,
                     writer,
@@ -510,19 +586,14 @@ impl<'r, 'd> Uses<'r, 'd> {
         text: &Text<'d>,
         asked: &mut HashSet<(Bare<'d>, PathName)>,
     ) -> bool {
-        let Text::Unit(unit) = text else {
-            return true;
+        let read = match text {
+            Text::Unknown => return true,
+            Text::Unit(unit) => self.reads.of_unit(writer, unit),
+            Text::Call(unit) => self.reads.given_to_what_it_makes(writer, unit),
         };
-        let Reads {
-            unknowns,
-            parameters,
-            followed,
-        } = self.reads.beside_what_it_makes(writer, unit);
-        !followed
-            || !unknowns.is_empty()
-            || parameters
-                .iter()
-                .any(|parameter| self.give_an_unknown(writer, parameter, asked))
+        !read.followed
+            || !read.unknowns.is_empty()
+            || given_by_uses(&read).any(|parameter| self.give_an_unknown(writer, parameter, asked))
     }
 }
 

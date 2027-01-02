@@ -14,12 +14,18 @@
 //! a line by any route, and count more than is read.
 //!
 //! Not followed: a structural query other than `cost(…)` over one, a read of
-//! a presence, a forall block's element, a purpose's subject, a port, a
-//! placement, an instance or a collection read whole, a sub declared more
-//! than once, a value a branch or a function value chooses, a parameter
+//! a presence, a forall block's element, a purpose's subject, a port, an
+//! instance or a collection read whole, a sub declared more than once, a value a branch or a function value chooses, a parameter
 //! several guarded arguments are written for, an argument under a guard over
 //! a default written `auto`, a unit the compile could not finish, and a
 //! definition inside itself.
+//!
+//! A geometry value read through a sub written with `at`, or handed to one,
+//! is placed by its pose (geometry-on-the-core 5.5, Q5 and Q22), so the pose
+//! is read too. A pose that reads an unknown, or is one (`at auto`), is not
+//! followed: the affect pass has no placement, so nothing would say that the
+//! line can choose it. One that reads parameters alone gives those
+//! ([`Reads::placed_by`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -29,10 +35,13 @@ use reify_ir::{CompiledExpr, CompiledExprKind};
 use crate::argument_holding::{Holding, holding, own_by_name, own_by_path};
 use crate::constructor_sites::definition_text;
 use crate::definition_list::Definition;
+use crate::instance_making::may_make_instances;
 use crate::made_reads::{MadeDefinition, MadeValue, made_value, read_steps, references_in};
-use crate::member_kind::MemberKind;
+use crate::made_unknowns::may_make_an_unknown;
+use crate::member_kind::{MemberKind, is_geometry_type};
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
 use crate::reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot};
+use crate::sub_placement::At;
 use crate::table_walk::{Holder, Written, definitions_by_name, walk, written_instances};
 use crate::unit::{Argument, ArgumentScope, Unit, Units};
 use crate::unit_id::UnitId;
@@ -170,6 +179,9 @@ pub(crate) struct Reads<'d> {
     /// The parameters of the line's own definition it reads that are not
     /// written `auto`: what an instance's writer may give.
     pub(crate) parameters: Vec<PathName>,
+    /// The parameters, by the same rule, that place a geometry value it
+    /// reads.
+    pub(crate) placed_by: Vec<PathName>,
     /// Whether the source settles everything the line reads. Where it does
     /// not, what is listed is still read.
     pub(crate) followed: bool,
@@ -254,23 +266,60 @@ impl<'d> DirectReads<'d> {
     }
 
     /// What the unit `unit` of `definition`'s text reads directly, as
-    /// [`DirectReads::of_line`] says, but for the unknowns of an instance it
-    /// makes.
-    pub(crate) fn beside_what_it_makes(
+    /// [`DirectReads::of_line`] says. A unit that makes an instance that may
+    /// hold an unknown is not followed: its value may hold that unknown.
+    pub(crate) fn of_unit(&self, definition: &'d Definition, unit: &PlacedUnit<'d>) -> Reads<'d> {
+        self.read_unit(definition, unit, |_| false)
+    }
+
+    /// What the unit `unit` of `definition`'s text, which makes an instance
+    /// by a constructor call, gives that instance and chooses it by, so
+    /// without the instance's own unknowns. Not followed where the unit may
+    /// make another beside it, and one it makes may hold an unknown, which may
+    /// be among what it gives.
+    pub(crate) fn given_to_what_it_makes(
         &self,
         definition: &'d Definition,
         unit: &PlacedUnit<'d>,
     ) -> Reads<'d> {
+        self.read_unit(definition, unit, makes_one)
+    }
+
+    /// What `unit` reads, an instance it makes left out where `only_gives`
+    /// says so.
+    fn read_unit(
+        &self,
+        definition: &'d Definition,
+        unit: &PlacedUnit<'d>,
+        only_gives: impl Fn(&Unit) -> bool,
+    ) -> Reads<'d> {
         let mut reading = Reading::new(self, definition);
         let braces = unit.braces.as_ref();
-        let place = braces.map(|written| reading.sub(ROOT, written));
-        let id = unit.unit;
-        match place {
-            None => reading.unit_beside_what_it_makes(Frame::Own(ROOT), id),
-            Some(Some(place)) => reading.unit_beside_what_it_makes(Frame::Braces(place), id),
-            Some(None) => reading.lost(),
+        let frame = match braces.map(|written| reading.sub(ROOT, written)) {
+            None => Frame::Own(ROOT),
+            Some(Some(place)) => Frame::Braces(place),
+            Some(None) => {
+                reading.lost();
+                return reading.reads;
+            }
+        };
+        let text = definition.units.get(unit.unit);
+        if only_gives(text) || !may_make_an_unknown(text, &|name| self.definition(name)) {
+            reading.unit_beside_what_it_makes(frame, unit.unit);
+        } else {
+            reading.unit(frame, unit.unit);
         }
         reading.reads
+    }
+}
+
+/// Whether `unit`, which makes an instance by a constructor call, makes no
+/// other.
+fn makes_one(unit: &Unit) -> bool {
+    if made_value(unit).is_some() {
+        !unit.may_make_another_looking_into_functions()
+    } else {
+        !unit.may_make_several_looking_into_functions()
     }
 }
 
@@ -346,6 +395,12 @@ struct Reading<'a, 'd> {
     units_read: HashSet<(Frame, UnitId)>,
     /// Whether what is read now is read by a guard the line is under.
     in_guard: bool,
+    /// Whether what is read now is a geometry value, which each placement on
+    /// the way to it moves.
+    geometry: bool,
+    /// The subs whose placement has been read, each by the instance that
+    /// writes it.
+    placements_read: HashSet<(PlaceId, Holder)>,
     reads: Reads<'d>,
 }
 
@@ -362,6 +417,8 @@ impl<'a, 'd> Reading<'a, 'd> {
             read: HashSet::new(),
             units_read: HashSet::new(),
             in_guard: false,
+            geometry: false,
+            placements_read: HashSet::new(),
             reads: Reads {
                 followed: true,
                 ..Reads::default()
@@ -475,6 +532,47 @@ impl<'a, 'd> Reading<'a, 'd> {
         )
     }
 
+    /// Reads the placement of the sub `written` of `by`, where a geometry
+    /// value is read through it or handed to it now.
+    fn placed(&mut self, by: PlaceId, written: &Written<'d>) {
+        let Some(at) = written.at.filter(|_| self.geometry) else {
+            return;
+        };
+        if !self.placements_read.insert((by, written.holder.clone())) {
+            return;
+        }
+        let At::Pose(Some(pose)) = at else {
+            self.lost();
+            return;
+        };
+        // The pose is read by itself, to tell whether it reads an unknown.
+        let mut alone = Reading::new(self.program, self.places[ROOT].definition);
+        self.trade_places(&mut alone);
+        alone.unit(Frame::Own(by), *pose);
+        self.trade_places(&mut alone);
+        if !alone.reads.followed || !alone.reads.unknowns.is_empty() {
+            self.lost();
+        }
+        for parameter in alone
+            .reads
+            .parameters
+            .into_iter()
+            .chain(alone.reads.placed_by)
+        {
+            if !self.reads.placed_by.contains(&parameter) {
+                self.reads.placed_by.push(parameter);
+            }
+        }
+    }
+
+    /// Trades the instances walked so far, and the placements read, with
+    /// `other`, a walk from the same definition.
+    fn trade_places(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.places, &mut other.places);
+        std::mem::swap(&mut self.by_hop, &mut other.by_hop);
+        std::mem::swap(&mut self.placements_read, &mut other.placements_read);
+    }
+
     /// The element `element` of the list collection `member` of `by`.
     fn element(
         &mut self,
@@ -526,6 +624,7 @@ impl<'a, 'd> Reading<'a, 'd> {
                 MemberKind::Sub | MemberKind::Collection if !once => self.lost(),
                 MemberKind::Sub => {
                     for written in written_instances(member) {
+                        self.placed(place, &written);
                         match self.sub(place, &written) {
                             Some(sub) => self.steps(sub, rest),
                             None => self.lost(),
@@ -682,12 +781,26 @@ impl<'a, 'd> Reading<'a, 'd> {
             .collect()
     }
 
+    /// Reads the placement of each sub from `of` down to `place`, where a
+    /// geometry value written in `of`'s sub is handed to `place` now.
+    fn handed_down(&mut self, place: PlaceId, of: PlaceId) {
+        let mut at = place;
+        while let Held::Sub { by, written } = self.places[at].held.clone() {
+            self.placed(by, &written);
+            if at == of {
+                return;
+            }
+            at = by;
+        }
+    }
+
     /// What a read of `rest` from the value `argument` gives its parameter
     /// of `place` reads; the sub the argument is written in is `of`'s.
     fn argument(&mut self, place: PlaceId, of: PlaceId, argument: &Argument, rest: &[PathStep]) {
         let writer = self
             .holder(of)
             .expect("an argument is written by the instance holding its sub");
+        self.handed_down(place, of);
         let frame = match argument.written {
             ArgumentScope::Call => Frame::Own(writer),
             ArgumentScope::Braces => Frame::Braces(of),
@@ -714,7 +827,11 @@ impl<'a, 'd> Reading<'a, 'd> {
         parts: &[&'d CompiledExpr],
         rest: &[PathStep],
     ) {
+        let makes_another = unit.may_make_another_looking_into_functions();
         for part in parts {
+            if makes_another && may_make_instances(part) {
+                self.lost();
+            }
             let whole = reference_read(unit, part);
             match whole {
                 Some(reference)
@@ -906,6 +1023,8 @@ impl<'a, 'd> Reading<'a, 'd> {
     /// What `tree`, of `unit`, standing in `frame`, reads.
     fn tree(&mut self, frame: Frame, unit: &'d Unit, tree: &'d CompiledExpr) {
         let costed = costed_queries(tree);
+        let geometry = geometry_reads(tree);
+        let outer = self.geometry;
         let mut met = HashSet::new();
         for id in references_in(tree) {
             if !met.insert(id) {
@@ -915,6 +1034,7 @@ impl<'a, 'd> Reading<'a, 'd> {
                 self.lost();
                 continue;
             };
+            self.geometry = geometry.contains(id);
             match &reference.read {
                 ReferenceRead::Value => {
                     for steps in read_steps(tree, reference) {
@@ -932,6 +1052,7 @@ impl<'a, 'd> Reading<'a, 'd> {
                 | ReferenceRead::ArgumentUnknown { .. } => self.lost(),
             }
         }
+        self.geometry = outer;
     }
 
     /// What a read of `steps` from the root `root` of a reference of a unit
@@ -1042,6 +1163,27 @@ impl<'a, 'd> Reading<'a, 'd> {
 /// The member `cost(…)` adds up over the instances a query lists, which the
 /// standard library's `Costed` gives each (`stdlib/io.ri`).
 const LINE_COST: &str = "line_cost";
+
+/// The references `tree` reads a geometry value of: whole, or as a member of
+/// the structure value they are.
+fn geometry_reads(tree: &CompiledExpr) -> HashSet<&ValueCellId> {
+    let mut found = HashSet::new();
+    gather_geometry(tree, &mut found);
+    found
+}
+
+fn gather_geometry<'t>(tree: &'t CompiledExpr, found: &mut HashSet<&'t ValueCellId>) {
+    if is_geometry_type(&tree.result_type) {
+        let mut read = tree;
+        while let CompiledExprKind::IndexAccess { object, .. } = &read.kind {
+            read = object;
+        }
+        if let CompiledExprKind::ValueRef(id) = &read.kind {
+            found.insert(id);
+        }
+    }
+    tree.for_each_child(&mut |child| gather_geometry(child, found));
+}
 
 /// The queries `tree` reads only as the one argument of `cost(…)`.
 fn costed_queries(tree: &CompiledExpr) -> HashSet<&ValueCellId> {

@@ -57,7 +57,9 @@ pub(crate) fn reports<'d>(
         let Some(unit) = line.member.unit else {
             continue;
         };
-        if !read.followed || below.is_empty() {
+        // The affect pass has no placement, so it does not say whether a
+        // parameter that places what the line reads is one to choose by.
+        if !read.followed || !read.placed_by.is_empty() || below.is_empty() {
             continue;
         }
         let clauses = |named| {

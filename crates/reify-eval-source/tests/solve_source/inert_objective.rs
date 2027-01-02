@@ -368,3 +368,173 @@ fn a_use_of_one_specialisation_spares_the_generics_line() {
     ));
     assert_eq!(inert.len(), 1, "once for the one line: {inert:#?}");
 }
+
+/// `Leaf` decides a `t` of its own, which a value a call makes carries with
+/// it: into a parameter, through a function, in another value, as one of its
+/// lengths, and into a guard, in each form a use is written in.
+#[test]
+fn a_value_that_makes_an_instance_with_an_unknown_spares_it() {
+    let leaf = "structure def Leaf { param t : Length = auto   constraint t >= 1mm\n\
+                constraint t <= 9mm }\n\
+                fn made() -> Leaf { Leaf() }\n\
+                fn thick() -> Length { Leaf().t }\n\
+                structure def Holder { param mount : Leaf   minimize self.mount.t }\n";
+    for uses in [
+        "structure def Top { sub h : Holder { mount = Leaf() } }",
+        "structure def Top { sub h = Holder(mount: Leaf()) }",
+        "structure def Top { let h = Holder(mount: Leaf()) }",
+        "structure def Top { sub h : Holder { mount = made() } }",
+        "structure def Top { let h = Holder(mount: made()) }",
+        "structure def Top { let l = Leaf()   sub h : Holder { mount = l } }",
+    ] {
+        assert_not_inert(&format!("{leaf}{uses}"));
+    }
+    let inert = "structure def Inert { param a : Length = 3mm   minimize a }\n";
+    for uses in [
+        "structure def Top { sub i : Inert { a = Leaf().t } }",
+        "structure def Top { sub i : Inert { a = thick() } }",
+        "structure def Top { let i = Inert(a: thick()) }",
+        "structure def Top { sub i : Inert where Leaf().t > 2mm }",
+        "structure def Mid { param mount : Leaf   sub p : Inert { a = self.mount.t } }\n\
+         structure def Top { sub m : Mid { mount = Leaf() } }",
+        "structure def Wrap { param leaf : Leaf }\n\
+         structure def Mid { param wrap : Wrap   sub p : Inert { a = self.wrap.leaf.t } }\n\
+         structure def Top { sub m : Mid { wrap = Wrap(leaf: Leaf()) } }",
+    ] {
+        let leaf = leaf.lines().filter(|line| !line.contains("Holder"));
+        let leaf: Vec<&str> = leaf.collect();
+        assert_not_inert(&format!("{}\n{inert}{uses}", leaf.join("\n")));
+    }
+    // An objective over what a call is given, which makes a `Leaf`.
+    assert_not_inert(
+        "structure def Leaf { param t : Length = auto   constraint t >= 1mm }\n\
+         structure def Held { param a : Length = 3mm }\n\
+         structure def Top { let h = Held(a: Leaf().t)   minimize h.a }",
+    );
+}
+
+/// One function called twice makes two instances, one given the other's
+/// unknown.
+#[test]
+fn an_instance_given_anothers_unknown_spares_it() {
+    assert_not_inert(
+        "structure def Pair { param a : Length = 3mm   param k : Length = auto\n\
+         constraint k >= 1mm   minimize a }\n\
+         fn other(a: Length) -> Length { Pair(a: a).k }\n\
+         structure def Top { let i = other(other(1mm)) }",
+    );
+}
+
+/// A call that makes one instance and is given no unknown is still no use
+/// that spares the line.
+#[test]
+fn a_call_given_no_unknown_does_not_spare_it() {
+    for uses in [
+        "structure def Top { let i = Inert(a: 4mm) }",
+        // A value that makes an instance with no unknown gives none.
+        "structure def Peg { param d : Length = 2mm }\n\
+         structure def Fit { param peg : Peg   sub i : Inert { a = self.peg.d } }\n\
+         structure def Top { sub f : Fit { peg = Peg(d: 4mm) } }",
+        "structure def Peg { param d : Length = 2mm }\n\
+         structure def Top { let i = Inert(a: Peg(d: 4mm).d) }",
+        "fn made(a: Length) -> Inert { Inert(a: a) }\n\
+         structure def Top { let i = made(4mm) }",
+    ] {
+        assert_inert(
+            &format!("{INERT}{uses}"),
+            "`minimize a` reads no unknown:",
+            "a",
+        );
+    }
+}
+
+/// `P` has a body, `Q` measures one it is given, `M` measures one it places.
+const PLACED: &str = "structure def P { pub let body = box(1mm, 1mm, 1mm) }\n\
+                      structure def M { param d : Length = 2mm\n\
+                      sub a : P at frame3(point3(self.d, 0mm, 0mm), orient_identity())\n\
+                      sub b : P   pub let both = union(self.a.body, self.b.body) }\n";
+
+/// A body read through a sub stands where the sub is placed
+/// (geometry-on-the-core 5.5, Q5), so what the pose reads the objective
+/// does.
+#[test]
+fn a_placement_that_reads_an_unknown_spares_what_measures_the_placed_body() {
+    let own = "param u : Length = auto   constraint u >= 1mm   constraint u <= 9mm";
+    let pose = "frame3(point3(self.u, 0mm, 0mm), orient_identity())";
+    for line in [
+        format!(
+            "sub a : P at {pose}   sub b : P   minimize volume(union(self.a.body, self.b.body))"
+        ),
+        format!(
+            "sub a : P at {pose}   let g = volume(union(self.a.body, box(1mm, 1mm, 1mm)))\n\
+             minimize g"
+        ),
+        format!("let pose = {pose}   sub a : P at pose   minimize volume(self.a.body)"),
+        "sub a : P at auto   sub b : P   minimize volume(union(self.a.body, self.b.body))"
+            .to_string(),
+        "sub m : M { d = self.u }   minimize volume(self.m.both)".to_string(),
+    ] {
+        assert_not_inert(&format!("{PLACED}structure def Top {{ {own}   {line} }}"));
+    }
+}
+
+/// A body handed to a placed sub is re-expressed in its frame (Q22), so what
+/// the pose reads the sub's objective does, by name or by path.
+#[test]
+fn a_placement_that_reads_an_unknown_spares_what_measures_a_body_handed_in() {
+    let own = "param u : Length = auto   constraint u >= 1mm   constraint u <= 9mm\n\
+               let base = box(1mm, 1mm, 1mm)";
+    let pose = "frame3(point3(self.u, 0mm, 0mm), orient_identity())";
+    let q = "structure def Q { param b : Solid   minimize volume(b) }\n\
+             structure def H { sub q : Q }\n";
+    for line in [
+        format!("sub q : Q {{ b = base }} at {pose}"),
+        "sub q : Q { b = base } at auto".to_string(),
+        format!("sub h : H {{ q.b = base }} at {pose}"),
+    ] {
+        assert_not_inert(&format!("{q}structure def Top {{ {own}   {line} }}"));
+    }
+    // Read from above, through a measure the sub makes of it.
+    assert_not_inert(&format!(
+        "structure def V {{ param b : Solid   pub let v = volume(b) }}\n\
+         structure def Top {{ {own}   sub p : V {{ b = base }} at {pose}   minimize self.p.v }}"
+    ));
+}
+
+/// A constant pose moves nothing an unknown could, and a length read through
+/// a placed sub reads no pose.
+#[test]
+fn a_constant_placement_does_not_spare_it() {
+    let pose = "frame3(point3(2mm, 0mm, 0mm), orient_identity())";
+    assert_inert(
+        &format!(
+            "{}structure def Top {{ sub a : P at {pose}   sub b : P\n\
+             minimize volume(union(self.a.body, self.b.body)) }}",
+            "structure def P { pub let body = box(1mm, 1mm, 1mm) }\n"
+        ),
+        "`minimize volume(union(self.a.body, self.b.body))` reads no unknown:",
+        "volume(union(self.a.body, self.b.body))",
+    );
+    assert_inert(
+        &format!("{PLACED}structure def Top {{ sub m : M   minimize volume(self.m.both) }}"),
+        "`minimize volume(self.m.both)` reads no unknown:",
+        "volume(self.m.both)",
+    );
+    assert_inert(
+        &format!(
+            "structure def Q {{ param b : Solid   minimize volume(b) }}\n\
+             structure def Top {{ let base = box(1mm, 1mm, 1mm)\n\
+             sub q : Q {{ b = base }} at {pose} }}"
+        ),
+        "`minimize volume(b)` reads no unknown:",
+        "volume(b)",
+    );
+    assert_inert(
+        "structure def P { param w : Length = 1mm }\n\
+         structure def Top { param u : Length = auto   constraint u >= 1mm\n\
+         sub a : P at frame3(point3(self.u, 0mm, 0mm), orient_identity())\n\
+         minimize self.a.w }",
+        "`minimize self.a.w` reads no unknown:",
+        "self.a.w",
+    );
+}

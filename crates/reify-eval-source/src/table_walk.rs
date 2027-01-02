@@ -45,6 +45,9 @@ pub(crate) struct Written<'d> {
     /// The arguments it is written by path, for an instance below it.
     pub(crate) path_arguments: &'d [PathArgument],
     pub(crate) braces: Option<&'d MemberTable>,
+    /// Where it is placed below its declarer; none for one written with no
+    /// `at`.
+    pub(crate) at: Option<&'d At>,
 }
 
 /// The instances `member` writes.
@@ -62,6 +65,7 @@ pub(crate) fn written_instances(member: &Member) -> Vec<Written<'_>> {
             arguments: &member.arguments,
             path_arguments: &member.path_arguments,
             braces: member.braces.as_ref(),
+            at: member.at.as_ref(),
         }],
         (_, Some(CollectionMember::Keyed(entries))) => entries
             .iter()
@@ -74,6 +78,7 @@ pub(crate) fn written_instances(member: &Member) -> Vec<Written<'_>> {
                 arguments: &entry.arguments,
                 path_arguments: &entry.path_arguments,
                 braces: entry.braces.as_ref(),
+                at: member.at.as_ref(),
             })
             .collect(),
         _ => Vec::new(),

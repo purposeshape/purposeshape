@@ -90,6 +90,12 @@ impl Unit {
         instance_making::may_make_another_looking_into(&self.tree, &self.functions)
     }
 
+    /// Whether evaluating this unit may make more than one instance, by the
+    /// same test.
+    pub(crate) fn may_make_several_looking_into_functions(&self) -> bool {
+        instance_making::may_make_several_looking_into(&self.tree, &self.functions)
+    }
+
     /// Each `auto` the tree writes as a constructor call's argument, with the
     /// reference it compiled to, in site order; a call with no static chain,
     /// in a lambda body or a quantifier's predicate, contributes none.

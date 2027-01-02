@@ -91,6 +91,10 @@ pub(crate) struct WrittenSub {
     form: Form,
     /// The text before the body, with no space at its end.
     before: String,
+    /// What stands between that text and the body: the line's end and what
+    /// follows it where a line comment ends that text, which would hold the
+    /// body otherwise; else the one space braces are written after.
+    gap: String,
     /// What the braces or the parentheses hold, as written; `None` for a sub
     /// written with no braces.
     body: Option<String>,
@@ -128,11 +132,14 @@ impl WrittenSub {
             }
             SubForm::Colon { body: None, .. } => {
                 let before = text[..tail].trim_end();
+                let after = &text[before.len()..];
+                let space = &after[..after.len() - after.trim_start().len()];
                 Some(Self {
                     form: Form::Braces,
                     before: before.to_string(),
+                    gap: gap(Form::Braces, before, space),
                     body: None,
-                    after: text[before.len()..].trim_end().to_string(),
+                    after: after.trim_end().to_string(),
                 })
             }
             SubForm::Instantiation { index: None, .. } => {
@@ -162,9 +169,11 @@ impl WrittenSub {
 
     /// `text` split at the brackets at `open` and `close`.
     fn split(form: Form, text: &str, open: usize, close: usize) -> Self {
+        let before = text[..open].trim_end();
         Self {
             form,
-            before: text[..open].trim_end().to_string(),
+            before: before.to_string(),
+            gap: gap(form, before, &text[before.len()..open]),
             body: Some(text[open + 1..close].to_string()),
             after: text[close + 1..].trim_end().to_string(),
         }
@@ -189,20 +198,49 @@ impl WrittenSub {
             .iter()
             .map(|claim| format!("{claim}{assigned}auto"))
             .collect();
-        let Self { before, after, .. } = self;
-        let space = if self.form == Form::Braces { " " } else { "" };
+        let Self {
+            before, gap, after, ..
+        } = self;
         let held = self.body.as_deref().unwrap_or_default();
         let held_code = code_of(held);
         let written = held_code.trim_end().trim_end_matches(',').len();
-        let inside = if held_code.trim().is_empty() && held.trim().is_empty() {
+        let inside = if held.trim().is_empty() {
             format!("{open}{}{close}", claims.join(between))
         } else if held.contains('\n') {
             on_lines_of_their_own(self.form, held, written, &claims)
         } else {
-            let held = held[..written].trim();
-            format!("{open}{held}{between}{}{close}", claims.join(between))
+            let code = held[..written].trim();
+            let comment = held[written..].trim_start_matches(',').trim();
+            let space = if code.is_empty() || comment.is_empty() {
+                ""
+            } else {
+                " "
+            };
+            let between_them = if code.is_empty() && self.form == Form::Call {
+                " "
+            } else {
+                between
+            };
+            format!(
+                "{open}{code}{space}{comment}{between_them}{}{close}",
+                claims.join(between)
+            )
         };
-        Some(format!("{before}{space}{inside}{after}"))
+        Some(format!("{before}{gap}{inside}{after}"))
+    }
+}
+
+/// What stands between `before`, the text before a body of the form `form`,
+/// and the body, as [`WrittenSub::gap`] says; `space` is what the source has
+/// there.
+fn gap(form: Form, before: &str, space: &str) -> String {
+    // What follows a line comment on its line is blank in the code.
+    let in_a_comment = !code_of(&format!("{before}{{")).ends_with('{');
+    match form {
+        _ if in_a_comment && space.contains('\n') => space.to_string(),
+        _ if in_a_comment => "\n".to_string(),
+        Form::Braces => " ".to_string(),
+        Form::Call => String::new(),
     }
 }
 
@@ -433,6 +471,52 @@ mod tests {
             &["t"],
             "sub a = Leaf(\n        w: 2mm,  // thin )\n        t: auto\n    )",
         );
+    }
+
+    /// A line comment before the body or the `at` ends its line, so the body
+    /// goes on the next, and one beside the body's code stays in it.
+    #[test]
+    fn a_comment_beside_the_body_is_kept_and_swallows_no_claim() {
+        for (line, expected) in [
+            (
+                "sub a : Leaf  // the leaf\n    { w = 2mm }",
+                "sub a : Leaf  // the leaf\n    { w = 2mm   t = auto }",
+            ),
+            (
+                "sub a : Leaf // the \"leaf\n    {\n        w = 2mm\n    }",
+                "sub a : Leaf // the \"leaf\n    {\n        w = 2mm\n        t = auto\n    }",
+            ),
+            (
+                "sub a : Leaf // the leaf\n    at pose",
+                "sub a : Leaf // the leaf\n    { t = auto }\n    at pose",
+            ),
+            (
+                "sub a = Leaf // the leaf\n    (w: 2mm)",
+                "sub a = Leaf // the leaf\n    (w: 2mm, t: auto)",
+            ),
+            (
+                "sub a : Leaf { w = 2mm /* thin */ }",
+                "sub a : Leaf { w = 2mm /* thin */   t = auto }",
+            ),
+            (
+                "sub a : Leaf { /* as it is */ }",
+                "sub a : Leaf { /* as it is */   t = auto }",
+            ),
+            (
+                "sub a = Leaf(w: 2mm /* thin */)",
+                "sub a = Leaf(w: 2mm /* thin */, t: auto)",
+            ),
+            (
+                "sub a = Leaf(/* as it is */)",
+                "sub a = Leaf(/* as it is */ t: auto)",
+            ),
+            (
+                "sub a : Leaf /* // */ { w = 2mm }",
+                "sub a : Leaf /* // */ { w = 2mm   t = auto }",
+            ),
+        ] {
+            assert_claims(line, &["t"], expected);
+        }
     }
 
     #[test]
