@@ -21,8 +21,13 @@
 //!   that reads a parameter of the writer's own is followed to the writer's
 //!   uses in turn;
 //! - no use the program writes makes its being there follow an unknown: an
-//!   objective is under what decides whether its instance is there, a sub's
-//!   guard or a collection's count, as it is under its own guard.
+//!   objective is under what decides whether its instance is there, as it is
+//!   under its own guard. That is one rule for a sub, a collection's element,
+//!   a connector and an instance a constructor call makes, in a `let`, an
+//!   argument, a default or a function: an instance is there by the guards
+//!   over the text that makes it, a list's count among them, and where the
+//!   instance writing that text is there; made in an argument, where the
+//!   instance given the argument is there too.
 
 use std::collections::HashSet;
 
@@ -33,7 +38,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
 use crate::claim_lines::place_text;
 use crate::definition_list::{Definition, DefinitionForm};
-use crate::direct_reads::{DirectReads, Line, Reads, lines};
+use crate::direct_reads::{DirectReads, Line, PlacedUnit, Reads, lines};
 use crate::hop_declarations::next_definitions;
 use crate::made_reads::{read_steps, references_in};
 use crate::member_kind::MemberKind;
@@ -42,8 +47,7 @@ use crate::objective_reports::braces_objective;
 use crate::reference_table::{ReferenceRead, ReferenceRoot};
 use crate::table_affects::Source;
 use crate::table_walk::{Written, own_units, placement_unit, written_instances};
-use crate::unit::{Argument, ArgumentScope, Unit};
-use crate::unit_id::UnitId;
+use crate::unit::{Argument, ArgumentScope, PathArgument, Unit};
 
 /// An error for each objective of `program` that reads no unknown anywhere.
 pub(crate) fn reports<'d>(program: &'d [Definition], reads: &DirectReads<'d>) -> Vec<Diagnostic> {
@@ -175,12 +179,14 @@ fn bare(name: &DefinitionName) -> Bare<'_> {
 struct Uses<'r, 'd> {
     reads: &'r DirectReads<'d>,
     given: Vec<Given<'d>>,
-    /// The guards of the subs and collections, and the counts of the lists,
-    /// by what each declares an instance of.
+    /// The guards over the text that makes an instance, and for a list what
+    /// its count reads, by the definition it is of.
     present: Vec<Use<'d>>,
-    /// Each definition an instance is declared of, with the one that
-    /// declares it.
+    /// Each definition some text makes an instance of, with each definition
+    /// such an instance is there only with an instance of: the one whose text
+    /// it is, and for one made in an argument each the argument is given to.
     declared_in: Vec<(Bare<'d>, &'d Definition)>,
+    /// The units that may make an instance by a constructor call.
     calls: Vec<Use<'d>>,
 }
 
@@ -193,21 +199,34 @@ struct Given<'d> {
     text: Text<'d>,
 }
 
-/// What gives a parameter its value.
+/// What gives a parameter its value, or decides whether an instance is
+/// there.
+#[derive(Clone)]
 enum Text<'d> {
     /// `auto`, or a value the pass does not read.
     Unknown,
-    /// The unit, in the writer's own text or in the braces it writes.
-    Unit(UnitId, Option<Written<'d>>),
+    /// A unit of the writer's.
+    Unit(PlacedUnit<'d>),
 }
 
-/// A unit of `writer` that decides whether an instance of `receiver` is
-/// there, or that may make one by a constructor call, its own or one in a
-/// function it reaches.
+/// What `writer` writes that decides whether an instance of `receiver` is
+/// there: a guard over the text that makes it or a list's count, or the unit
+/// that may make it by a constructor call, its own or one in a function it
+/// reaches, which may choose whether it does.
 struct Use<'d> {
     receiver: Bare<'d>,
     writer: &'d Definition,
     text: Text<'d>,
+}
+
+/// A unit of a definition's text that may make an instance, where the pass
+/// knows its place.
+struct PlacedText<'d> {
+    unit: PlacedUnit<'d>,
+    /// The guards it is under: its line's, and for an argument its own.
+    guards: Vec<Text<'d>>,
+    /// The definitions of the instances it is an argument for.
+    given_to: Vec<&'d Definition>,
 }
 
 impl<'r, 'd> Uses<'r, 'd> {
@@ -237,7 +256,7 @@ impl<'r, 'd> Uses<'r, 'd> {
                         Some(unit)
                             if argument.written == ArgumentScope::Call && line.braces.is_none() =>
                         {
-                            Text::Unit(unit, None)
+                            Text::Unit(PlacedUnit { unit, braces: None })
                         }
                         _ => Text::Unknown,
                     };
@@ -260,20 +279,27 @@ impl<'r, 'd> Uses<'r, 'd> {
                     self.record_argument(writer, &written, argument, target);
                 }
                 for path in written.path_arguments {
-                    let mut receivers = vec![target];
-                    for hop in &path.through {
-                        let next = receivers.iter().flat_map(|receiver| {
-                            next_definitions(receiver, hop, |name| self.reads.definition(name))
-                                .unwrap_or_default()
-                        });
-                        receivers = next.map(|next| next.definition).collect();
-                    }
-                    for receiver in receivers {
+                    for receiver in self.receivers(target, path) {
                         self.record_argument(writer, &written, &path.argument, receiver);
                     }
                 }
             }
         }
+    }
+
+    /// The definitions of the instances the argument `path`, written by path
+    /// for an instance of `target`, is for: one by each way its hops are
+    /// declared.
+    fn receivers(&self, target: &'d Definition, path: &PathArgument) -> Vec<&'d Definition> {
+        let mut receivers = vec![target];
+        for hop in &path.through {
+            let next = receivers.iter().flat_map(|receiver| {
+                next_definitions(receiver, hop, |name| self.reads.definition(name))
+                    .unwrap_or_default()
+            });
+            receivers = next.map(|next| next.definition).collect();
+        }
+        receivers
     }
 
     fn record_argument(
@@ -283,16 +309,9 @@ impl<'r, 'd> Uses<'r, 'd> {
         argument: &'d Argument,
         receiver: &'d Definition,
     ) {
-        let braces = (argument.written == ArgumentScope::Braces).then(|| written.clone());
-        let value = match argument.unit {
-            Some(unit) => Text::Unit(unit, braces),
-            None => Text::Unknown,
-        };
         // Which value holds follows the guard, so what it reads counts too.
-        let guard = argument.guard.map(|guard| match guard.unit {
-            Some(unit) => Text::Unit(unit, Some(written.clone())),
-            None => Text::Unknown,
-        });
+        let guard = guard_of(argument, written);
+        let value = value_of(argument, written);
         let given = [value].into_iter().chain(guard).map(|text| Given {
             receiver: bare(&receiver.name),
             parameter: &argument.parameter,
@@ -302,40 +321,58 @@ impl<'r, 'd> Uses<'r, 'd> {
         self.given.extend(given);
     }
 
-    /// Records what decides whether each instance `writer` declares is there,
-    /// and how many elements its lists have.
+    /// Records what decides whether each instance a line of `writer` declares
+    /// is there: a sub, a collection's elements, with how many a list has, and
+    /// a connector.
     fn record_presence(&mut self, writer: &'d Definition) {
-        let lines: Vec<Line<'d>> = lines(writer)
-            .into_iter()
-            .filter(|line| line.braces.is_none())
-            .collect();
+        let lines = lines(writer);
         for line in &lines {
-            let declares = matches!(line.member.kind, MemberKind::Sub | MemberKind::Collection);
-            let target = self.reads.declared(&line.member.declared_type);
-            let Some(target) = target.filter(|_| declares) else {
+            let member = line.member;
+            if let Some(connector) = member.connector() {
+                self.record_there_by(bare(&connector.definition), writer, guards_over(line));
+            }
+            let declares = matches!(member.kind, MemberKind::Sub | MemberKind::Collection);
+            let target = self.reads.declared(&member.declared_type);
+            let Some(target) = target.filter(|_| declares && line.braces.is_none()) else {
                 continue;
             };
-            let counts = lines.iter().filter_map(|count| {
-                let Some(CollectionMember::Count { collection }) = &count.member.collection else {
-                    return None;
-                };
-                let of_it = line.member.name.as_ref() == Some(collection);
-                of_it.then(|| count.member.unit.into_iter().chain(count.guards()))
+            let counts = lines.iter().filter(|count| {
+                matches!(
+                    &count.member.collection,
+                    Some(CollectionMember::Count { collection })
+                        if member.name.as_ref() == Some(collection)
+                )
             });
-            let units = line.guards().into_iter().chain(counts.flatten());
-            self.present.extend(units.map(|unit| Use {
-                receiver: bare(&target.name),
-                writer,
-                text: Text::Unit(unit, None),
-            }));
-            self.declared_in.push((bare(&target.name), writer));
+            let counts = counts.flat_map(|count| {
+                let unit = count.member.unit.into_iter();
+                let unit = unit.map(|unit| PlacedUnit { unit, braces: None });
+                unit.map(Text::Unit).chain(guards_over(count))
+            });
+            self.record_there_by(bare(&target.name), writer, guards_over(line).chain(counts));
         }
     }
 
+    /// Records that an instance of `receiver` that text of `writer` makes is
+    /// there by `guards`, where an instance of `writer` is.
+    fn record_there_by(
+        &mut self,
+        receiver: Bare<'d>,
+        writer: &'d Definition,
+        guards: impl Iterator<Item = Text<'d>>,
+    ) {
+        self.present.extend(guards.map(|text| Use {
+            receiver,
+            writer,
+            text,
+        }));
+        self.declared_in.push((receiver, writer));
+    }
+
     /// Records the units of `writer` that make an instance by a constructor
-    /// call, each with every definition it may make one of.
+    /// call, each with every definition it may make one of, and what decides
+    /// whether that instance is there.
     fn record_calls(&mut self, writer: &'d Definition) {
-        let texts = texts(writer);
+        let texts = self.texts(writer);
         for (id, unit) in writer.units.iter() {
             let own = unit.sites.iter().map(|site| bare(&site.definition));
             let reached = unit.functions.iter().flat_map(|function| {
@@ -346,18 +383,69 @@ impl<'r, 'd> Uses<'r, 'd> {
             });
             let mut made: Vec<Bare<'d>> = own.chain(reached).collect();
             made.dedup();
+            let held = texts.iter().find(|held| held.unit.unit == id);
             for receiver in made {
-                let found = texts.iter().find(|(held, _)| *held == id);
+                let text = held.map_or(Text::Unknown, |held| Text::Unit(held.unit.clone()));
                 self.calls.push(Use {
                     receiver,
                     writer,
-                    text: match found {
-                        Some((_, braces)) => Text::Unit(id, braces.clone()),
-                        None => Text::Unknown,
-                    },
+                    text,
                 });
+                if let Some(held) = held {
+                    self.record_there_by(receiver, writer, held.guards.iter().cloned());
+                    let given_to = held.given_to.iter();
+                    self.declared_in
+                        .extend(given_to.map(|given_to| (receiver, *given_to)));
+                }
             }
         }
+    }
+
+    /// The units of `writer`'s text whose place the pass knows.
+    fn texts(&self, writer: &'d Definition) -> Vec<PlacedText<'d>> {
+        let mut found = Vec::new();
+        for line in lines(writer) {
+            let braces = line.braces.as_ref().map(|braces| &braces.written);
+            let applied = line.member.kind == MemberKind::AppliedConstraintDefinition;
+            let applied = applied.then(|| line.member.arguments.iter().filter_map(|a| a.unit));
+            let own = own_units(line.member)
+                .chain(placement_unit(line.member))
+                .chain(applied.into_iter().flatten());
+            found.extend(own.map(|unit| PlacedText {
+                unit: PlacedUnit {
+                    unit,
+                    braces: braces.cloned(),
+                },
+                guards: guards_over(&line).collect(),
+                given_to: Vec::new(),
+            }));
+            if braces.is_some() {
+                continue;
+            }
+            for written in written_instances(line.member) {
+                let target = self.reads.declared(written.target);
+                let by_name = written.arguments.iter();
+                let by_name = by_name.map(|argument| (argument, Vec::from_iter(target)));
+                let by_path = written.path_arguments.iter().map(|path| {
+                    let given_to = target.map(|target| self.receivers(target, path));
+                    (&path.argument, given_to.unwrap_or_default())
+                });
+                for (argument, given_to) in by_name.chain(by_path) {
+                    let guard = guard_of(argument, &written);
+                    let value = value_of(argument, &written);
+                    for (text, guard) in [(Some(value), guard.clone()), (guard, None)] {
+                        if let Some(Text::Unit(unit)) = text {
+                            found.push(PlacedText {
+                                unit,
+                                guards: guards_over(&line).chain(guard).collect(),
+                                given_to: given_to.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// Whether some use of `definition` may give its parameter `parameter` an
@@ -422,16 +510,14 @@ impl<'r, 'd> Uses<'r, 'd> {
         text: &Text<'d>,
         asked: &mut HashSet<(Bare<'d>, PathName)>,
     ) -> bool {
-        let Text::Unit(unit, braces) = text else {
+        let Text::Unit(unit) = text else {
             return true;
         };
         let Reads {
             unknowns,
             parameters,
             followed,
-        } = self
-            .reads
-            .beside_what_it_makes(writer, braces.as_ref(), *unit);
+        } = self.reads.beside_what_it_makes(writer, unit);
         !followed
             || !unknowns.is_empty()
             || parameters
@@ -440,36 +526,27 @@ impl<'r, 'd> Uses<'r, 'd> {
     }
 }
 
-/// The units of `definition`'s text whose place the pass knows, each with
-/// the sub or keyed entry whose braces write it.
-fn texts(definition: &Definition) -> Vec<(UnitId, Option<Written<'_>>)> {
-    let mut found = Vec::new();
-    for line in lines(definition) {
-        let braces = line.braces.as_ref().map(|braces| &braces.written);
-        let own = own_units(line.member).chain(placement_unit(line.member));
-        found.extend(own.map(|unit| (unit, braces.cloned())));
-        if line.member.kind == MemberKind::AppliedConstraintDefinition {
-            let units = line.member.arguments.iter().filter_map(|a| a.unit);
-            found.extend(units.map(|unit| (unit, braces.cloned())));
-        }
-        if braces.is_some() {
-            continue;
-        }
-        for written in written_instances(line.member) {
-            let by_path = written.path_arguments.iter().map(|path| &path.argument);
-            for argument in written.arguments.iter().chain(by_path) {
-                let in_braces = || Some(written.clone());
-                let scope = match argument.written {
-                    ArgumentScope::Call => None,
-                    ArgumentScope::Braces => in_braces(),
-                };
-                found.extend(argument.unit.map(|unit| (unit, scope)));
-                let guard = argument.guard.and_then(|guard| guard.unit);
-                found.extend(guard.map(|unit| (unit, in_braces())));
-            }
-        }
-    }
-    found
+/// The guards that decide whether what `line` writes is there.
+fn guards_over<'d>(line: &Line<'d>) -> impl Iterator<Item = Text<'d>> + use<'d> {
+    line.presence().into_iter().map(Text::Unit)
+}
+
+/// The value of `argument`, written for the instance `written`.
+fn value_of<'d>(argument: &Argument, written: &Written<'d>) -> Text<'d> {
+    let braces = (argument.written == ArgumentScope::Braces).then(|| written.clone());
+    argument.unit.map_or(Text::Unknown, |unit| {
+        Text::Unit(PlacedUnit { unit, braces })
+    })
+}
+
+/// The guard `argument`, written for the instance `written`, is under. Only
+/// one in braces has one.
+fn guard_of<'d>(argument: &Argument, written: &Written<'d>) -> Option<Text<'d>> {
+    let guard = argument.guard?;
+    let braces = Some(written.clone());
+    Some(guard.unit.map_or(Text::Unknown, |unit| {
+        Text::Unit(PlacedUnit { unit, braces })
+    }))
 }
 
 /// The definitions `function`'s body makes an instance of by a constructor

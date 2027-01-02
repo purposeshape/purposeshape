@@ -57,11 +57,33 @@ pub(crate) struct Line<'d> {
     enclosing: Vec<UnitId>,
 }
 
-impl Line<'_> {
-    /// The units of the guards it is under in its own table, its own first.
-    pub(crate) fn guards(&self) -> Vec<UnitId> {
-        guards_of(self.member, &self.enclosing)
+impl<'d> Line<'d> {
+    /// Every guard it is under, so what decides whether what it writes is
+    /// there in an instance of its definition: its own and those of the
+    /// groups it is written in, then those of the sub whose braces it is in.
+    pub(crate) fn presence(&self) -> Vec<PlacedUnit<'d>> {
+        let braces = self.braces.as_ref();
+        let own = guards_of(self.member, &self.enclosing);
+        let own = own.into_iter().map(|unit| PlacedUnit {
+            unit,
+            braces: braces.map(|braces| braces.written.clone()),
+        });
+        let of_the_sub = braces.into_iter().flat_map(|braces| &braces.guards);
+        own.chain(of_the_sub.map(|unit| PlacedUnit {
+            unit: *unit,
+            braces: None,
+        }))
+        .collect()
     }
+}
+
+/// A unit of a definition's text, and where its names resolve.
+#[derive(Clone)]
+pub(crate) struct PlacedUnit<'d> {
+    pub(crate) unit: UnitId,
+    /// The sub or keyed entry whose braces write it; `None` for one in the
+    /// definition's own text.
+    pub(crate) braces: Option<Written<'d>>,
 }
 
 /// The braces a line is written in.
@@ -224,29 +246,28 @@ impl<'d> DirectReads<'d> {
         };
         reading.expression(frame, line.member);
         reading.in_guard = true;
-        for guard in line.guards() {
-            reading.unit(frame, guard);
-        }
-        for guard in line.braces.iter().flat_map(|braces| &braces.guards) {
-            reading.unit(Frame::Own(ROOT), *guard);
+        for guard in line.presence() {
+            let frame = guard.braces.map_or(Frame::Own(ROOT), |_| frame);
+            reading.unit(frame, guard.unit);
         }
         reading.reads
     }
 
     /// What the unit `unit` of `definition`'s text reads directly, as
     /// [`DirectReads::of_line`] says, but for the unknowns of an instance it
-    /// makes; `braces` is the sub or keyed entry whose braces write it.
+    /// makes.
     pub(crate) fn beside_what_it_makes(
         &self,
         definition: &'d Definition,
-        braces: Option<&Written<'d>>,
-        unit: UnitId,
+        unit: &PlacedUnit<'d>,
     ) -> Reads<'d> {
         let mut reading = Reading::new(self, definition);
+        let braces = unit.braces.as_ref();
         let place = braces.map(|written| reading.sub(ROOT, written));
+        let id = unit.unit;
         match place {
-            None => reading.unit_beside_what_it_makes(Frame::Own(ROOT), unit),
-            Some(Some(place)) => reading.unit_beside_what_it_makes(Frame::Braces(place), unit),
+            None => reading.unit_beside_what_it_makes(Frame::Own(ROOT), id),
+            Some(Some(place)) => reading.unit_beside_what_it_makes(Frame::Braces(place), id),
             Some(None) => reading.lost(),
         }
         reading.reads
