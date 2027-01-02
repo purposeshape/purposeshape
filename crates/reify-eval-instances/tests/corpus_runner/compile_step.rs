@@ -10,12 +10,9 @@
 //! A `compile_warning` row, and a `compile = "no-warning"` row, is compared
 //! against the second output's own warnings (`SourceOutput::warnings`) by
 //! the codes its `raised_by` word's leaf raises, which `WARNING_CODES`
-//! lists for each leaf that has written its comparison: a coded row needs a
-//! warning of its code, an uncoded row any of the word's warnings, and
-//! `no-warning` none of them. A row raised by a word not in that table is
-//! reported as not compared yet, naming the word's owner
-//! (docs/prds/solve-on-the-core.md section 12.1 rule 9: a mismatch, never a
-//! skip). A `compile = "no-warning"` row also needs no error, as
+//! lists for every word marked `warns`: a coded row needs a warning of its
+//! code, an uncoded row any of the word's warnings, and `no-warning` none
+//! of them. A `compile = "no-warning"` row also needs no error, as
 //! `compile = "ok"` does.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
@@ -82,8 +79,7 @@ pub fn compiled(
 /// `compile_error` row needs an error of its code (any error, for a row
 /// with no code), and a step with no `compile_error` row needs no error at
 /// all. Each warning row is compared against `warnings` by the codes its
-/// word raises (`WARNING_CODES`), or is not compared yet, by the leaf that
-/// raises it.
+/// word raises (`WARNING_CODES`).
 pub fn compile_problems_at(
     entry: &LoadedEntry,
     diagnostics: &[Diagnostic],
@@ -106,37 +102,40 @@ pub fn compile_problems_at(
 }
 
 /// The codes of the second output's warnings that each word's leaf raises,
-/// for every word marked `warns` whose leaf has written its comparison. A
-/// `warns` word absent here has its rows reported as not compared yet.
-/// Held to needs.rs's `warns` mark by
-/// `every_word_whose_warnings_are_compared_is_marked_warns`.
-const WARNING_CODES: &[(Need, &[DiagnosticCode])] = &[(
-    Need::PathArgument,
-    &[DiagnosticCode::RepeatedBracesAssignment],
-)];
+/// for every word marked `warns` in needs.rs, which
+/// `every_word_marked_warns_lists_its_warnings_codes` holds it to.
+const WARNING_CODES: &[(Need, &[DiagnosticCode])] = &[
+    (
+        Need::PathArgument,
+        &[DiagnosticCode::RepeatedBracesAssignment],
+    ),
+    (
+        Need::DecidedBelow,
+        &[DiagnosticCode::ObjectiveReadsUnknownDecidedBelow],
+    ),
+];
 
-/// The codes `word`'s leaf raises as the second output's warnings; `None`
-/// where that leaf has not written its comparison.
-fn warning_codes(word: Need) -> Option<&'static [DiagnosticCode]> {
+/// The codes `word`'s leaf raises as the second output's warnings.
+fn warning_codes(word: Need) -> &'static [DiagnosticCode] {
     WARNING_CODES
         .iter()
         .find(|(listed, _)| *listed == word)
         .map(|(_, codes)| *codes)
+        .unwrap_or_else(|| {
+            panic!("`{word}` raises a warning row, and no code of its warnings is listed")
+        })
 }
 
 /// How `warnings` miss a warning row: a `compile_warning` row needs a
 /// warning of its code, or any of its word's warnings where it has no
 /// code; a `compile = "no-warning"` row needs none of its word's warnings.
-/// A row whose word's leaf has not written its comparison is not compared
-/// yet (`warning_not_compared`). None for a met row or another form.
+/// None for a met row or another form.
 fn warning_problem(entry: &LoadedEntry, form: &Form, warnings: &[Diagnostic]) -> Option<Problem> {
     let raised_by = match form {
         Form::CompileWarning { raised_by, .. } | Form::CompileClean { raised_by } => *raised_by,
         _ => return None,
     };
-    let Some(codes) = warning_codes(raised_by) else {
-        return warning_not_compared(entry, form);
-    };
+    let codes = warning_codes(raised_by);
     let of_word: Vec<&Diagnostic> = warnings
         .iter()
         .filter(|warning| warning.code.is_some_and(|code| codes.contains(&code)))
@@ -166,25 +165,6 @@ fn warning_problem(entry: &LoadedEntry, form: &Form, warnings: &[Diagnostic]) ->
         }),
     }?;
     Some(Problem::new(&entry.id, what))
-}
-
-/// The problem of a warning row, which the leaf that raises the warning
-/// compares and has not written its comparison for yet; none for another
-/// row.
-fn warning_not_compared(entry: &LoadedEntry, form: &Form) -> Option<Problem> {
-    let (row, raised_by) = match form {
-        Form::CompileWarning { raised_by, .. } => ("a `compile_warning` row", *raised_by),
-        Form::CompileClean { raised_by } => ("a `compile = \"no-warning\"` row", *raised_by),
-        _ => return None,
-    };
-    Some(Problem::new(
-        &entry.id,
-        format!(
-            "{row} about `{raised_by}`'s warning: leaf {} compares it, and has not written its \
-             comparison yet",
-            raised_by.owner()
-        ),
-    ))
 }
 
 /// The error rows' problems: how the errors in `diagnostics` differ from
@@ -483,7 +463,19 @@ compile = "no-warning"
 raised_by = "path-argument"
 "#;
 
-const EXPECTS_NO_WARNING: &str = r#"tests = "seeded"
+const EXPECTS_DECIDED_BELOW_WARNING: &str = r#"tests = "seeded"
+rule = "seeded"
+provenance = "scenario C5"
+needs = ["instance", "decided-below"]
+answer_basis = "seeded"
+
+[[expect]]
+compile_warning = "naming the line and p.t"
+code = "ObjectiveReadsUnknownDecidedBelow"
+raised_by = "decided-below"
+"#;
+
+const EXPECTS_NO_DECIDED_BELOW_WARNING: &str = r#"tests = "seeded"
 rule = "seeded"
 provenance = "scenario C5"
 needs = ["instance", "decided-below"]
@@ -501,6 +493,11 @@ const REPEAT_SOURCE: &str = "structure def L { param w : Length = 3mm }\n\
 /// The same source assigning `w` once, which warns of nothing.
 const ONCE_SOURCE: &str = "structure def L { param w : Length = 3mm }\n\
                            structure def A { sub l : L { w = 5mm } }\n";
+
+/// An objective that reads `p`'s own unknown beside one it chooses, which
+/// warns (`ObjectiveReadsUnknownDecidedBelow`).
+const READS_BELOW_SOURCE: &str = "structure def P { param t : Length = auto }\n\
+     structure def A { param w : Length = auto   sub p : P   minimize w + self.p.t }\n";
 
 /// The problems `entry` gives, as text.
 fn problems_of(entry: &LoadedEntry) -> Vec<String> {
@@ -541,10 +538,7 @@ fn scenario_c5_not_parsed_rows() {
 /// The compile step compares a warning row raised by `path-argument`
 /// against the second output's own warnings (leaf ψ₃ #12085): a coded row
 /// needs a warning of its code, an uncoded one any of that leaf's warnings,
-/// and `compile = "no-warning"` none of them and no error. A row raised by
-/// a leaf that has not written its comparison is reported as not compared
-/// yet, naming that leaf (docs/prds/solve-on-the-core.md section 12.1 rule
-/// 9: a mismatch, never a skip).
+/// and `compile = "no-warning"` none of them and no error.
 #[test]
 fn scenario_c5_warning_rows() {
     let met = seeded(
@@ -621,51 +615,75 @@ fn scenario_c5_warning_rows() {
         problem.contains(&errored.id.to_string()) && problem.contains("UnknownSubStructure"),
         "an error over `no-warning` names the entry and the error: {problem}"
     );
+}
 
-    let other_leaf = seeded(
-        "seeded-no-warning-expected-other-leaf",
-        EXPECTS_NO_WARNING,
-        ACCEPTED_SOURCE,
+/// Each word's rows are compared by its own leaf's codes: a warning of
+/// `decided-below` meets its coded row, and another leaf's warning does
+/// not; and a source that warns misses its `no-warning` row (leaf ψ₅,
+/// #12089).
+#[test]
+fn a_warning_row_is_compared_by_its_own_words_codes() {
+    let met = seeded(
+        "seeded-decided-below-warning-expected-and-raised",
+        EXPECTS_DECIDED_BELOW_WARNING,
+        READS_BELOW_SOURCE,
     );
-    let problem = sole_problem(&other_leaf);
+    let problems = problems_of(&met);
     assert!(
-        problem.contains(&other_leaf.id.to_string())
-            && problem.contains("#12089")
-            && problem.contains("has not written its comparison"),
-        "a row raised by `decided-below` names the leaf that compares it, which has not yet: \
-         {problem}"
+        problems.is_empty(),
+        "an objective that reads below meets a warning row of its code: {problems:#?}"
+    );
+
+    let other = seeded(
+        "seeded-decided-below-warning-expected-other-raised",
+        EXPECTS_DECIDED_BELOW_WARNING,
+        REPEAT_SOURCE,
+    );
+    let problem = sole_problem(&other);
+    assert!(
+        problem.contains("ObjectiveReadsUnknownDecidedBelow")
+            && problem.contains("no warning of those codes"),
+        "another leaf's warning misses the row, which names its code: {problem}"
+    );
+
+    let warned = seeded(
+        "seeded-no-decided-below-warning-expected-one-raised",
+        EXPECTS_NO_DECIDED_BELOW_WARNING,
+        READS_BELOW_SOURCE,
+    );
+    let problem = sole_problem(&warned);
+    assert!(
+        problem.contains("ObjectiveReadsUnknownDecidedBelow"),
+        "a warning raised over `no-warning` is named: {problem}"
+    );
+    let clean = seeded(
+        "seeded-no-decided-below-warning-expected-other-raised",
+        EXPECTS_NO_DECIDED_BELOW_WARNING,
+        REPEAT_SOURCE,
+    );
+    let problems = problems_of(&clean);
+    assert!(
+        problems.is_empty(),
+        "another leaf's warning is not its word's: {problems:#?}"
     );
 }
 
-/// The table of the codes each word's warnings carry lists only words whose
+/// The table of the codes each word's warnings carry lists every word whose
 /// leaf raises a compile warning of the second output (needs.rs's `warns`
-/// mark), each once and with a code; every other `warns` word's rows are
-/// reported as not compared yet, naming its owner.
+/// mark) and no other, each once and with a code, so that no warning row
+/// goes uncompared.
 #[test]
-fn every_word_whose_warnings_are_compared_is_marked_warns() {
-    for (index, (word, codes)) in WARNING_CODES.iter().enumerate() {
-        assert!(
-            word.raises_compile_warnings(),
-            "`{word}` has warning codes in the runner but is not marked `warns` in needs.rs"
-        );
-        assert!(!codes.is_empty(), "`{word}` lists no warning code");
-        assert!(
-            WARNING_CODES[..index]
-                .iter()
-                .all(|(earlier, _)| earlier != word),
-            "`{word}` is listed twice"
-        );
-    }
-    let uncompared: Vec<Need> = Need::ALL
+fn every_word_marked_warns_lists_its_warnings_codes() {
+    let listed: Vec<Need> = WARNING_CODES.iter().map(|(word, _)| *word).collect();
+    let warns: Vec<Need> = Need::ALL
         .iter()
         .copied()
-        .filter(|word| word.raises_compile_warnings() && warning_codes(*word).is_none())
+        .filter(|word| word.raises_compile_warnings())
         .collect();
-    assert_eq!(
-        uncompared,
-        [Need::DecidedBelow],
-        "the `warns` words whose leaves have not written their comparison"
-    );
+    assert_eq!(listed, warns);
+    for (word, codes) in WARNING_CODES {
+        assert!(!codes.is_empty(), "`{word}` lists no warning code");
+    }
 }
 
 #[test]
