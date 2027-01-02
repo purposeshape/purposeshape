@@ -16,7 +16,7 @@ second_roots = ["/opt/reify-canon/ws"]
 [[fix]]
 name = "DF_VERIFY_ROLE"
 value = "task"
-reason = "a test that passed in a task verify may stand at the merge verify; no code under crates/ reads it, and a verify a test starts needs some role"
+reason = "a test that passed in a task verify may stand at the merge verify; no code under crates/ reads it, run_all.sh sets it to task for every member in any case (so for the cpu-admit.sh and lib_test_semaphore.sh one starts), no static check reads it, and a verify a test starts needs some role"
 
 [[fix]]
 name = "REIFY_VERIFY_RUN_ID"
@@ -52,9 +52,13 @@ reason = "verify's journal names a file in a new scratch directory for every run
 name = "REIFY_VERIFY_EVENT_LOG"
 reason = "dark-factory names a new file for every verify; only scripts/ and tests/infra/run_all.sh write to it"
 
+# An infra script may start scripts/canon_run.py, or cargo through scripts/canon-bin/cargo, and both read the record.
+# Measured 2027-01-02 at the canonical path: without it they choose the same build mode, but take the canonical path
+# for the lane's own, so what they start is given that path in REIFY_VERIFY_LEDGER_LANE_DIR and another
+# REIFY_TS_CACHE_HOME.
 [[remove]]
 name = "REIFY_CANON_ACTIVE"
-reason = "scripts/canon_run.py records the lane, and the supervisor and server it runs under, for every cargo it starts; nothing under crates/ or gui/ reads it"
+reason = "scripts/canon_run.py records the lane, and the supervisor and server it runs under, for every cargo it starts; nothing under crates/ or gui/ reads it, and canon_run.py started by an infra script builds in the same mode without it"
 
 [[remove]]
 name = "SCCACHE_SERVER_UDS"
