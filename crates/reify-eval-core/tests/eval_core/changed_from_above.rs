@@ -2,11 +2,16 @@
 //! 7.1). An entry at or under a child that a run declared can lie below
 //! that run's node in the order the walk of a new snapshot takes entries
 //! in, so the node may be answered again, and declare the child otherwise,
-//! when everything below the child is settled.
+//! when everything below the child is settled. Beside that, the other rules
+//! that say when what a declarer read before its child is as it was: what
+//! the walk is working on, and what an unfinished walk of the snapshot
+//! edited from had found changed.
 
-use reify_eval_core::{Binding, Declaration, Input, InputKey, Kind, Path, Ref, Step};
+use std::slice;
 
-use crate::toy::{self, Calls, Got, Scope};
+use reify_eval_core::{Binding, Budget, Declaration, Input, InputKey, Kind, Path, Ref, Step, Turn};
+
+use crate::toy::{self, Calls, Cell, Got, Scope, Watch};
 
 type Inputs = Vec<(InputKey, Input)>;
 
@@ -62,6 +67,16 @@ impl Members {
         })
     }
 
+    /// Adds caller, a call over what `read` names, which declares its child
+    /// as a cell over the last of a chain of `low` cells and the input v:
+    /// the caller's sum, and so what `read` answers, is a constant in that
+    /// declaration, 100 less than the child's argument.
+    fn caller_over(&mut self, read: Binding, low: usize) {
+        let low = self.chain("k", low, toy::constant(0));
+        let declares = Binding::Constant(toy::input_of(one_child(100, over_k_and_v())));
+        self.add("caller", toy::call([read], declares).bind("k", low));
+    }
+
     /// Root scope R with these members, beside `inputs`.
     fn with(self, inputs: impl IntoIterator<Item = (InputKey, Input)>) -> Inputs {
         let named = self.0.iter().map(|(name, d)| (name.as_str(), d.clone()));
@@ -83,21 +98,17 @@ struct Heights {
 }
 
 /// Root scope R, whose call maker, over a chain of `tall` cells, declares
-/// its child as the constant 1, and whose call caller, over what that child
-/// answers or the last of `between` cells over it, declares its own as a
-/// cell over the last of `low` cells and the input v: the caller's sum, and
-/// so what the maker's child answers, is a constant in that declaration.
-/// top reads both calls. The maker's child reads nothing else, so it stands
-/// lowest, whatever `tall` is.
+/// its child as the constant 1, and the caller over what that child answers
+/// or the last of `between` cells over it, its own child over a chain of
+/// `low` cells. top reads both calls. The maker's child reads nothing else,
+/// so it stands lowest, whatever `tall` is.
 fn two_calls(heights: Heights) -> Inputs {
     let mut members = Members::default();
     let tall = members.chain("t", heights.tall, toy::constant(0));
-    let low = members.chain("k", heights.low, toy::constant(0));
     members.add("maker", toy::call([tall], toy::input("made")));
     let made = Binding::Declarer(child_of("maker"));
     let made = members.chain("b", heights.between, made);
-    let declares = Binding::Constant(toy::input_of(one_child(100, over_k_and_v())));
-    members.add("caller", toy::call([made], declares).bind("k", low));
+    members.caller_over(made, heights.low);
     let both = ["caller", "maker"].map(|call| toy::sibling(&[call]));
     members.add("top", toy::cell_over(both));
     members.with([made_child(1), toy::named("v", 0_i64)])
@@ -265,4 +276,135 @@ fn a_call_under_a_scope_a_run_declared_is_settled_as_that_run_declares_it_now() 
          {wrong:#?}",
         wrong.len()
     );
+}
+
+/// Root scope R with `members`, the caller over what `read` names, its
+/// child over a chain of `low` cells, and top over the caller, beside
+/// `inputs`.
+fn top_over_a_caller(
+    mut members: Members,
+    read: Binding,
+    low: usize,
+    inputs: impl IntoIterator<Item = (InputKey, Input)>,
+) -> Inputs {
+    members.caller_over(read, low);
+    members.add("top", toy::cell_over([toy::sibling(&["caller"])]));
+    members.with(inputs)
+}
+
+/// Contract 4.4: an entry that reads what is being worked on may yet change,
+/// though nothing has made it dirty. The caller reads m, a measure of box.
+/// One edit changes the box's side, and v, which the caller's child reads;
+/// and f, a second measure of the box that nothing asked for before, is
+/// demanded beside top, so the box is answered again for f and waits on its
+/// section while the walk decides on the caller's child. m, above the box
+/// and below that child, is clean then, and is not as it was: the child is
+/// settled as the caller declares it over the new box.
+#[test]
+fn a_child_is_not_settled_while_what_its_declarer_read_rests_on_a_node_being_answered_again() {
+    let mut members = Members::default();
+    members.add("box", toy::shape("side"));
+    for measure in ["m", "f"] {
+        members.add(measure, toy::measure(toy::sibling(&["box"])));
+    }
+    let named = [toy::named("side", 2_i64), toy::named("v", 0_i64)];
+    let inputs = top_over_a_caller(members, toy::sibling(&["m"]), 5, named);
+    let [top, f] = ["top", "f"].map(member);
+
+    let watch = Watch::default();
+    let (mut core, keeper) = toy::gated(toy::with_every_kind(), &watch);
+    let before = core.snapshot(inputs.clone());
+    let first = core.evaluate(&before, toy::demand([&top]), Budget::unlimited());
+    toy::run_through_gate(&mut core, &keeper);
+    core.take_events();
+
+    let edit = [toy::named("side", 3_i64), toy::named("v", 1_i64)];
+    let after = toy::edited(&before, edit.clone());
+    let second = core.evaluate(&after, toy::demand([&f, &top]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "the box, for f");
+    toy::run_through_gate(&mut core, &keeper);
+    let told = toy::told_i64(&core.take_events(), &second, slice::from_ref(&top));
+    for request in [first, second] {
+        core.end(request);
+    }
+
+    let edited = toy::with_changed(&inputs, &edit);
+    let (fresh, _) = toy::fresh_on_kernel(toy::with_every_kind(), edited, &[top]);
+    assert_eq!(told, fresh);
+}
+
+/// Contract 4.4, third bullet: the inputs an unfinished walk had still to
+/// follow count as changed for the walk of a snapshot edited from its own.
+/// The caller reads u. S1 edits u, and its request is never given a turn;
+/// S2, edited from S1, changes v, which the caller's child reads. So the
+/// caller is not as it was before its child, which the edit of S2 alone
+/// does not show.
+#[test]
+fn a_child_is_settled_as_declared_over_an_input_an_unfinished_walk_had_found_changed() {
+    let named = [toy::named("u", 1_i64), toy::named("v", 0_i64)];
+    let inputs = top_over_a_caller(Members::default(), toy::input("u"), 3, named);
+    let top = member("top");
+
+    let mut core = toy::with_every_kind().build();
+    let s0 = core.snapshot(inputs.clone());
+    let (on_s0, _) = toy::evaluate_to_idle(&mut core, &s0, &[&top]);
+    let s1 = toy::edited(&s0, [toy::named("u", 2_i64)]);
+    let on_s1 = core.evaluate(&s1, toy::demand([&top]), Budget::unlimited());
+    let s2 = toy::edited(&s1, [toy::named("v", 1_i64)]);
+    let (on_s2, events) = toy::evaluate_to_idle(&mut core, &s2, &[&top]);
+    let told = toy::told_i64(&events, &on_s2, slice::from_ref(&top));
+    for request in [on_s0, on_s1, on_s2] {
+        core.end(request);
+    }
+
+    let edit = [toy::named("u", 2_i64), toy::named("v", 1_i64)];
+    let edited = toy::with_changed(&inputs, &edit);
+    let fresh = toy::fresh_i64(toy::with_every_kind(), edited, &[top]);
+    assert_eq!(told, fresh);
+}
+
+/// Contract 4.4, third bullet: the nodes an unfinished walk had found
+/// changed count as changed for the walk of a snapshot edited from its own.
+/// The caller reads x, a cell over u. S1 edits u and the side of a box; its
+/// one turn answers x again and then waits on the box's section, the caller
+/// not yet re-checked. S2, edited from S1, changes v, which the caller's
+/// child reads. It inherits x as S1 answered it, so nothing in S2 makes x
+/// dirty, and x is not what the caller read.
+#[test]
+fn a_child_is_settled_as_declared_over_a_node_an_unfinished_walk_had_found_changed() {
+    let mut members = Members::default();
+    members.add("x", toy::cell(&["u"]));
+    members.add("box", toy::shape("side"));
+    members.add("m", toy::measure(toy::sibling(&["box"])));
+    let named = [("u", 1_i64), ("v", 0), ("side", 2)].map(|(name, at)| toy::named(name, at));
+    let inputs = top_over_a_caller(members, toy::sibling(&["x"]), 3, named);
+    let [top, m] = ["top", "m"].map(member);
+
+    let watch = Watch::default();
+    let (mut core, keeper) = toy::gated(toy::with_every_kind(), &watch);
+    let s0 = core.snapshot(inputs.clone());
+    let on_s0 = core.evaluate(&s0, toy::demand([&top, &m]), Budget::unlimited());
+    toy::run_through_gate(&mut core, &keeper);
+
+    let first_edit = [toy::named("u", 2_i64), toy::named("side", 3_i64)];
+    let s1 = toy::edited(&s0, first_edit.clone());
+    let cells_run = core.counters().body_runs(Cell::ID);
+    let on_s1 = core.evaluate(&s1, toy::demand([&top, &m]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "the box of S1");
+    let cells_run = core.counters().body_runs(Cell::ID) - cells_run;
+    assert_eq!(cells_run, 1, "x is answered again, and nothing over it yet");
+    core.take_events();
+
+    let second_edit = [toy::named("v", 1_i64)];
+    let s2 = toy::edited(&s1, second_edit.clone());
+    let on_s2 = core.evaluate(&s2, toy::demand([&top]), Budget::unlimited());
+    toy::run_through_gate(&mut core, &keeper);
+    let told = toy::told_i64(&core.take_events(), &on_s2, slice::from_ref(&top));
+    for request in [on_s0, on_s1, on_s2] {
+        core.end(request);
+    }
+
+    let edited = toy::with_changed(&inputs, &[&first_edit[..], &second_edit].concat());
+    let (fresh, _) = toy::fresh_on_kernel(toy::with_every_kind(), edited, &[top]);
+    assert_eq!(told, fresh);
 }
