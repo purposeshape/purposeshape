@@ -316,6 +316,22 @@ fn unknown_reach(
     Ok((owner, relation, reach))
 }
 
+/// Whether the relation's `named` is the constraint at `constraint`, or the
+/// two are a forall block and a verdict of it: a row names a block for any
+/// verdict of it, and the relation names one so whose elements the source does
+/// not name.
+fn names(named: &[PathStep], constraint: &[PathStep]) -> bool {
+    let block_of = |steps: &[PathStep]| match steps {
+        [block @ .., PathStep::Element(_)] if matches!(block, [.., PathStep::Constraint(_)]) => {
+            Some(block.to_vec())
+        }
+        _ => None,
+    };
+    named == constraint
+        || block_of(named).is_some_and(|block| block == constraint)
+        || block_of(constraint).is_some_and(|block| block == named)
+}
+
 /// Whether `constraint` counts for what reaches `reach` from the instance
 /// at `at`: named there, inside an instance reached whole, or, for one
 /// further down, through the inputs of an instance below, by that
@@ -330,7 +346,11 @@ fn counts_for(
     let Some(below) = below_owner(at, constraint) else {
         return Err(format!("`{constraint}` is not below `{at}`"));
     };
-    if reach.constraints.iter().any(|named| named.typed() == below) {
+    if reach
+        .constraints
+        .iter()
+        .any(|named| names(&named.typed(), below))
+    {
         return Ok(true);
     }
     for reached in &reach.below {

@@ -139,13 +139,13 @@ pub use handed_in::HandedIn;
 pub use handed_paths::written_paths;
 pub use link_groups::link_groups;
 pub use member_kind::{MemberKind, is_geometry_type};
-pub use precision::PrecisionLength;
 pub use member_table::{
     CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, PortBody,
     Visibility, objective_text,
 };
 pub use names::Names;
 pub use objective::{Sense, WrittenObjective};
+pub use precision::PrecisionLength;
 pub use purpose_application::AppliedPurpose;
 pub use purpose_parameters::{PurposeParameters, Subject, SubjectType};
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
@@ -156,8 +156,8 @@ pub use table_affects::{
     ArgumentReads, BelowDirectly, BelowGiven, BelowGuards, BelowReach, BelowTies, BracesObjective,
     ClaimHops, EmptyHandedPath, GapPlace, GuardAffects, HandedPath, HopGuard, HopGuards,
     InputsReached, InstanceBelow, ObjectiveAffects, PlaceAffects, Reach, Reached, ReachedDirectly,
-    Source, SourceAffects, TableAffects, TermAffects, TieClass, UnknownsRead, WriterRead,
-    WrittenValue,
+    Source, SourceAffects, TableAffects, TermAffects, TieClass, UnknownsRead, VerdictAt,
+    WriterRead, WrittenValue,
 };
 pub use table_reads::{InputRead, ReadPlace, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};

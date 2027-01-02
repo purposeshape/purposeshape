@@ -4,7 +4,9 @@
 //! list collection read by index, whichever index, since a relation from
 //! source cannot know which one a trial reads, so it answers through the
 //! collection's count and presence; a constraint's own operation (a
-//! division by zero); and an `auto` site. A braces table lists only its
+//! division by zero), and of a forall block over a keyed collection its
+//! verdict's on each entry, beside the block, which is read before them; and
+//! an `auto` site. A braces table lists only its
 //! constraints' places: its other members are the writer's text, which the
 //! settled closures do not name.
 //!
@@ -20,14 +22,15 @@
 use crate::affect_closures::AffectClosures;
 use crate::affect_sources::{SourceOrder, Sources, ordered};
 use crate::member_table::{CollectionMember, MemberTable};
-use crate::table_affects::{ClaimHops, GapPlace, PlaceAffects, Source};
+use crate::table_affects::{ClaimHops, GapPlace, PlaceAffects, Source, VerdictAt};
 use crate::table_frame::Frame;
 use crate::table_walk::walk;
 
 /// Each place of `table`, standing in `frame`, where an undetermined
 /// verdict's cause can start, with the sources that can affect it, listed
 /// in `order`: the named members and list collections' elements in walk
-/// order, then the constraints by number, then the `auto` sites of
+/// order, then the constraints by number, a forall block over a keyed
+/// collection followed by its verdict on each entry, then the `auto` sites of
 /// `order`. A claim's site, one of `claims`, is affected by the claim and by
 /// what can affect each of its hops' guards (leaf ψ₄ #12087), which say
 /// whether the instance it claims exists.
@@ -42,12 +45,18 @@ pub(crate) fn places<'d>(
     if frame.writer.is_none() {
         found.extend(member_places(closures, frame, table));
     }
-    let constraints = closures.table_constraints(frame, table, None);
-    found.extend(
-        (0u64..)
-            .zip(constraints)
-            .map(|(k, sources)| (GapPlace::Constraint(k), sources)),
-    );
+    for (number, constraint) in (0u64..).zip(closures.table_constraints(frame, table, None)) {
+        if !constraint.at_entries.is_empty() {
+            let block = VerdictAt {
+                constraint: number,
+                entry: None,
+            };
+            let sources = constraint.at_no_element.clone();
+            found.push((GapPlace::Constraint(block), sources));
+        }
+        let verdicts = constraint.verdicts(number).into_iter();
+        found.extend(verdicts.map(|verdict| (GapPlace::Constraint(verdict.at), verdict.sources)));
+    }
     if frame.writer.is_none() {
         found.extend(order.iter().filter_map(|source| match source {
             Source::Auto(site) => {

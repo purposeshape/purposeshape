@@ -1,9 +1,9 @@
 //! What each source of an instance can affect (PRD 5.3, leaf γ₁ #11836;
 //! specification 1, "Affect" and "Counts"): for each source a member table
-//! holds, the table's own constraints it can affect, and each instance one
-//! level below the table's instance that it reaches, with the inputs it
-//! reaches there and that instance's own constraints those inputs can
-//! affect, or reached whole. Built by the pass of [`crate::can_affect`] from
+//! holds, the table's own constraints it can affect, verdict by verdict
+//! ([`VerdictAt`]), and each instance one level below the table's instance
+//! that it reaches, with the inputs it reaches there and that instance's own
+//! constraints those inputs can affect, or reached whole. Built by the pass of [`crate::can_affect`] from
 //! source alone, never a value. The relation is compositional: a reader
 //! goes deeper through each instance's own relation, so a collection or a
 //! recursive definition stays finite. What only the inside of an instance
@@ -505,11 +505,44 @@ pub enum GapPlace {
     /// An element of the list collection `name` read by index, whichever
     /// index: whether it exists.
     Element(PathName),
-    /// The own operation of the constraint numbered `k` among the table's
-    /// constraints (a braces table's: among its braces').
-    Constraint(u64),
+    /// The own operation of a verdict of the table's constraints (a braces
+    /// table's: of its braces'). Of a forall block over a keyed collection, a
+    /// place for its verdict on each entry, and one for the block itself
+    /// ([`VerdictAt::entry`] none), which is read before its verdicts.
+    Constraint(VerdictAt),
     /// An unknown with no name of its own, at its site.
     Auto(AutoSite),
+}
+
+/// A verdict of a table's constraints.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VerdictAt {
+    /// Its constraint, by number among the instance's constraints (a braces
+    /// table's: among its braces').
+    pub constraint: u64,
+    /// Of a forall block over a keyed collection, the entry it is about. None
+    /// for the one verdict of a constraint that is no block, and, of a block
+    /// whose elements the source does not name (a list collection's, a range's,
+    /// a list's or a set's), for every verdict of it together.
+    pub entry: Option<PathKey>,
+}
+
+/// Verdicts by their constraint's number, then by their entry's key as text,
+/// one with no entry first.
+impl Ord for VerdictAt {
+    fn cmp(&self, other: &Self) -> Ordering {
+        fn key(verdict: &VerdictAt) -> (u64, Option<&str>) {
+            let entry = verdict.entry.as_ref().map(PathKey::as_str);
+            (verdict.constraint, entry)
+        }
+        key(self).cmp(&key(other))
+    }
+}
+
+impl PartialOrd for VerdictAt {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// The tie classes of the inputs of one instance below.
@@ -747,10 +780,9 @@ fn site_order(a: &AutoSite, b: &AutoSite) -> Ordering {
 /// What one source can affect.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Reach {
-    /// The table's own constraints it can affect, by their number among the
-    /// instance's constraints (a braces table's: among its braces'),
-    /// ascending.
-    pub constraints: Vec<u64>,
+    /// The verdicts of the table's own constraints (a braces table's: of its
+    /// braces') it can affect, ascending.
+    pub constraints: Vec<VerdictAt>,
     /// Each instance one level below the table's instance that it reaches,
     /// in table order.
     pub below: Vec<BelowReach>,
@@ -795,10 +827,10 @@ pub struct InputsReached {
     /// `self`, that it can affect, ordered (#13156). A reader follows each
     /// into the braces' own table, as it follows an input.
     pub writer: Vec<WriterRead>,
-    /// The instance's own constraints its parameters and handed paths can
-    /// affect, by their number among its constraints, ascending.
-    pub constraints: Vec<u64>,
-    /// The constraints written in the instance's braces it can affect, by
-    /// their number among the braces', ascending.
-    pub braces_constraints: Vec<u64>,
+    /// The verdicts of the instance's own constraints its parameters and
+    /// handed paths can affect, ascending.
+    pub constraints: Vec<VerdictAt>,
+    /// The verdicts of the constraints written in the instance's braces it can
+    /// affect, ascending.
+    pub braces_constraints: Vec<VerdictAt>,
 }

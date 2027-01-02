@@ -8,7 +8,8 @@
 //! which that is (#13149). A program in which no path replaces an argument
 //! has the plain records alone.
 //!
-//! Each table records, per source, the constraints it can affect, and each
+//! Each table records, per source, the constraints it can affect, a forall
+//! block over a keyed collection verdict by verdict (#13237), and each
 //! instance one level below it reaches: whole, where the source can affect
 //! the instance's existence or the pass cannot see what it is given, and
 //! otherwise with the inputs it reaches there, that instance's own
@@ -51,7 +52,8 @@ use reify_core::{PathName, PathStep};
 
 use crate::affect_closures::{AffectClosures, BelowInstance};
 use crate::affect_sources::{
-    Claim, SourceOrder, Sources, claims, named_sources, numbers_holding, ordered, writer_reads,
+    Claim, SourceOrder, Sources, VerdictSources, claims, named_sources, ordered, verdicts_holding,
+    writer_reads,
 };
 use crate::argument_reads::argument_reads;
 use crate::by_handed::ByHanded;
@@ -156,10 +158,10 @@ fn own_record<'d>(
     let forms = closures.forms();
     let definition = form.definition;
     let frame = Frame::own(form);
-    let constraints = closures.table_constraints(frame, &definition.members, None);
-    let through: Vec<Sources> = constraints
+    let verdicts = closures.table_verdicts(frame, &definition.members, None);
+    let through: Vec<VerdictSources> = verdicts
         .iter()
-        .map(|read| closures.through_solves(form, read))
+        .map(|verdict| closures.verdict_through_solves(form, verdict))
         .collect();
     let below = closures.below_instances(form);
     let mut order = closures.own_sources_of(form).clone();
@@ -176,13 +178,13 @@ fn own_record<'d>(
         sources: order
             .iter()
             .map(|source| {
-                let constraints = if closures.is_input(definition, source) {
+                let verdicts = if closures.is_input(definition, source) {
                     &through
                 } else {
-                    &constraints
+                    &verdicts
                 };
                 SourceAffects {
-                    reach: reach_of(source, constraints, &below),
+                    reach: reach_of(source, verdicts, &below),
                     directly: routes.reached_by(source),
                     source: source.clone(),
                 }
@@ -275,7 +277,7 @@ fn braces_record<'d>(
         .expect("braces_tables lists only braces written");
     let frame = Frame::braces(target, forms.plain(writer), Some(table));
     let term_frame = LetFrame::braces(target.definition, table, writer);
-    let constraints = closures.table_constraints(frame, table, None);
+    let verdicts = closures.table_verdicts(frame, table, None);
     let terms = closures.table_terms(frame, term_frame, table, None);
     let mut sources = named_sources(target.definition);
     sources.extend(
@@ -286,7 +288,8 @@ fn braces_record<'d>(
             .map(Source::Handed),
     );
     // By the writer's member each starts at, in its table's order.
-    let mut read = writer_reads(constraints.iter().chain(terms.iter().flatten()));
+    let of_verdicts = verdicts.iter().map(|verdict| &verdict.sources);
+    let mut read = writer_reads(of_verdicts.chain(terms.iter().flatten()));
     let mut members: Vec<&PathName> = Vec::new();
     walk(&writer.members, &mut Vec::new(), &mut |member, _| {
         members.extend(&member.name);
@@ -297,7 +300,7 @@ fn braces_record<'d>(
         sources: sources
             .iter()
             .map(|source| SourceAffects {
-                reach: reach_of(source, &constraints, &[]),
+                reach: reach_of(source, &verdicts, &[]),
                 directly: Vec::new(),
                 source: source.clone(),
             })
@@ -544,11 +547,11 @@ fn numbered(
         .collect()
 }
 
-/// What `source` can affect, of the constraints `constraints` and the
-/// instances below `below`.
-fn reach_of(source: &Source, constraints: &[Sources], below: &[BelowInstance]) -> Reach {
+/// What `source` can affect, of the verdicts `verdicts` and the instances
+/// below `below`.
+fn reach_of(source: &Source, verdicts: &[VerdictSources], below: &[BelowInstance]) -> Reach {
     Reach {
-        constraints: numbers_holding(constraints, source),
+        constraints: verdicts_holding(verdicts, source),
         below: below
             .iter()
             .filter_map(|instance| {
@@ -579,7 +582,7 @@ fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
                 Source::Handed(path) => handed.push(path.clone()),
                 Source::Auto(_) | Source::Writer(_) => continue,
             }
-            constraints.extend(reach.iter().copied());
+            constraints.extend(reach.iter().cloned());
         }
     }
     handed.sort();
@@ -590,7 +593,7 @@ fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
         .filter(|(_, sources)| sources.contains(source))
         .map(|(read, _)| read.clone())
         .collect();
-    let braces_constraints = numbers_holding(&instance.braces, source);
+    let braces_constraints = verdicts_holding(&instance.braces, source);
     let reached = !inputs.is_empty()
         || !handed.is_empty()
         || !writer.is_empty()

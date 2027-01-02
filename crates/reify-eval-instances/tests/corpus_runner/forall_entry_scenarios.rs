@@ -137,6 +137,26 @@ fn a_verdict_on_one_entry_turns_down_no_value_of_an_unknown_given_to_another() {
     }
 }
 
+/// A block in the braces of one entry, over the collection the entry is in,
+/// holds that entry's own unknown by its verdict on that entry alone, where
+/// the path the block reads comes back to the entry itself.
+#[test]
+fn a_block_in_an_entrys_braces_over_its_own_collection_holds_it_by_its_own_verdict() {
+    let [a, b] = ["a", "b"].map(|key| format!("Top.xs[\"{key}\"].w"));
+    let on = |key: &str| format!("Top.xs[\"a\"]/braces/constraint[0][\"{key}\"]");
+    assert_answers(
+        "structure def Top { sub xs : Keyed<LeafA> { \"a\" => { forall e in self.xs: constraint \
+         e.w <= 7mm  maximize w }  \"b\" => { constraint w == 9mm } } }",
+        &[&a, &b],
+        &[
+            (&a, millimetres(7.0)),
+            (&b, millimetres(9.0)),
+            (&on("a"), satisfied()),
+            (&on("b"), violated()),
+        ],
+    );
+}
+
 /// A solve is given, before its first trial, only what an entry its unknown
 /// reaches is given: `p`, which only the entry "b" reads, comes from `x`'s own
 /// answer, so a solve of `x` that waited for it would wait for itself.

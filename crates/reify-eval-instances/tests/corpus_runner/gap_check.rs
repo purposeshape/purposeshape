@@ -108,10 +108,17 @@ pub fn gap_mismatch(
 /// The instance holding the place `path` names, and the place's steps
 /// below it: a member, an unknown with no name or a constraint, one step;
 /// an element of a list collection read by index, a forall block's
-/// constraint about one element, or a constraint written in braces, two.
+/// constraint about one element, or a constraint written in braces, two; and
+/// such a block's written in braces, three.
 fn held(path: &InstancePath) -> Option<(InstancePath, Vec<PathStep>)> {
     let steps = path.steps();
     let below = match steps {
+        [
+            ..,
+            PathStep::Braces,
+            PathStep::Constraint(_),
+            PathStep::Element(_),
+        ] => 3,
         [.., PathStep::Braces, PathStep::Constraint(_)]
         | [.., PathStep::Constraint(_), PathStep::Element(_)]
         | [
@@ -130,14 +137,20 @@ fn held(path: &InstancePath) -> Option<(InstancePath, Vec<PathStep>)> {
     Some((instance, place.to_vec()))
 }
 
-/// Whether the relation's `place` is the one at `steps` below its instance.
+/// Whether the relation's `place` is the one at `steps` below its instance:
+/// a forall block's verdict on a keyed entry is that entry's place, and on
+/// any other element the block's.
 fn place_is(place: &Place, steps: &[PathStep]) -> bool {
     match (place, steps) {
         (Place::Member(name), [PathStep::Member(at)]) => name == at,
         (Place::Element(name), [PathStep::Member(at), PathStep::Element(_)]) => name == at,
-        (Place::Constraint(name), [PathStep::Constraint(k), PathStep::Element(_)]) => {
-            name.typed() == [PathStep::Constraint(*k)]
-        }
+        (
+            Place::Constraint(name),
+            [
+                block @ ..,
+                PathStep::Element(PathElement::Index(_) | PathElement::SetMember(_)),
+            ],
+        ) => name.typed() == block,
         (Place::Constraint(name), steps) => name.typed() == steps,
         (Place::Auto(site), [PathStep::Auto(at)]) => site == at,
         _ => false,

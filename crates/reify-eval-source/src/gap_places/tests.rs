@@ -179,7 +179,7 @@ fn a_keyed_block_and_each_of_its_verdicts_is_a_place() {
         "structure def Leaf { param t : Length = 1mm }\n\
          structure def Top { param p : Length = 1mm   param q : Length = 1mm   \
          param r : Length = 1mm   param c : Length = 1mm   \
-         sub xs : Keyed<Leaf> { \"a\" => { t = p } \"b\" => { t = q } } where c > 0mm   \
+         sub xs : Keyed<Leaf> where c > 0mm { \"a\" => { t = p } \"b\" => { t = q } }   \
          forall e in self.xs: constraint e.t <= r   \
          sub f : Leaf { forall e in self.xs: constraint e.t <= t } }\n",
     );

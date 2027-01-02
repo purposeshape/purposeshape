@@ -1098,8 +1098,8 @@ mod tests {
             "{LEAF}structure def Mid {{ param p : Length = 1mm   param q : Length = 1mm   \
              let x : Length = auto   \
              sub ys : Keyed<Leaf> {{ \"a\" => {{ t = x }}   \"b\" => {{ t = p }} }}   \
-             forall e in self.ys: constraint e.t <= q }}\n\
-             structure def Top {{ sub m : Mid {{ p = 5mm   q = 7mm }} }}\n"
+             forall e in self.ys: constraint e.t <= 9mm   constraint x >= q }}\n\
+             structure def Top {{ sub m : Mid {{ p = 8mm   q = 7mm }} }}\n"
         ));
         let own = written_problem(&definitions, "Mid", "Top", "m");
         let x = [unknown_named(&own, "x")];

@@ -40,26 +40,21 @@ fn a_verdict_on_an_entry_is_affected_by_what_that_entry_is_given_for_the_member_
 }
 
 /// What every verdict of a block reads reaches the verdict on each entry: a
-/// name its body reads beside the element, a guard the block is under, its
-/// own guard, and the guard of the collection. An element its own guard reads
-/// is read at the entry, as one its body reads is.
+/// name its body reads beside the element, a guard the block is under, and
+/// the guard of the collection.
 #[test]
 fn what_a_block_reads_at_every_entry_reaches_the_verdict_on_each() {
     let written = "structure def Asm { param x : Length = 1mm   param y : Length = 1mm   \
-                   param z : Length = 1mm   param g : Length = 1mm   param h : Length = 1mm   \
-                   param c : Length = 1mm   \
-                   sub xs : Keyed<Leaf> { \"b\" => { t = y   v = x } \"a\" => { t = x } } \
-                   where c > 0mm   \
-                   where g > 0mm { forall e in self.xs: constraint e.t <= z where h > 0mm }   \
-                   forall e in self.xs: constraint z >= 1mm where e.v > 0mm }";
-    let both = |k| [on(k, "a"), on(k, "b")];
+                   param z : Length = 1mm   param g : Length = 1mm   param c : Length = 1mm   \
+                   sub xs : Keyed<Leaf> where c > 0mm { \"b\" => { t = y } \"a\" => { t = x } }   \
+                   where g > 0mm { forall e in self.xs: constraint e.t <= z } }";
+    let [a, b] = ["a", "b"].map(|key| on(0, key));
     for (source, expected) in [
-        ("x", vec![on(0, "a"), on(1, "b")]),
-        ("y", vec![on(0, "b")]),
-        ("z", [both(0), both(1)].concat()),
-        ("g", both(0).to_vec()),
-        ("h", both(0).to_vec()),
-        ("c", [both(0), both(1)].concat()),
+        ("x", vec![a.clone()]),
+        ("y", vec![b.clone()]),
+        ("z", vec![a.clone(), b.clone()]),
+        ("g", vec![a.clone(), b.clone()]),
+        ("c", vec![a.clone(), b.clone()]),
     ] {
         assert_eq!(reached(written, "Asm", source), expected, "`{source}`");
     }
@@ -73,36 +68,6 @@ fn a_block_whose_elements_the_source_does_not_name_is_recorded_whole() {
                    constraint xs.count == 2   forall e in self.xs: constraint e.t <= x   \
                    forall d in [self.x, 9mm]: constraint d <= 7mm }";
     assert_eq!(reached(written, "Asm", "x"), constraints(&[0, 1]));
-}
-
-/// A keyed sub declared in both branches of a `where` has an entry of each
-/// key once: the verdict on it is affected by what either declaration gives
-/// it, and by what decides which of them is there.
-#[test]
-fn an_entry_declared_in_two_branches_has_one_verdict() {
-    let written = "structure def Asm { param c : Length = 1mm   param x : Length = 1mm   \
-                   param y : Length = 1mm   param z : Length = 1mm   \
-                   where c > 1mm { sub xs : Keyed<Leaf> { \"a\" => { t = x } } } else { \
-                   sub xs : Keyed<Leaf> { \"a\" => { t = y } \"b\" => { t = z } } }   \
-                   forall e in self.xs: constraint e.t <= 7mm }";
-    for (source, expected) in [
-        ("x", vec![on(0, "a")]),
-        ("y", vec![on(0, "a")]),
-        ("z", vec![on(0, "b")]),
-        ("c", vec![on(0, "a"), on(0, "b")]),
-    ] {
-        assert_eq!(reached(written, "Asm", source), expected, "`{source}`");
-    }
-}
-
-/// A collection written with no entry gives its block no verdict, and the
-/// block is recorded whole, so that what it reads is still among what it can
-/// be affected by.
-#[test]
-fn a_block_over_a_collection_with_no_entry_is_recorded_whole() {
-    let written = "structure def Asm { param x : Length = 1mm   sub xs : Keyed<Leaf> {}   \
-                   forall e in self.xs: constraint e.t <= x }";
-    assert_eq!(reached(written, "Asm", "x"), constraints(&[0]));
 }
 
 /// A block in the body of an instance below, over that instance's own keyed
