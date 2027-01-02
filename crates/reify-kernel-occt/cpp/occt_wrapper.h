@@ -1040,10 +1040,10 @@ VolumeMeasurement query_volume_measurement(const OcctShape& shape);
 double query_area(const OcctShape& shape);
 Point3 query_centroid(const OcctShape& shape);
 
-/// Centroid of a 2D sub-shape (TopoDS_Face), via `BRepGProp::SurfaceProperties`
-/// + `GProp_GProps::CentreOfMass`. Used by the `GeometryQuery::Centroid`
-/// dispatch when the stored `BRepKind` is `Face` (an extracted face has no
-/// enclosed volume, so volume-properties would default to the origin).
+/// Area centroid of a 2D sub-shape (TopoDS_Face); throws if the integral does
+/// not converge. Used by the `GeometryQuery::Centroid` dispatch when the stored
+/// `BRepKind` is `Face` (an extracted face has no enclosed volume, so
+/// volume-properties would default to the origin).
 Point3 query_face_centroid(const OcctShape& shape);
 
 /// Tight axis-aligned box (`BRepBndLib::AddOptimal` without triangulation or

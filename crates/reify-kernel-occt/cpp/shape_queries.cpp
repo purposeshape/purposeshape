@@ -131,6 +131,7 @@ gp_Vec face_outward_unit_normal(const TopoDS_Face& face, const char* who) {
         throw std::runtime_error(std::string(who) + ": face is null");
     }
 
+    // Only picks a sample point, so OCCT's fixed-order rule is enough here.
     GProp_GProps props;
     BRepGProp::SurfaceProperties(face, props);
     gp_Pnt centroid = props.CentreOfMass();
@@ -298,9 +299,7 @@ VolumeMeasurement query_volume_measurement(const OcctShape& shape) {
 double query_area(const OcctShape& shape) {
     return wrap_occt_call("query_area", [&]() {
         const TopoDS_Shape& s = live_topology(shape);
-        GProp_GProps props;
-        BRepGProp::SurfaceProperties(s, props);
-        return props.Mass();
+        return converged_surface_properties(s).Mass();
     });
 }
 
@@ -889,9 +888,7 @@ Point3 query_centroid(const OcctShape& shape) {
 Point3 query_face_centroid(const OcctShape& shape) {
     return wrap_occt_call("query_face_centroid", [&]() {
         const TopoDS_Shape& s = live_topology(shape);
-        GProp_GProps props;
-        BRepGProp::SurfaceProperties(s, props);
-        gp_Pnt c = props.CentreOfMass();
+        gp_Pnt c = converged_surface_properties(s).CentreOfMass();
         return Point3{c.X(), c.Y(), c.Z()};
     });
 }
