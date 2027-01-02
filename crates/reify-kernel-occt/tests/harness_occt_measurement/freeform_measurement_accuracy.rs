@@ -3,7 +3,7 @@
 
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
-use crate::common::{BBox, bbox_of};
+use crate::common::{BBox, Xyz, bbox_of, xyz_of};
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 use reify_test_support::quantities::metres;
@@ -355,4 +355,52 @@ fn area_matches_direct_sampling_on_pipes() {
     assert_area(&kernel, "bezier pipe", bezier, 9.642730629e-4);
     let interp = interp_pipe(&mut kernel);
     assert_area(&kernel, "interp pipe", interp, 5.774409500e-4);
+}
+
+// ---- Volume moments ---------------------------------------------------------
+
+#[test]
+fn volume_and_inertia_are_exact_on_a_scaled_sphere() {
+    let mut kernel = OcctKernel::new();
+    let handle = scaled_sphere(&mut kernel);
+    let (a, b) = (0.030, 0.010);
+    let volume = 4.0 / 3.0 * PI * a * b * b;
+    let measured = real(&kernel, GeometryQuery::Volume(handle));
+    assert_relative("volume", measured, volume, 1e-9);
+    for (what, axis, expected) in [
+        ("Ixx", [1.0, 0.0, 0.0], volume / 5.0 * 2.0 * b * b),
+        ("Iyy", [0.0, 1.0, 0.0], volume / 5.0 * (a * a + b * b)),
+    ] {
+        let moment = real(&kernel, GeometryQuery::MomentOfInertia { handle, axis });
+        assert_relative(what, moment, expected, 1e-9);
+    }
+}
+
+/// The ellipsoid without its part beyond x = 20 mm = 2/3 of the semi-axis `a`:
+/// its centroid is at -a/16.
+#[test]
+fn centroid_is_exact_on_a_cut_scaled_sphere() {
+    let mut kernel = OcctKernel::new();
+    let left = scaled_sphere(&mut kernel);
+    let size = metres(0.040);
+    let cube = GeometryOp::Box {
+        size_x: size,
+        size_y: size,
+        size_z: size,
+    };
+    let target = build(&mut kernel, cube);
+    let beyond = GeometryOp::Translate {
+        target,
+        dx: 0.040,
+        dy: 0.0,
+        dz: 0.0,
+    };
+    let right = build(&mut kernel, beyond);
+    let cut = build(&mut kernel, GeometryOp::Difference { left, right });
+    let Xyz { x, y, z } = xyz_of(kernel.query(&GeometryQuery::Centroid(cut)), "Centroid");
+    let distance = norm([x + 0.030 / 16.0, y, z]);
+    assert!(
+        distance < 1e-8,
+        "centroid ({x}, {y}, {z}) is {distance} m off"
+    );
 }
