@@ -385,6 +385,42 @@ fn an_objective_in_braces_is_reported_with_its_own_declarations_line() {
     );
 }
 
+/// A sub declared in two branches: each declaration's objective is judged by
+/// its own terms, an error where they have nothing to choose, whichever
+/// branch it is in and whatever else has the name.
+#[test]
+fn an_objective_in_braces_is_judged_by_its_own_declarations_terms() {
+    let asm = |then: &str, otherwise: &str| {
+        reported(&format!(
+            "{LEAF}fn made() -> Mid {{ Mid() }}\n\
+             structure def Asm {{ let w : Length = auto   constraint w >= 1mm   let on = 2mm > 1mm\n\
+             where on {{ {then} }} else {{ {otherwise} }} }}"
+        ))
+    };
+    let error = "sub m : Mid { minimize leaf.mass }";
+    let warning = "sub m : Mid { minimize leaf.t + self.w }";
+    let claims = |reports: &[Diagnostic], objective: &str| {
+        let line = format!("write sub m : Mid {{ {objective}   leaf.t = auto }}");
+        matches!(reports, [report] if report.message.ends_with(&line))
+    };
+    for (then, otherwise) in [(error, warning), (warning, error)] {
+        let (errors, warnings) = asm(then, otherwise);
+        assert!(claims(&errors, "minimize leaf.mass"), "{errors:#?}");
+        assert!(
+            claims(&warnings, "minimize leaf.t + self.w"),
+            "{warnings:#?}"
+        );
+    }
+    for (then, otherwise) in [("let m = made()", warning), (warning, "let m = made()")] {
+        let (errors, warnings) = asm(then, otherwise);
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert!(
+            claims(&warnings, "minimize leaf.t + self.w"),
+            "{warnings:#?}"
+        );
+    }
+}
+
 /// A generic's line is a line of each of its specialisations, and an
 /// inherited one of each definition that conforms: each is reported once.
 #[test]

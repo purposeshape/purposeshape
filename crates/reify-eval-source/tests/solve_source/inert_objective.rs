@@ -144,6 +144,25 @@ fn a_value_handed_in_by_path_spares_it() {
     );
 }
 
+/// A sub declared in two branches: a value handed in by path spares the
+/// objective of the declaration that reads it, and not the other's,
+/// whichever branch each is in.
+#[test]
+fn a_value_handed_in_by_path_spares_the_declaration_that_reads_it() {
+    for (then, otherwise) in [("minimize b", "minimize a"), ("minimize a", "minimize b")] {
+        assert_inert(
+            &format!(
+                "structure def Part {{ param a : Length = 3mm   param b : Length = 3mm }}\n\
+                 structure def Mid {{ param on : Bool = true\n\
+                 where on {{ sub p : Part {{ {then} }} }} else {{ sub p : Part {{ {otherwise} }} }} }}\n\
+                 structure def Top {{ sub m : Mid {{ p.a = auto }} }}"
+            ),
+            "`minimize b` reads no unknown",
+            "b",
+        );
+    }
+}
+
 /// An objective follows an unknown through the value it is part of (Leo,
 /// 2026-12-15, the sixth smaller point).
 #[test]
