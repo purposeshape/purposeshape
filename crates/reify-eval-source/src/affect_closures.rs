@@ -39,8 +39,8 @@
 //! Each instance one level below is listed with what reaches it
 //! ([`AffectClosures::below_instances`]), and with what the source tells of its
 //! contents ([`crate::below_contents`], #13325): an instance made on the way,
-//! by an argument or a line of braces, has no entry, and the one it is inside
-//! says so.
+//! by an argument, by name or by path, or by a line of braces, has no entry,
+//! and the one it is inside says so.
 //!
 //! A line of the braces a definition writes for an instance below is taken
 //! in two terms at once (`AffectClosures::braces_lines`). In the
@@ -1313,7 +1313,7 @@ impl<'d> AffectClosures<'_, 'd> {
         BelowInstance {
             steps,
             target: Some(target),
-            contents: Contents::written(form, below),
+            contents: Contents::written(self.forms, form, below),
             whole: presence.clone(),
             inputs,
             braces: in_writer(constraints).collect(),

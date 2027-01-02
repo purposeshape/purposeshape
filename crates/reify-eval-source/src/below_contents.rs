@@ -7,13 +7,14 @@
 //!
 //! An instance a unit makes is listed where a member is named for it. One made
 //! on the way is listed nowhere: by an argument, in the call of a constructor or
-//! of a function or in a function either calls, or by a line of a sub's braces.
-//! Its constraints count all the same, so what holds it may hold a constraint
-//! ([`Contents::Unseen`]). Each unit is asked looking into the functions it
-//! calls ([`crate::instance_making`]), so a call of a function of lengths hides
+//! of a function or in a function either calls, by an argument a path hands in
+//! from further out, or by a line of a sub's braces. Its constraints count all
+//! the same, so what holds it may hold a constraint ([`Contents::Unseen`]). Each
+//! unit is asked looking into the functions it calls
+//! ([`crate::instance_making`]), so a call of a function of lengths hides
 //! nothing.
 
-use crate::definition_forms::{Form, WrittenBelow};
+use crate::definition_forms::{Form, Forms, WrittenBelow};
 use crate::member_table::MemberTable;
 use crate::table_walk::{argument_units, own_units, placement_unit, walk};
 use crate::unit::{Unit, Units};
@@ -33,13 +34,15 @@ pub(crate) enum Contents<'d> {
 }
 
 impl<'d> Contents<'d> {
-    /// Of the instance `below`, which `form` writes.
-    pub(crate) fn written(form: Form<'d>, below: &WrittenBelow<'d>) -> Self {
+    /// Of the instance `below`, which `form`, one of `forms`, writes. What a
+    /// path written here or further out brings below it is in the record of the
+    /// definition that writes the instance the path ends at.
+    pub(crate) fn written(forms: &Forms<'d>, form: Form<'d>, below: &WrittenBelow<'d>) -> Self {
         // Whichever braces or call it is written in, its unit is `form`'s.
         let units = &form.definition.units;
-        let by_path = below.path_arguments.iter().map(|path| &path.argument);
-        let mut arguments = below.arguments.iter().copied().chain(by_path);
+        let mut arguments = below.arguments.iter();
         let brought = arguments.any(|argument| any_makes(units, argument_units(argument)))
+            || forms.brought_by_path(form, &below.key)
             || below
                 .braces
                 .is_some_and(|table| makes_unlisted(units, table));
