@@ -995,11 +995,16 @@ fn an_inner_solve_waits_on_no_answer_that_its_undetermined_verdict_does_not_name
     }
 }
 
-/// The same with no input missing: no value fits the unknown of `Mid`, and
-/// `Top` leaves its own undecided. The sub's unknown is decided beside them.
+/// The same with no input missing: no value fits the unknown of `Mid`. `Top`'s
+/// is decided by the objective on the sub's unknown, which the braces tie it
+/// to, unless a line of its own leaves it no value. The sub's unknown is
+/// decided beside them either way.
 #[test]
-fn a_subs_solve_is_decided_beside_an_outer_and_an_inner_unknown_that_are_not() {
-    for lines in ["", "constraint u >= 20mm"] {
+fn a_subs_solve_is_decided_beside_an_inner_unknown_that_is_not() {
+    for (lines, u) in [
+        ("", millimetres(9.0)),
+        ("constraint u >= 20mm", HostAnswer::Value(Value::Undef)),
+    ] {
         assert_answers(
             &format!(
                 "structure def Mid {{ param p : Length = 1mm  param x : Length = auto  \
@@ -1014,7 +1019,7 @@ fn a_subs_solve_is_decided_beside_an_outer_and_an_inner_unknown_that_are_not() {
                 ("Top.m.other.w", TRIED),
             ],
             &[
-                ("Top.u", HostAnswer::Value(Value::Undef)),
+                ("Top.u", u),
                 ("Top.m.x", HostAnswer::Value(Value::Undef)),
                 ("Top.m.other.w", millimetres(9.0)),
             ],
