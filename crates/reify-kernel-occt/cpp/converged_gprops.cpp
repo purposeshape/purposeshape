@@ -278,17 +278,6 @@ Moments integrate_face(const TopoDS_Face& forward_face, const BRepAdaptor_Surfac
     return integrate(boundary);
 }
 
-/// `GProp_GProps` is a base class: its derivations fill the protected fields.
-class ComputedProperties : public GProp_GProps {
-public:
-    ComputedProperties(const gp_Pnt& reference, const Moments& m) : GProp_GProps(reference) {
-        dim = m.mass;
-        if (std::abs(m.mass) > 0.0) g = gp_Pnt(m.first / m.mass);
-        const auto& [xx, yy, zz, xy, xz, yz] = m.second;
-        inertia = gp_Mat(yy + zz, -xy, -xz, -xy, xx + zz, -yz, -xz, -yz, xx + yy);
-    }
-};
-
 /// OCCT's reference point: the mean of the vertices, so an open planar shape
 /// through it has zero volume.
 gp_Pnt vertex_mean(const TopoDS_Shape& shape) {
@@ -300,16 +289,29 @@ gp_Pnt vertex_mean(const TopoDS_Shape& shape) {
     return count > 0 ? gp_Pnt(sum / count) : gp::Origin();
 }
 
-GProp_GProps empty_properties(const TopoDS_Shape& shape) {
-    return GProp_GProps(gp::Origin().Transformed(shape.Location()));
-}
+/// The properties of `shape`, whose moments about `reference` are `total`. When
+/// the mass is only rounding noise there is no centre of mass, and the origin of
+/// the shape's frame stands in for it. Derived from `GProp_GProps` because its
+/// fields are protected and its `Add` drops first moments that cancel.
+class ComputedProperties : public GProp_GProps {
+public:
+    ComputedProperties(const TopoDS_Shape& shape, const gp_Pnt& reference, const Moments& total)
+        : GProp_GProps(reference) {
+        const bool has_mass = std::abs(total.mass) > 1e-12 * total.unsigned_moment[0];
+        const gp_Pnt frame_origin = gp::Origin().Transformed(shape.Location());
+        dim = total.mass;
+        g = has_mass ? total.first / total.mass : frame_origin.XYZ() - reference.XYZ();
+        const auto& [xx, yy, zz, xy, xz, yz] = total.second;
+        inertia = gp_Mat(yy + zz, -xy, -xz, -xy, xx + zz, -yz, -xz, -yz, xx + yy);
+    }
+};
 
 /// Sum over the faces of `shape`; `density(r, n)` takes a point relative to the
 /// reference point and the normal `Su × Sv` of the forward face there.
 template <typename Density>
 GProp_GProps sum_over_faces(const TopoDS_Shape& shape, bool oriented, Density&& density) {
     const gp_Pnt reference = vertex_mean(shape);
-    GProp_GProps properties = empty_properties(shape);
+    Moments total;
     for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
         const TopAbs_Orientation orientation = ex.Current().Orientation();
         if (oriented && orientation != TopAbs_FORWARD && orientation != TopAbs_REVERSED) continue;
@@ -322,9 +324,9 @@ GProp_GProps sum_over_faces(const TopoDS_Shape& shape, bool oriented, Density&& 
             return density(p.XYZ() - reference.XYZ(), du.Crossed(dv).XYZ());
         });
         const double sign = oriented && orientation == TopAbs_REVERSED ? -1.0 : 1.0;
-        properties.Add(ComputedProperties(reference, m * sign));
+        total += m * sign;
     }
-    return properties;
+    return ComputedProperties(shape, reference, total);
 }
 
 } // namespace
@@ -336,7 +338,7 @@ GProp_GProps converged_linear_properties(const TopoDS_Shape& shape) {
         return properties;
     }
     const gp_Pnt reference = vertex_mean(shape);
-    GProp_GProps properties = empty_properties(shape);
+    Moments total;
     for (TopExp_Explorer ex(shape, TopAbs_EDGE); ex.More(); ex.Next()) {
         const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
         if (BRep_Tool::Degenerated(edge)) continue;
@@ -347,12 +349,11 @@ GProp_GProps converged_linear_properties(const TopoDS_Shape& shape) {
             curve.D1(t, p, d);
             return surface_density(p.XYZ() - reference.XYZ(), d.Magnitude());
         };
-        const Moments m = integrate({Path{
+        total += integrate({Path{
             length_density,
             breaks_within(smooth_breaks(curve), curve.FirstParameter(), curve.LastParameter())}});
-        properties.Add(ComputedProperties(reference, m));
     }
-    return properties;
+    return ComputedProperties(shape, reference, total);
 }
 
 GProp_GProps converged_surface_properties(const TopoDS_Shape& shape) {
