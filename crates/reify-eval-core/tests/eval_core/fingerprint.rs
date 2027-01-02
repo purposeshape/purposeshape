@@ -10,15 +10,15 @@
 use std::num::NonZeroU64;
 
 use reify_eval_core::{
-    Answer, Budget, Builder, Core, Cx, Declaration, Demand, Event, Fingerprint, Hash128, Input,
-    InputKey, Kind, KindId, Outcome, OutsideFailure, Path, Previous, Priority, Produced, Ref,
-    Request, Snapshot, Store, Substitution, Turn,
+    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Event, Fingerprint, Hash128,
+    Input, InputKey, Kind, KindId, Outcome, OutsideFailure, Path, Previous, Priority, Produced, Ref,
+    Request, Snapshot, Step, Store, Substitution, Turn,
 };
 
 use crate::narrowing_host;
 use crate::sequences::seen::Seen;
 use crate::ticking::Ticking;
-use crate::toy::{self, Contented, GateKeeper, ToyKernel, Watch};
+use crate::toy::{self, Calls, Contented, GateKeeper, ToyKernel, Watch};
 use crate::trim_kinds;
 use crate::versioned;
 use crate::warm;
@@ -1866,4 +1866,94 @@ fn an_entry_left_unconfirmed_in_a_remembered_result_s_list_is_part_of_the_state(
         }
         core.run();
     }
+}
+
+/// The step of the child a call declares at its site 1, and of a member a
+/// scope declares there.
+fn site() -> Step {
+    toy::call_step(&[1], None)
+}
+
+/// Root scope top with the cells b over what `over` names, and x over b,
+/// beside `others`.
+fn x_over_b(
+    over: Binding,
+    others: impl IntoIterator<Item = (&'static str, Declaration)>,
+) -> Vec<(InputKey, Input)> {
+    let named = [
+        ("b", toy::cell_over([over])),
+        ("x", toy::cell_over([toy::sibling(&["b"])])),
+    ];
+    let members = toy::members(named.into_iter().chain(others));
+    toy::root_scope("top", members).into_iter().collect()
+}
+
+/// `x_over_b`, b over the node one step below m, a cell of 1: declared by
+/// the run of m, a call, where `by_a_run`, and by the value of m, a scope,
+/// otherwise.
+fn b_over_a_node_below_m(by_a_run: bool) -> Vec<(InputKey, Input)> {
+    let m = if by_a_run {
+        let site = toy::site(&[1], false, 1, toy::cell_over([]));
+        toy::call([], Binding::Constant(toy::input_of(Calls(vec![site]))))
+    } else {
+        let one = toy::cell_over([toy::constant(1)]);
+        let members = toy::input_of(toy::Members([(site(), one)].into()));
+        Declaration::new(toy::Scope::ID).bind("members", Binding::Constant(members))
+    };
+    let below = Binding::Declarer(vec![Step::named("m"), site()]);
+    x_over_b(below, [("m", m)])
+}
+
+/// [x] answered where b reads the node below m, declared by a run or not as
+/// `by_a_run` says; then, on an edit that has b read the last of three
+/// cells of 1, the first request ended and its snapshot let go. b is
+/// answered again there, alike, and x confirmed as it was filed on the
+/// snapshot before, raised above b. Then [x] on both snapshots of the node
+/// below m, each let go, in one order in both histories. So both hold the
+/// index of the edited snapshot alone, store the same results, reached in
+/// the same order, and have the same last answers.
+fn x_confirmed_from(by_a_run: bool) -> (Host, Request) {
+    let mut host = Host::of(true, b_over_a_node_below_m(by_a_run));
+    let first = host.answered(&[&x()]);
+    let over = |term: Binding| toy::cell_over([term]);
+    let cells = [
+        ("t0", over(toy::constant(1))),
+        ("t1", over(toy::sibling(&["t0"]))),
+        ("t2", over(toy::sibling(&["t1"]))),
+    ];
+    let from = host.first.take().expect("the host holds the first");
+    let edited = toy::edited(&from, x_over_b(toy::sibling(&["t2"]), cells));
+    let on_x = toy::demand([&x()]);
+    let request = host.core.evaluate(&edited, on_x, Budget::unlimited());
+    host.run();
+    host.held.push(edited);
+    drop(from);
+    host.core.end(first);
+    host.run();
+    for by_a_run in [true, false] {
+        host.answered_on_a_snapshot_let_go(b_over_a_node_below_m(by_a_run), &x());
+    }
+    (host, request)
+}
+
+/// Whether something above an entry in the order of a confirmation may
+/// change it (`Entry.may_change_from_above`). It stays on an entry
+/// confirmed after what gave it is gone, so history can part two states in
+/// it alone: here x read a child a run declared, through b, before the edit
+/// or did not. It decides what a later confirmation takes for unchanged, so
+/// how much work that does.
+#[test]
+fn whether_something_above_an_entry_may_change_it_is_in_the_fingerprint() {
+    let (declared_by_a_run, _on_x) = x_confirmed_from(true);
+    let (declared_by_a_value, _on_x_too) = x_confirmed_from(false);
+    let b = toy::below("top", &["b"]);
+    let paths = [&x(), &b, &toy::at("top")];
+    assert_eq!(
+        given(&declared_by_a_run, &paths),
+        given(&declared_by_a_value, &paths)
+    );
+    assert_ne!(
+        described(&declared_by_a_run),
+        described(&declared_by_a_value)
+    );
 }
